@@ -82,7 +82,10 @@ void usage(const char* argv0) {
     if (user)
         std::fputs("  --hostfwd tcp|udp:HOSTPORT:GUESTPORT\n"
                    "                   with --net user, forward a port on the host's loopback\n"
-                   "                   interface to the guest (may be repeated)\n",
+                   "                   interface to the guest (may be repeated)\n"
+                   "  --netinstall DIR with --net user, let the guest boot and install IRIX from this\n"
+                   "                   folder over the network, at 10.0.2.2: BOOTP and TFTP for the\n"
+                   "                   PROM, rsh for inst (read-only)\n",
                    stderr);
     std::fprintf(stderr,
                  "  --machine BOARD  indy (default), indigo2, or indigo2-r10000 (IP28; not finished)\n"
@@ -281,7 +284,7 @@ int main(int argc, char** argv) {
             const char* key;
         } kValued[] = {{"--prom-dir", "prom_dir"},  {"--nvram", "nvram"},     {"--disk", "disk"},
                        {"--cdrom", "cdrom"}, {"--mac", "mac"},         {"--net", "net"},
-                       {"--hostfwd", "hostfwd"}, {"--ram", "ram_mb"},  {"--cpu", "cpu"},  {"--machine", "machine"},
+                       {"--hostfwd", "hostfwd"}, {"--netinstall", "net_install"}, {"--ram", "ram_mb"},  {"--cpu", "cpu"},  {"--machine", "machine"},
                        {"--cpu-mhz", "cpu_mhz"}, {"--graphics", "graphics"},
                        {"--graphics-rev", "graphics_rev"}, {"--console", "console"}, {"--timing", "timing"},
 

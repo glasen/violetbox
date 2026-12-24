@@ -22,7 +22,10 @@ struct PortForward {
 
 // False if the emulator was built without libslirp.
 bool slirp_available();
+// `install_folder`: what the server for installing IRIX offers the guest (see
+// install_server.h), or empty for none.
 // Null (and `error` set) if it cannot be started.
-std::unique_ptr<NetBackend> make_slirp_backend(const std::vector<PortForward>& forwards, std::string& error);
+std::unique_ptr<NetBackend> make_slirp_backend(const std::vector<PortForward>& forwards, const std::string& install_folder,
+                                               std::string& error);
 
 }  // namespace sg::net

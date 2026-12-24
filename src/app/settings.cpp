@@ -324,7 +324,8 @@ bool set_option(Settings& s, const std::string& key, const std::string& v, std::
     else if (key == "hostfwd") {
         net::PortForward f;
         ok = parse_forward(v, f) && (s.forwards.push_back(f), true);
-    } else if (key == "timing") ok = parse_timing(v, s.timing);
+    } else if (key == "net_install") s.net_install = v;
+    else if (key == "timing") ok = parse_timing(v, s.timing);
     else if (key == "idle_skip") ok = parse_bool(v, s.idle_skip);
     else if (key == "quick_scsi_scan") ok = parse_bool(v, s.quick_scsi_scan);
     else if (key == "block_cache") ok = parse_bool(v, s.block_cache);
@@ -408,6 +409,7 @@ bool save_settings(const std::string& path, const Settings& s, std::string& erro
           << "\ngraphics_rev=" << (s.graphics_rev >= 0 ? std::to_string(s.graphics_rev) : "")
           << "\nconsole=" << s.console << "\nmac=" << (s.mac ? mac_text(*s.mac) : "") << "\nnet=" << s.net << "\n";
         for (const auto& fw : s.forwards) f << "hostfwd=" << forward_text(fw) << "\n";
+        if (!s.net_install.empty()) f << "net_install=" << s.net_install << "\n";
         f << "timing=" << timing_name(s.timing) << "\nidle_skip=" << (s.idle_skip ? 1 : 0) << "\nquick_scsi_scan=" << (s.quick_scsi_scan ? 1 : 0)
           << "\nblock_cache=" << (s.block_cache ? 1 : 0) << "\njit=" << (s.jit ? 1 : 0) << "\naudio=" << (s.audio ? 1 : 0)
           << "\naudio_in=" << (s.audio_in ? 1 : 0) << "\nlog=" << s.log

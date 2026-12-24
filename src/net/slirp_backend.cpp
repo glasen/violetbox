@@ -2,6 +2,8 @@
 // Copyright (C) 2026 Andy Taylor
 #include "net/slirp_backend.h"
 
+#include "net/install_server.h"
+
 #if defined(SG_HAVE_SLIRP)
 
 #if defined(_WIN32)
@@ -65,7 +67,9 @@ int poll_handles(pollfd* fds, std::size_t n, int timeout) { return poll(fds, n, 
 // it from the emulation thread.
 class SlirpBackend final : public NetBackend {
 public:
-    bool start(const std::vector<PortForward>& forwards, std::string& error) {
+    bool start(const std::vector<PortForward>& forwards, const std::string& install_folder, std::string& error) {
+        if (!install_folder.empty())
+            install_ = std::make_unique<InstallServer>(install_folder, [this](const u8* f, std::size_t n) { deliver(f, n); });
         if (!make_wake(error)) return false;
 
         SlirpConfig cfg{};
@@ -155,6 +159,7 @@ public:
     void send(const u8* frame, std::size_t length) override {
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            if (install_ && install_->frame(frame, length, now_ms())) return;
             slirp_input(slirp_, frame, static_cast<int>(length));
         }
         wake();  // new connections may need polling
@@ -260,6 +265,7 @@ private:
             const int ready = poll_handles(fds.data(), fds.size(), static_cast<int>(timeout));
             if (fds[0].revents & POLLIN) drain_wake();
             std::lock_guard<std::mutex> lock(mutex_);
+            if (install_) install_->tick(now_ms());
             fds_ = &fds;
             slirp_pollfds_poll(
                 slirp_, ready < 0,
@@ -295,6 +301,7 @@ private:
     }
 
     Slirp* slirp_ = nullptr;
+    std::unique_ptr<InstallServer> install_;
     std::mutex mutex_;
     std::vector<pollfd>* fds_ = nullptr;
     std::vector<std::unique_ptr<Timer>> timers_;
@@ -307,9 +314,9 @@ private:
 
 bool slirp_available() { return true; }
 
-std::unique_ptr<NetBackend> make_slirp_backend(const std::vector<PortForward>& forwards, std::string& error) {
+std::unique_ptr<NetBackend> make_slirp_backend(const std::vector<PortForward>& forwards, const std::string& install_folder, std::string& error) {
     auto backend = std::make_unique<SlirpBackend>();
-    if (!backend->start(forwards, error)) return nullptr;
+    if (!backend->start(forwards, install_folder, error)) return nullptr;
     return backend;
 }
 
@@ -319,7 +326,7 @@ std::unique_ptr<NetBackend> make_slirp_backend(const std::vector<PortForward>& f
 
 namespace sg::net {
 bool slirp_available() { return false; }
-std::unique_ptr<NetBackend> make_slirp_backend(const std::vector<PortForward>&, std::string& error) {
+std::unique_ptr<NetBackend> make_slirp_backend(const std::vector<PortForward>&, const std::string&, std::string& error) {
     error = "this build has no user-mode networking (libslirp was not found)";
     return nullptr;
 }

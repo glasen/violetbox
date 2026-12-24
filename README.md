@@ -269,6 +269,7 @@ Main options (`siliconghost --help` lists them all):
 | `--audio-in` | let the machine record from the host's audio input (off by default) |
 | `--net user\|tap:NAME\|none` | Ethernet through user-mode NAT (default), a TAP interface, or none |
 | `--hostfwd tcp\|udp:HOST:GUEST` | with `--net user`, forward a host port to the guest |
+| `--netinstall DIR` | with `--net user`, let the guest boot and install IRIX over the network from this folder (see *Installing IRIX over the network*) |
 | `--no-jit`, `--no-block-cache`, `--no-idle-skip` | turn off the speed-ups |
 | `--no-quick-scsi-scan` | absent SCSI devices answer after the controller's programmed selection timeout instead of within 1 ms |
 | `--dump-state` | print the CPU registers when the emulator stops (for debugging) |
@@ -396,6 +397,31 @@ the kernel.
 
 With `--no-graphics`, an NVRAM set to `console=g` disables autoboot; choose
 *Start System* from the menu, or start with `--console serial`.
+
+### Installing IRIX over the network
+
+`--netinstall DIR` serves a folder of IRIX distributions to the guest, at
+10.0.2.2, without any server on the host or special rights: BOOTP and TFTP
+for the PROM, and `rsh` for `inst`. It is read-only, and only the emulated
+machine can reach it. The folder holds the contents of the CDs, one folder
+each (their `dist`, and `stand` from the Installation Tools), here
+`disc1/dist` and `disc1/stand`; the paths may be any.
+
+1. In the PROM's Command Monitor, set the address and label a new disk with
+   `fx` (`fx.64` on the R10000 Indigo², else `fx.ARCS`), then in it
+   `repartition/rootdrive` and `label/sync`:
+   ```
+   setenv netaddr 10.0.2.15
+   boot -f bootp()10.0.2.2:/disc1/stand/fx.64 --x
+   ```
+2. Choose *Install System Software*, then *Remote Directory*, with
+   `10.0.2.2` as the host and `/disc1/dist` as the directory.
+3. The installer asks for the machine's network address: `10.0.2.15`,
+   netmask `255.255.255.0`. In `inst`, open each of the other distributions
+   with `from 10.0.2.2:/disc2/dist` and so on; then select and `go`.
+
+IRIX's installer has no NFS client (it is a product of its own), so it reads
+the distributions through `rsh`, as it does from a real server.
 
 ### Networking
 

@@ -63,6 +63,7 @@ struct Settings {
     std::optional<std::array<u8, 6>> mac;
     std::string net = "user";  // user | tap:NAME | none
     std::vector<net::PortForward> forwards;
+    std::string net_install;  // folder to install IRIX from over the network (net "user"); empty: none
     Pacer::Mode timing = Pacer::Mode::Realtime;
     // Realtime timing, as multiples of the real CPU: its speed while the
     // guest times it (and its delay loops' from then on), and a cap on it

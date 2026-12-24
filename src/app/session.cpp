@@ -54,8 +54,10 @@ bool Session::power_on(std::string& error) {
     apply_log_level(s.log);
 
     std::unique_ptr<net::NetBackend> network;
-    if (s.net == "user") {
-        if (net::slirp_available()) network = net::make_slirp_backend(s.forwards, error);
+    std::error_code ec;
+    if (!s.net_install.empty() && !std::filesystem::is_directory(s.net_install, ec)) error = "no folder " + s.net_install + " to install from";
+    else if (s.net == "user") {
+        if (net::slirp_available()) network = net::make_slirp_backend(s.forwards, s.net_install, error);
         else if (!s.forwards.empty()) error = "port forwarding needs user-mode networking, which this build lacks";
     } else if (s.net.rfind("tap:", 0) == 0) {
         network = net::make_tap_backend(s.net.substr(4), error);
