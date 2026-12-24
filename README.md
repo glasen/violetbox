@@ -145,19 +145,22 @@ You need:
 - **SDL3** for the display window, keyboard, mouse and sound. Without it the
   emulator still builds, but runs on the serial console only (CMake warns
   when it cannot find SDL3);
+- **Qt 6** (6.4 or later, Widgets and OpenGLWidgets; optional, Linux only) for
+  the Qt window. It needs SDL3 too, which plays the sound. Without it the
+  Dear ImGui window is built alone; `-DSG_WITH_QT=OFF` leaves it out on purpose;
 - **libslirp** for user-mode networking (`--net user`). Without it only
   `--net tap:NAME` is available.
 
 On **Debian 13** or **Ubuntu 25.04 and later** (including 26.04 LTS):
 
 ```sh
-sudo apt install build-essential cmake ninja-build pkg-config libsdl3-dev libslirp-dev
+sudo apt install build-essential cmake ninja-build pkg-config libsdl3-dev libslirp-dev qt6-base-dev
 ```
 
 On **Fedora**:
 
 ```sh
-sudo dnf install gcc-c++ cmake ninja-build pkgconf-pkg-config SDL3-devel libslirp-devel
+sudo dnf install gcc-c++ cmake ninja-build pkgconf-pkg-config SDL3-devel libslirp-devel qt6-qtbase-devel
 ```
 
 On **macOS** (Apple silicon or Intel), with the Xcode command-line tools for
@@ -257,6 +260,7 @@ Main options (`siliconghost --help` lists them all):
 | `--console graphics\|serial` | write the PROM's console setting to the NVRAM at power-on: the screen and keyboard, or serial port 1 (default: leave it as the NVRAM has it) |
 | `--graphics-rev N` | the board revision the Newport reports, 0-7 (default 0); drivers pick timings and cursor offsets by it |
 | `--headless` | no window: both serial ports use the terminal |
+| `--ui qt\|imgui` | which window: Qt 6 (the default where built in) or Dear ImGui |
 | `--foreground` | keep the window's messages on the terminal instead of in the background |
 | `--settings FILE` | start from a settings file saved by the window |
 | `--version` | print the version and exit |
@@ -348,6 +352,21 @@ why it could not open a window.
   Machine → Console or with `--console`, which write it to the NVRAM at
   power-on, or from the Command Monitor (`setenv console d`). A new NVRAM
   takes the setting from its second power-on, once the PROM has set it up.
+
+### The Qt window
+
+Built with Qt 6, SiliconGhost opens a Qt window on Linux; `--ui imgui` opens the
+Dear ImGui one described above. Both have the same functions and share
+`settings.ini`. The Qt window differs in this:
+
+- **Mouse:** it is never captured. Where the system uses the board's hardware
+  cursor (as IRIX's X server does), its pointer is steered to the place of the
+  host's. Elsewhere the machine is told how far the host's pointer moved.
+  Ctrl+Alt+G and the setting for capturing on entry do not apply.
+- **Dialogs** for settings and files are ordinary desktop windows.
+- **View menu:** Original Size shows one pixel of the machine as one of the
+  screen, and Save Screenshot writes a PNG file.
+- The machine runs in a thread of its own, so menus and dialogs do not stop it.
 
 ### Installing IRIX on a new disk
 

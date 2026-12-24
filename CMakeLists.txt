@@ -151,6 +151,35 @@ if(SG_WITH_SDL3)
     target_compile_definitions(siliconghost PRIVATE SG_HAVE_SDL3=1)
     target_link_libraries(siliconghost PRIVATE sg_imgui SDL3::SDL3)
 
+    # The Qt 6 window (the ImGui one stays available with --ui imgui). Its
+    # keyboard needs the key codes of X11 or Wayland.
+    option(SG_WITH_QT "Build the Qt 6 window" ON)
+    if(SG_WITH_QT AND UNIX AND NOT APPLE)
+      find_package(Qt6 6.4 QUIET COMPONENTS Widgets OpenGLWidgets)
+      if(Qt6_FOUND)
+        add_library(sg_qt STATIC
+          src/app/qt/emulation.cpp
+          src/app/qt/main_window.cpp
+          src/app/qt/pointer_steering.cpp
+          src/app/qt/screen_widget.cpp
+          src/app/qt/settings_dialog.cpp
+          src/app/qt/terminal_window_qt.cpp
+          src/app/qt/emulation.h
+          src/app/qt/main_window.h
+          src/app/qt/screen_widget.h
+          src/app/qt/settings_dialog.h
+          src/app/qt/terminal_window_qt.h
+        )
+        set_target_properties(sg_qt PROPERTIES AUTOMOC ON)
+        target_compile_definitions(sg_qt PRIVATE SG_VERSION="${SG_VERSION}")
+        target_link_libraries(sg_qt PUBLIC sg_app SDL3::SDL3 Qt6::Widgets Qt6::OpenGLWidgets PRIVATE sg_warnings)
+        target_compile_definitions(siliconghost PRIVATE SG_HAVE_QT=1)
+        target_link_libraries(siliconghost PRIVATE sg_qt)
+      else()
+        message(WARNING "Qt 6 not found: building with the Dear ImGui window only")
+      endif()
+    endif()
+
     if(APPLE)
       # A macOS application: "Silicon Ghost.app", with the system menu bar and
       # its icon (made from the 1024x1024 artwork with sips and iconutil).

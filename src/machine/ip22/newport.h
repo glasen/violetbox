@@ -60,6 +60,7 @@ public:
     // from the next vertical retrace): the top left of its glyph in screen
     // coordinates. False while the cursor is off.
     bool cursor_position(int& x, int& y) const override;
+    u32 cursor_shape() const override;
     // Pixels the REX3 has drawn (a measure of how busy the board is).
     u64 pixels_drawn() const override { return pixels_drawn_; }
 

@@ -1634,6 +1634,12 @@ bool Newport::cursor_position(int& x, int& y) const {
     return true;
 }
 
+u32 Newport::cursor_shape() const {
+    u32 hash = 2166136261u;  // FNV-1a over both planes, or the one of a large glyph
+    for (unsigned i = 0; i < 128; ++i) hash = (hash ^ vc2_.ram[(vc2_.reg[kVc2CursorEntry] + i) & 0x7FFF]) * 16777619u;
+    return hash;
+}
+
 void Newport::latch_shown() {
     const Shown now{vc2_.reg[kVc2CurCursorX], vc2_.reg[kVc2CursorY], vc2_.reg[kVc2CursorEntry], vc2_.reg[kVc2DidEntry]};
     const bool crosshair = vc2_.reg[kVc2Control] & kDcrCrosshair;

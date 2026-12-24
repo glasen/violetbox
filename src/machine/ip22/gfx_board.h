@@ -37,6 +37,9 @@ public:
     // Where the system has put the hardware cursor: the top left of its
     // glyph in screen coordinates. False while the cursor is off.
     virtual bool cursor_position(int& x, int& y) const = 0;
+    // Tells one cursor glyph from another (a hash of it); 0 where the board
+    // does not say.
+    virtual u32 cursor_shape() const { return 0; }
     // Pixels the board has drawn (a measure of how busy it is).
     virtual u64 pixels_drawn() const = 0;
 

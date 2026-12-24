@@ -26,6 +26,9 @@
 
 #if defined(SG_HAVE_SDL3)
 #include "app/display_sdl.h"
+#if defined(SG_HAVE_QT)
+#include "app/qt/run_gui_qt.h"
+#endif
 #endif
 
 #if !defined(_WIN32)
@@ -98,6 +101,7 @@ void usage(const char* argv0) {
                  "  --console WHERE  graphics or serial: set the PROM's console in NVRAM at power-on\n"
                  "                   (default: leave it as the NVRAM has it)\n"
                  "  --headless       no window: both serial ports use this terminal\n"
+                 "  --ui qt|imgui    which window: Qt 6 (the default where built in) or Dear ImGui\n"
                  "  --foreground     keep the window's messages on this terminal (the window otherwise\n"
                  "                   runs in the background, writing them to siliconghost.log)\n"
                  "  --screenshot F   on exit, save the display as a binary PPM image\n"
@@ -246,6 +250,7 @@ int main(int argc, char** argv) {
     std::string screenshot, settings_file;
     unsigned long long max_cycles = ~0ull;
     bool trace = false, dump = false, headless = false, timing_given = false, foreground = false, log_given = false;
+    bool imgui = false;  // the Dear ImGui window rather than the Qt one
     bool any_clock = false, cpu_given = false, mhz_given = false, graphics_given = false;
     sg::log::set_level(sg::log::Level::Warn);
 #if defined(SIGPIPE)
@@ -258,7 +263,8 @@ int main(int argc, char** argv) {
     // serial number, which is not one, nor is --foreground.
     int real_args = 0;
     for (int i = 1; i < argc; ++i)
-        if (std::strncmp(argv[i], "-psn_", 5) != 0 && std::strcmp(argv[i], "--foreground") != 0) ++real_args;
+        if (!std::strcmp(argv[i], "--ui")) ++i;
+        else if (std::strncmp(argv[i], "-psn_", 5) != 0 && std::strcmp(argv[i], "--foreground") != 0) ++real_args;
     for (int i = 1; i < argc; ++i) {
         const char* a = argv[i];
         if (!std::strncmp(a, "-psn_", 5)) continue;
@@ -322,6 +328,20 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(a, "--any-clock")) any_clock = true;
         else if (!std::strcmp(a, "--dump-state")) dump = true;
         else if (!std::strcmp(a, "--headless")) headless = true;
+        else if (!std::strcmp(a, "--ui")) {
+            const std::string ui = next();
+            if (ui != "qt" && ui != "imgui") {
+                std::fprintf(stderr, "error: --ui expects qt or imgui\n");
+                return 2;
+            }
+            imgui = ui == "imgui";
+#if !defined(SG_HAVE_QT)
+            if (!imgui) {
+                std::fprintf(stderr, "error: this build has no Qt window\n");
+                return 2;
+            }
+#endif
+        }
         else if (!std::strcmp(a, "--foreground")) foreground = true;
         else if (!std::strcmp(a, "--version")) {
             std::printf("SiliconGhost %s\n", SG_VERSION);
@@ -403,7 +423,13 @@ int main(int argc, char** argv) {
         options.power_on = real_args > 0;  // started with a machine described: power it on
         options.screenshot = screenshot;
         options.log_file = log_file;
+#if defined(SG_HAVE_QT)
+        const int rc = imgui ? sg::app::run_gui(settings, options, g_interrupted, g_next_disc)
+                             : sg::app::run_gui_qt(settings, options, g_interrupted, g_next_disc);
+#else
+        (void)imgui;
         const int rc = sg::app::run_gui(settings, options, g_interrupted, g_next_disc);
+#endif
         if (rc >= 0) return rc;
         std::fprintf(stderr, "note: no window could be opened; using the serial console\n");
     }
