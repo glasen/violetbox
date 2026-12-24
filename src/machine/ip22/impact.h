@@ -65,6 +65,7 @@ public:
     bool render_full(std::vector<u32>& argb, unsigned& width, unsigned& height) const override;
     u64 frames() const override { return frames_; }
     bool cursor_position(int& x, int& y) const override;
+    u32 cursor_shape() const override;
     u64 pixels_drawn() const override { return pixels_drawn_; }
 
     // GIO product ID: 32-bit ID word, product 0x10, revision 1, GIO64.

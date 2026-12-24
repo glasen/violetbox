@@ -2136,4 +2136,12 @@ bool Impact::cursor_position(int& x, int& y) const {
     return true;
 }
 
+u32 Impact::cursor_shape() const {
+    const unsigned size = (vc3_.regs[kVc3CursorControl] & 8) ? 64 : 32;
+    u32 hash = 2166136261u;  // FNV-1a over both planes
+    for (unsigned i = 0; i < size * (size / 16) * 2; ++i)
+        hash = (hash ^ vc3_.sram[(vc3_.regs[kVc3CursorGlyph] + i) & 0x7FFF]) * 16777619u;
+    return hash;
+}
+
 }  // namespace sg::ip22
