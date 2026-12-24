@@ -646,6 +646,10 @@ void R4000::run_block(u64 cycle, const u64* limit) {
             if (!check_irq) {
                 jit_time0_ = t;
                 jit_budget0_ = (safe - t + weight_ - 1) / weight_;  // instructions starting before `safe`
+                // What an earlier operation set is dealt with by now (`safe` and
+                // the interrupt check above); left set, it would end the code
+                // after every block.
+                io_ = false;
                 i = blk->code(this, ipc, jit_budget0_);
                 // It may have gone on into other blocks, in this page or others.
                 blk = jit_block_;

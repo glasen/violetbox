@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "machine/ip22/impact_sampler.h"
+
 namespace sg::ip22 {
 
 namespace {
@@ -227,6 +229,59 @@ std::array<float, 4> ImpactTram::environment(const GeTexture& t, const std::arra
             break;
     }
     return out;
+}
+
+ImpactSampler::ImpactSampler(const ImpactTram& tram, const GeTexture& t) : from_(tram), t_(t) {
+    // Every value a component can have, as texel() converts it.
+    struct Values {
+        std::array<float, 16 + 256 + 4096> v;
+        Values() {
+            for (unsigned d = 1, at = 0; d <= 3; at += 1u << (4 * d), ++d)
+                for (unsigned k = 0; k < 1u << (4 * d); ++k) v[at + k] = static_cast<float>(k) / static_cast<float>((1u << (4 * d)) - 1);
+        }
+    };
+    static const Values values;
+    static constexpr std::array<u8, 8> kNone{};
+    const u32 m1 = t.mode1, m2 = t.mode2, nc = ((m1 >> 3) & 3) + 1, sel = (m1 >> 7) & 3, d = depth_nibbles(m2 >> 2);
+    tram_ = tram.data();
+    cell_ = cell_nibbles(d);
+    value_ = values.v.data() + (d == 1 ? 0 : d == 2 ? 16 : 16 + 256);
+    for (unsigned k = 0; k < nc; ++k) shift_[k] = 4 * comp_offset(sel, nc, k, d), value_mask_[k] = (1u << (4 * d)) - 1;
+    bytes_ = d == 2 && !tram.empty() && shift_[0] == 0 && (nc < 2 || shift_[1] == 8);
+    byte_mask_ = static_cast<s32>(value_mask_[0] | value_mask_[1] << 8 | value_mask_[2] << 16 | value_mask_[3] << 24);
+    clamp_s_ = m2 & kClampS, clamp_t_ = m2 & kClampT;
+    gl_clamp_s_ = clamp_s_ && (m2 & kGlClamp), gl_clamp_t_ = clamp_t_ && (m2 & kGlClamp);
+    mag_linear_ = m2 & kMagLinear, min_linear_ = m2 & kMinLinear, mip_linear_ = m2 & kMipLinear;
+    top_ = (m2 & kMmEnable) && (m2 & kMipmap) ? static_cast<int>(t.lod & 0xF) : 0;
+    needs_footprint_ = top_ || mag_linear_ != min_linear_;
+    const unsigned ls = t.size & 0xF, lt = (t.size >> 4) & 0xF;
+    for (unsigned lv = 0; lv <= static_cast<unsigned>(top_); ++lv) {
+        Level& l = levels_[lv];
+        const unsigned lw = ls > lv ? ls - lv : 0, lh = lt > lv ? lt - lv : 0;
+        l.s_shift = lw, l.s_mask = (1L << lw) - 1, l.t_mask = (1L << lh) - 1;
+        l.w = static_cast<float>(1u << lw), l.h = static_cast<float>(1u << lh);
+        l.base = texel_addr(t.pages[lv], 1u << lw, 1u << lh, 0, 0, cell_);
+    }
+    if (tram.empty()) {  // nothing loaded yet: every texel reads 0
+        tram_ = kNone.data();
+        for (Level& l : levels_) l.s_shift = 0, l.base = 0;
+        cell_ = 0;
+    }
+    // As environment() sorts the texel classes.
+    const u32 cls = (m1 >> 9) & 7;
+    env_mode_ = (m1 >> 1) & 3;
+    intensity_ = cls == 3;
+    switch (cls) {
+        case 1: has_c_ = false, has_a_ = true, alpha_from_ = 0; break;
+        case 2: has_a_ = nc == 2, alpha_from_ = 1; break;
+        case 3: has_a_ = true, alpha_from_ = 0; break;
+        default:
+            if (nc >= 3) tex_rgb_ = true, has_a_ = nc == 4, alpha_from_ = 3;
+            else has_a_ = nc == 2, alpha_from_ = 1;
+            break;
+    }
+    env_c_ = {field12(t.env_rg), field12(t.env_rg >> 12), field12(t.env_b)};
+    env_a_ = field12(t.env_b >> 12);
 }
 
 unsigned ImpactTram::read_texel_bytes(u32 xfrmode) {

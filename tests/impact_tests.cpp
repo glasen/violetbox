@@ -3,6 +3,7 @@
 // IMPACT graphics tests, driven through the board's register window as a
 // console driver does.
 #include <array>
+#include <cmath>
 #include <cstring>
 #include <initializer_list>
 #include <vector>
@@ -10,6 +11,7 @@
 #include "core/endian.h"
 #include "core/scheduler.h"
 #include "machine/ip22/impact.h"
+#include "machine/ip22/impact_sampler.h"
 #include "mem/bus.h"
 #include "test.h"
 
@@ -676,6 +678,44 @@ TEST(impact_gl_large_triangle_keeps_to_the_window) {
     }
 }
 
+// Large triangles have their rows shared among threads: the picture is the
+// one the same triangles leave drawn a few rows at a time, through windows
+// too small to be worth sharing.
+TEST(impact_gl_large_triangles_are_the_same_drawn_in_strips) {
+    constexpr int kSize = 256, kStrip = 8;
+    auto draw = [&](Rig& t, int y, int h) {
+        gl_context(t, 0x1000, true, 100, 200 + y, kSize, h);
+        gl_rgb24(t, kSize, kSize);
+        tok(t, 0x033, {0, static_cast<u32>(-y), kSize, kSize});  // the whole picture's viewport
+        tok(t, 0x0BC, {0xFFFFFF});
+        tok(t, 0x04A);  // clear the depth buffer
+        tok(t, 0x066, {1});
+        tok(t, 0x01A);
+        for (int k = 0; k < 2; ++k) {  // two that cut through each other
+            const float z = k ? 0.6f : -0.6f;
+            colour(t, 1, 0, 0.2f), vertex(t, -1, -0.95f, z);
+            colour(t, 0, 1, 0.4f), vertex(t, 0.97f, -1, -z);
+            colour(t, 0.3f, 0, 1), vertex(t, 0.1f, 0.98f, z / 2);
+        }
+        tok(t, 0x024);
+    };
+    Rig whole;
+    draw(whole, 0, kSize);
+    unsigned drawn = 0, wrong = 0;
+    for (int y = 0; y < kSize; y += kStrip) {
+        Rig strip;
+        draw(strip, y, kStrip);
+        for (int r = y; r < y + kStrip; ++r)
+            for (int x = 0; x < kSize; ++x) {
+                const u32 v = gl_pixel(whole, x, r);
+                drawn += v != 0;
+                wrong += v != gl_pixel(strip, x, r);
+            }
+    }
+    CHECK(drawn > kSize * kSize / 3);
+    CHECK_EQ(wrong, 0u);
+}
+
 // Depth: with the test on (LESS), the nearer of two overlapping triangles
 // wins whatever the order; the clear sets the buffer to its value.
 TEST(impact_gl_depth_test_keeps_the_nearer_surface) {
@@ -1178,6 +1218,48 @@ TEST(impact_tram_levels_borders_and_filtering) {
     const auto o = ImpactTram::environment(tx, {0.2f, 0.2f, 0.2f, 0.3f}, {1, 0, 0, 1});
     CHECK_EQ(o[0], 1.0f);
     CHECK_EQ(o[3], 0.3f);
+}
+
+// The sampler prepared for a primitive gives what the reference does, to the
+// bit, whatever the texture's layout, filters, wrapping and environment.
+TEST(impact_sampler_matches_the_reference) {
+    u32 seed = 12345;
+    auto rnd = [&] { return seed = seed * 1664525u + 1013904223u, seed >> 8; };
+    auto unit = [&](float lo, float hi) { return lo + (hi - lo) * static_cast<float>(rnd() & 0xFFFF) / 65535.0f; };
+    ImpactTram tram;
+    GeTexLoad l;
+    l.mode = 0x34E26;
+    l.spec = 0x660;  // noise, 64 texels a side
+    for (l.page = 0; l.page < 12; ++l.page)
+        for (unsigned r = 0; r < 64; ++r) {
+            std::vector<u8> row(4 * 64);
+            for (u8& b : row) b = static_cast<u8>(rnd());
+            tram.load_line(l, r, row.data(), 64);
+        }
+    unsigned wrong = 0;
+    for (unsigned n = 0; n < 4000; ++n) {
+        GeTexture tx;
+        tx.mode1 = rnd() & 0xFFE;
+        tx.mode2 = rnd() & 0x1FFFF;
+        tx.size = (rnd() % 7) | (rnd() % 7) << 4;
+        tx.lod = rnd() % 7;
+        for (unsigned k = 0; k < 7; ++k) tx.pages[k] = rnd() % 10;
+        tx.bcolour_rg = rnd() & 0xFFFFFF;
+        tx.env_rg = rnd() & 0xFFFFFF, tx.env_b = rnd() & 0xFFFFFF;
+        const ImpactSampler sampler(tram, tx);
+        for (unsigned k = 0; k < 16; ++k) {
+            const float s = unit(-3, 3), t = unit(-3, 3), rho = unit(0, 1) < 0.5f ? unit(0.1f, 1) : unit(1, 40);
+            const auto want = tram.sample(tx, s, t, std::log2(rho));
+            float got[4];
+            sampler.sample(got, s, t, rho);
+            const std::array<float, 4> f = {unit(0, 1), unit(0, 1), unit(0, 1), unit(0, 1)};
+            const auto env = ImpactTram::environment(tx, f, want);
+            std::array<float, 4> c = f;
+            sampler.environment(c.data(), got);
+            wrong += std::memcmp(got, want.data(), sizeof got) != 0 || std::memcmp(c.data(), env.data(), sizeof got) != 0;
+        }
+    }
+    CHECK_EQ(wrong, 0u);
 }
 
 // SET_DATA: a GE memory word libGLcore sets reads back through the state

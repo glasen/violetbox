@@ -58,6 +58,7 @@ public:
     static unsigned read_texel_bytes(u32 xfrmode);
 
     bool empty() const { return tram_.empty(); }
+    const u8* data() const { return tram_.data(); }  // two nibbles a byte, the low one first
 
 private:
     u32 nibble(std::size_t a) const { return a / 2 < tram_.size() ? (tram_[a / 2] >> (4 * (a & 1))) & 0xF : 0; }

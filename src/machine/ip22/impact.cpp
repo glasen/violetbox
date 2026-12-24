@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Andy Taylor
 #include "machine/ip22/impact.h"
+#include "machine/ip22/impact_pp1.h"
 
 #include <algorithm>
 #include <cstring>
@@ -58,31 +59,8 @@ constexpr unsigned kVc3CursorGlyph = 1, kVc3CursorX = 2, kVc3CursorY = 3, kVc3Ma
 constexpr unsigned kVc3SramPtr = 7, kVc3Scanline = 0xB, kVc3CursorControl = 0x1D, kVc3DisplayControl = 0x1E;
 constexpr unsigned kLinesPerFrame = 1066;
 
-constexpr u64 kWord36 = (u64{1} << 36) - 1;
-
-// 4x4 ordered dither thresholds (0-15).
-constexpr u8 kBayer[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
-
-u64 logic_op(unsigned op, u64 src, u64 dst) {
-    switch (op & 15) {
-        case 0x0: return 0;
-        case 0x1: return src & dst;
-        case 0x2: return src & ~dst;
-        case 0x3: return src;
-        case 0x4: return ~src & dst;
-        case 0x5: return dst;
-        case 0x6: return src ^ dst;
-        case 0x7: return src | dst;
-        case 0x8: return ~(src | dst);
-        case 0x9: return ~(src ^ dst);
-        case 0xA: return ~dst;
-        case 0xB: return src | ~dst;
-        case 0xC: return ~src;
-        case 0xD: return ~src | dst;
-        case 0xE: return ~(src & dst);
-        default: return ~u64{0};
-    }
-}
+using pp1::kWord36;
+using pp1::logic_op;
 
 int half(u32 v) { return static_cast<s16>(v & 0xFFFF); }  // a signed 16-bit field
 
@@ -1848,30 +1826,7 @@ void Impact::store_planned(const StorePlan& p, int fx, int fy, u32 colour) {
         unhandled_pp1_ = p.t.pp1;
         return;
     }
-    const u32 r = colour & 0xFF, g = (colour >> 8) & 0xFF, b = (colour >> 16) & 0xFF, a = colour >> 24;
-    u64 w;
-    switch (p.type) {
-        case 0:
-        case 1: {  // pixel pairs (4:4:4 or 5:5:5): the colour in both halves
-            const unsigned bits = p.type == 0 ? 4 : 5;
-            auto q = [&](u32 c) {
-                if (!p.dither) return c >> (8 - bits);
-                const u32 th = kBayer[fy & 3][fx & 3];
-                const u32 v = (c * ((1u << bits) - 1) * 16 + th * 255) / (255 * 16);
-                return std::min(v, (1u << bits) - 1);
-            };
-            const u64 v = q(r) | (q(g) << bits) | (q(b) << (2 * bits));
-            if (p.type == 0) w = v | (v << 12) | (u64{a >> 4} << 24) | (u64{a >> 4} << 28);
-            else w = v | (v << 15) | (u64{a >> 7} << 30) | (u64{a >> 7} << 31);
-            break;
-        }
-        case 2: w = colour; break;  // RGBA 8888
-        case 3:
-            w = colour & 0xFFFFFF;
-            if (p.size36) w |= u64{(r >> 4) | ((g >> 4) << 4) | ((b >> 4) << 8)} << 24;  // 12:12:12 low nibbles
-            break;
-        default: w = (colour & 0xFFF) | (u64{colour & 0xFFF} << 12); break;  // colour index, both buffers
-    }
+    const u64 w = pp1::format(p.type, p.dither, p.size36, fx, fy, colour);
     for (unsigned k = 0; k < p.puts; ++k) {
         u64* q = word_at(p.page[k], fx, fy);
         const u64 v = p.logic ? logic_op(p.op, w, *q) : w;

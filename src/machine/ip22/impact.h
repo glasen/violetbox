@@ -215,6 +215,11 @@ private:
     bool gl_visible(const GeDraw& d, int fx, int fy) const;
     void gl_fragment(const GeDraw& d, const StorePlan& plan, int x, int y, const float* rgba, float z);
     void gl_fragment_at(const GeDraw& d, const StorePlan& plan, int x, int y, int fx, int fy, const float* rgba, float z);
+    // A triangle's rows of fragments: its set-up, and the rows [ya, yb] drawn
+    // (disjoint rows may be drawn at once on several threads). Returns the
+    // pixels written.
+    struct Triangle;
+    u64 triangle_rows(const Triangle& tri, int ya, int yb);
     bool gl_clear_rect(const GeDraw& d, int& x0, int& x1, int& y0, int& y1) const;
     u32& zst_at(int fx, int fy);
     // Whether a framebuffer pixel may be written: its clip ID matches and it
@@ -420,7 +425,6 @@ private:
     std::vector<u8> cid_ = std::vector<u8>(kFbSize * kFbSize);
     ImpactTram tram_;
     std::vector<u32> zst_;  // depth (23:0) and stencil (31:24) a framebuffer pixel, made on first use
-    std::vector<float> gl_span_;  // ge_triangle's working rows
     std::optional<std::array<u32, 0x400>> gl_saved_rss_;  // the X server's raster registers during a GL pixel operation
     unsigned gl_read_zst_ = 0;  // a GL read of the depth (1) or stencil (2) buffer is armed
 

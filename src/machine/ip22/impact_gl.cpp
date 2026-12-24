@@ -8,10 +8,15 @@
 // depth and stencil (ZST) buffer is kept as its own plane: where the pixel
 // processors place it in RDRAM is not known, and nothing but GL reads it.
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <optional>
 #include <utility>
 
+#include "core/worker_pool.h"
 #include "machine/ip22/impact.h"
+#include "machine/ip22/impact_pp1.h"
+#include "machine/ip22/impact_sampler.h"
 
 namespace sg::ip22 {
 
@@ -32,12 +37,28 @@ bool compare(u32 func, double a, double b) {
     }
 }
 
-// Rounded half away from zero, as lround() but without the library call
-// (adding the half in double is exact for any float).
-u8 to8(float c) { return static_cast<u8>(static_cast<int>(static_cast<double>(std::clamp(c, 0.0f, 1.0f) * 255.0f) + 0.5)); }
-
-// A colour as RGBA 8888; a depth in buffer units as the stored 24 bits.
-u32 pack(const float* c) { return to8(c[0]) | to8(c[1]) << 8 | to8(c[2]) << 16 | u32{to8(c[3])} << 24; }
+// A colour as RGBA 8888, each component rounded half up (in single
+// precision the fraction left by the conversion is exact, where adding the
+// half first would not be).
+u32 pack(const float* c) {
+#if defined(SG_IMPACT_SSE2)
+    const __m128 x = _mm_mul_ps(_mm_min_ps(_mm_max_ps(_mm_loadu_ps(c), _mm_setzero_ps()), _mm_set1_ps(1.0f)), _mm_set1_ps(255.0f));
+    __m128i v = _mm_cvttps_epi32(x);
+    v = _mm_sub_epi32(v, _mm_castps_si128(_mm_cmpge_ps(_mm_sub_ps(x, _mm_cvtepi32_ps(v)), _mm_set1_ps(0.5f))));
+    v = _mm_packs_epi32(v, v);
+    return static_cast<u32>(_mm_cvtsi128_si32(_mm_packus_epi16(v, v)));
+#else
+    s32 v[4];
+    for (unsigned k = 0; k < 4; ++k) {
+        float x = c[k] < 0.0f ? 0.0f : c[k];
+        x = (1.0f < x ? 1.0f : x) * 255.0f;
+        const s32 i = static_cast<s32>(x);
+        v[k] = i + (x - static_cast<float>(i) >= 0.5f);
+    }
+    return static_cast<u32>(v[0] | v[1] << 8 | v[2] << 16) | static_cast<u32>(v[3]) << 24;
+#endif
+}
+// A depth in buffer units as the stored 24 bits.
 u32 depth_value(float z) { return static_cast<u32>(std::clamp(z, 0.0f, ImpactGe::kZMax) + 0.5f) & 0xFFFFFF; }
 
 // The part of framebuffer row fy, cut to [x0, x1], inside every screen mask
@@ -104,6 +125,83 @@ float blend_factor(u32 f, unsigned k, const float* s, const float* d, const std:
     }
 }
 
+// The stencil and depth tests of a fragment at depth `z`, and what they
+// leave in the buffer; whether it goes on.
+bool zst_test(const GeDraw& d, u32& zst, float z) {
+    const u32 s_old = zst >> 24, zold = zst & 0xFFFFFF;
+    const u32 zv = depth_value(z);
+    const bool spass = !d.stencil || compare(d.st_func, d.st_ref & d.st_cmask, s_old & d.st_cmask);
+    const bool zpass = spass && (!d.depth_test || compare(d.depth_func, zv, zold));
+    u32 n = zst;
+    if (d.stencil) {
+        const u32 op = !spass ? d.st_ops[0] : !zpass ? d.st_ops[1] : d.st_ops[2];
+        u32 s_new = s_old;
+        switch (op) {
+            case 1: s_new = 0; break;
+            case 2: s_new = d.st_ref; break;
+            case 3: s_new = std::min(s_old + 1, 0xFFu); break;
+            case 4: s_new = s_old ? s_old - 1 : 0; break;
+            case 5: s_new = ~s_old & 0xFF; break;
+            default: break;
+        }
+        const u32 s = (s_old & ~d.st_wmask) | (s_new & d.st_wmask);
+        n = (n & 0xFFFFFF) | (s & 0xFF) << 24;
+    }
+    if (zpass && d.depth_test && d.depth_write) n = (n & 0xFF000000u) | zv;
+    zst = n;
+    return zpass;
+}
+
+// A fragment's colour as it is written: an index, or RGBA 8888, blended with
+// the buffer's `dst`.
+u32 fragment_colour(const GeDraw& d, const float* c, u32 dst) {
+    if (d.ci) return static_cast<u32>(std::lround(std::clamp(c[0], 0.0f, 1.0f) * 4095.0f)) & 0xFFF;
+    if (!d.blend) return pack(c);
+    const float dc[4] = {(dst & 0xFF) / 255.0f, ((dst >> 8) & 0xFF) / 255.0f, ((dst >> 16) & 0xFF) / 255.0f, (dst >> 24) / 255.0f};
+    float sc[4];
+    for (unsigned k = 0; k < 4; ++k) sc[k] = std::clamp(c[k], 0.0f, 1.0f);
+    float o[4];
+    if (d.blend_src == 0x302 && d.blend_dst == 0x303 && d.blend_eq == 0) {  // plain transparency
+        for (unsigned k = 0; k < 4; ++k) o[k] = sc[k] * sc[3] + dc[k] * (1 - sc[3]);
+        return pack(o);
+    }
+    for (unsigned k = 0; k < 4; ++k) {
+        const float fs = blend_factor(d.blend_src, k, sc, dc, d.blend_color), fd = blend_factor(d.blend_dst, k, sc, dc, d.blend_color);
+        switch (d.blend_eq) {
+            case 0x8007: o[k] = std::min(sc[k], dc[k]); break;
+            case 0x8008: o[k] = std::max(sc[k], dc[k]); break;
+            case 0x800A: o[k] = sc[k] * fs - dc[k] * fd; break;
+            case 0x800B: o[k] = dc[k] * fd - sc[k] * fs; break;
+            default: o[k] = sc[k] * fs + dc[k] * fd; break;
+        }
+    }
+    return pack(o);
+}
+
+// The colour (8-8-8-8, or an index) in a word of pixel type `type`; `b`: in
+// a pair, the second buffer's.
+u32 word_colour(unsigned type, bool b, u64 w) {
+    auto widen = [](u32 v, unsigned n) { return n >= 8 ? v : n == 1 ? v * 255 : ((v << (8 - n)) | (v >> (2 * n - 8))) & 0xFF; };
+    switch (type) {
+        case 0:
+        case 1: {
+            const unsigned n = type == 0 ? 4 : 5;
+            const u32 c = static_cast<u32>(b ? w >> (3 * n) : w);
+            u32 rgb = 0;
+            for (unsigned k = 0; k < 3; ++k) rgb |= widen((c >> (n * k)) & ((1u << n) - 1), n) << (8 * k);
+            const unsigned apos = type == 0 ? (b ? 28 : 24) : (b ? 31 : 30), aw = type == 0 ? 4 : 1;
+            return rgb | widen(static_cast<u32>(w >> apos) & ((1u << aw) - 1), aw) << 24;
+        }
+        case 2: return static_cast<u32>(w);
+        case 3: return (static_cast<u32>(w) & 0xFFFFFF) | 0xFF000000u;
+        default: return static_cast<u32>(b ? w >> 12 : w) & 0xFFF;
+    }
+}
+
+// Work, in untextured pixels, that makes sharing a triangle's rows among
+// threads worth waking them.
+constexpr double kSharedWork = 4000;
+
 }  // namespace
 
 Impact::PixelTarget Impact::gl_target(const GeDraw& d) const {
@@ -134,22 +232,7 @@ u32 Impact::target_colour(const PixelTarget& t, int fx, int fy) const {
     const bool b = field == 2 || field == 4;
     const unsigned page_b = (t.drb >> 10) & 0x3FF ? (t.drb >> 10) & 0x3FF : page_a;
     const bool same_word = type <= 1 || type >= 4;
-    const u64 w = *word_at(b && !same_word ? page_b : page_a, fx, fy);
-    auto widen = [](u32 v, unsigned n) { return n >= 8 ? v : n == 1 ? v * 255 : ((v << (8 - n)) | (v >> (2 * n - 8))) & 0xFF; };
-    switch (type) {
-        case 0:
-        case 1: {
-            const unsigned n = type == 0 ? 4 : 5;
-            const u32 c = static_cast<u32>(b ? w >> (3 * n) : w);
-            u32 rgb = 0;
-            for (unsigned k = 0; k < 3; ++k) rgb |= widen((c >> (n * k)) & ((1u << n) - 1), n) << (8 * k);
-            const unsigned apos = type == 0 ? (b ? 28 : 24) : (b ? 31 : 30), aw = type == 0 ? 4 : 1;
-            return rgb | widen(static_cast<u32>(w >> apos) & ((1u << aw) - 1), aw) << 24;
-        }
-        case 2: return static_cast<u32>(w);
-        case 3: return (static_cast<u32>(w) & 0xFFFFFF) | 0xFF000000u;
-        default: return static_cast<u32>(b ? w >> 12 : w) & 0xFFF;
-    }
+    return word_colour(type, b, *word_at(b && !same_word ? page_b : page_a, fx, fy));
 }
 
 bool Impact::gl_visible(const GeDraw& d, int fx, int fy) const {
@@ -178,55 +261,9 @@ void Impact::gl_fragment(const GeDraw& d, const StorePlan& plan, int x, int y, c
 void Impact::gl_fragment_at(const GeDraw& d, const StorePlan& plan, int x, int y, int fx, int fy, const float* c, float z) {
     if (d.poly_stipple && !((d.stipple[static_cast<unsigned>(y) & 31] >> (31 - (static_cast<unsigned>(x) & 31))) & 1)) return;
     if (d.alpha_test && !d.ci && !compare(d.alpha_func, c[3], d.alpha_ref)) return;
-    if (d.stencil || d.depth_test) {
-        u32& zst = zst_at(fx, fy);
-        const u32 s_old = zst >> 24, zold = zst & 0xFFFFFF;
-        const u32 zv = depth_value(z);
-        const bool spass = !d.stencil || compare(d.st_func, d.st_ref & d.st_cmask, s_old & d.st_cmask);
-        const bool zpass = spass && (!d.depth_test || compare(d.depth_func, zv, zold));
-        u32 n = zst;
-        if (d.stencil) {
-            const u32 op = !spass ? d.st_ops[0] : !zpass ? d.st_ops[1] : d.st_ops[2];
-            u32 s_new = s_old;
-            switch (op) {
-                case 1: s_new = 0; break;
-                case 2: s_new = d.st_ref; break;
-                case 3: s_new = std::min(s_old + 1, 0xFFu); break;
-                case 4: s_new = s_old ? s_old - 1 : 0; break;
-                case 5: s_new = ~s_old & 0xFF; break;
-                default: break;
-            }
-            const u32 s = (s_old & ~d.st_wmask) | (s_new & d.st_wmask);
-            n = (n & 0xFFFFFF) | (s & 0xFF) << 24;
-        }
-        if (zpass && d.depth_test && d.depth_write) n = (n & 0xFF000000u) | zv;
-        zst = n;
-        if (!zpass) return;
-    }
-    u32 colour;
-    if (d.ci) {
-        colour = static_cast<u32>(std::lround(std::clamp(c[0], 0.0f, 1.0f) * 4095.0f)) & 0xFFF;
-    } else if (d.blend) {
-        const u32 dst = target_colour(plan.t, fx, fy);
-        const float dc[4] = {(dst & 0xFF) / 255.0f, ((dst >> 8) & 0xFF) / 255.0f, ((dst >> 16) & 0xFF) / 255.0f, (dst >> 24) / 255.0f};
-        float sc[4];
-        for (unsigned k = 0; k < 4; ++k) sc[k] = std::clamp(c[k], 0.0f, 1.0f);
-        float o[4];
-        for (unsigned k = 0; k < 4; ++k) {
-            const float fs = blend_factor(d.blend_src, k, sc, dc, d.blend_color), fd = blend_factor(d.blend_dst, k, sc, dc, d.blend_color);
-            switch (d.blend_eq) {
-                case 0x8007: o[k] = std::min(sc[k], dc[k]); break;
-                case 0x8008: o[k] = std::max(sc[k], dc[k]); break;
-                case 0x800A: o[k] = sc[k] * fs - dc[k] * fd; break;
-                case 0x800B: o[k] = dc[k] * fd - sc[k] * fs; break;
-                default: o[k] = sc[k] * fs + dc[k] * fd; break;
-            }
-        }
-        colour = pack(o);
-    } else {
-        colour = pack(c);
-    }
-    store_planned(plan, fx, fy, colour);
+    if ((d.stencil || d.depth_test) && !zst_test(d, zst_at(fx, fy), z)) return;
+    const u32 dst = d.blend && !d.ci ? target_colour(plan.t, fx, fy) : 0;
+    store_planned(plan, fx, fy, fragment_colour(d, c, dst));
 }
 
 // A textured fragment's colour: the texel at (s, t) / q (level of detail
@@ -252,47 +289,92 @@ static float tex_lambda(const GeTexture& t, float dsdx, float dtdx, float dsdy, 
     return rho > 0 && std::isfinite(rho) ? std::log2(rho) : 0;
 }
 
-// Triangles: pixel centres inside, edges shared by two triangles drawn once
-// (left and bottom edges inclusive); colour and depth interpolated linearly
-// in window space, texture coordinates perspective correct (s/w, t/w, q/w
-// linear in window space).
-void Impact::ge_triangle(const GeDraw& d, const GeVertex& a, const GeVertex& b, const GeVertex& c) {
-    const float area = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
-    if (area == 0 || !std::isfinite(area)) return;
-    const GeVertex* v[3] = {&a, &b, &c};
-    if (area < 0) std::swap(v[1], v[2]);  // counter-clockwise
-    const float A = std::abs(area);
-    const int x0 = std::max(-4096, static_cast<int>(std::floor(std::min({a.x, b.x, c.x}))));
-    const int x1 = std::min(4096, static_cast<int>(std::ceil(std::max({a.x, b.x, c.x}))));
-    const int y0 = std::max(-4096, static_cast<int>(std::floor(std::min({a.y, b.y, c.y}))));
-    const int y1 = std::min(4096, static_cast<int>(std::ceil(std::max({a.y, b.y, c.y}))));
-    // Edge i runs from v[i] to v[i+1]; inside is to its left.
-    float ex[3], ey[3];
-    bool incl[3];
-    for (unsigned i = 0; i < 3; ++i) {
-        const GeVertex& p = *v[i];
-        const GeVertex& q = *v[(i + 1) % 3];
-        ex[i] = q.x - p.x, ey[i] = q.y - p.y;
-        // A left edge runs downwards; a bottom edge runs to the right.
-        incl[i] = ey[i] < 0 || (ey[i] == 0 && ex[i] > 0);
+// A triangle's set-up: everything its rows share.
+struct Impact::Triangle {
+    const GeDraw& d;
+    std::array<const GeVertex*, 3> v;  // counter-clockwise
+    float A;                           // twice the area
+    std::array<float, 3> ex, ey;       // edge i runs from v[i] to v[i+1]; inside is to its left
+    std::array<bool, 3> incl;          // pixel centres on the edge are inside
+    float tq[3][3];                    // s/w, t/w, q/w a vertex
+    int xa, xb;                        // the columns that may be touched
+    int ox, oy;
+    StorePlan plan;
+    const ImpactSampler* tex;          // null: not textured
+    // Pixel memory's layout (see word_at).
+    bool two, pair_b;
+    unsigned tiles;
+};
+
+namespace {
+
+// A row's fragments as they go through the stages.
+struct Span {
+    std::vector<float> f;
+    std::vector<s32> i;
+    std::vector<u32> z, at;
+    // The rows: edge weights here and one row up, texture coordinates here
+    // and one row up, and the footprint.
+    enum Row { kL0, kL1, kL2, kS, kT, kSUp, kTUp, kRho, kRows };
+    std::size_t stride = 0;
+    void size(std::size_t n) {
+        if (n <= stride) return;
+        stride = n;
+        f.resize(kRows * n), i.resize(n), z.resize(n), at.resize(n);
     }
-    const StorePlan plan = store_plan(gl_target(d));
-    float tq[3][3];  // s/w, t/w, q/w a vertex
-    for (unsigned i = 0; i < 3; ++i) tq[i][0] = v[i]->t[0] * v[i]->w, tq[i][1] = v[i]->t[1] * v[i]->w, tq[i][2] = v[i]->t[3] * v[i]->w;
-    // Only the rows and spans of the framebuffer, the scissor box and the
-    // window are visited (what gl_fragment would turn away).
-    const int ox = half(d.origin), oy = half(d.origin >> 16), fb = static_cast<int>(kFbSize);
-    int ya = std::max(y0, -oy), yb = std::min(y1, fb - 1 - oy);
-    if (d.scissor) ya = std::max(ya, d.scissor_box[2]), yb = std::min(yb, d.scissor_box[3]);
+    float* row(Row r) { return f.data() + r * stride; }
+};
+
+// The depth test for a row, `in` keeping the fragments that pass.
+template <typename Compare>
+void depth_row(u32* zst, const u32* z, s32* in, unsigned n, bool write, Compare pass) {
+    const u32 w = write ? 0xFFFFFFu : 0;
+    for (unsigned j = 0; j < n; ++j) {
+        const u32 old = zst[j];
+        const s32 ok = in[j] & -static_cast<s32>(pass(static_cast<s32>(z[j]), static_cast<s32>(old & 0xFFFFFF)));
+        const u32 m = static_cast<u32>(ok) & w;
+        in[j] = ok;
+        zst[j] = (old & ~m) | (z[j] & m);
+    }
+}
+
+void depth_row(u32 func, u32* zst, const u32* z, s32* in, unsigned n, bool write) {
+    switch (func & 7) {
+        case 0: std::fill(in, in + n, 0); break;
+        case 1: depth_row(zst, z, in, n, write, [](s32 a, s32 b) { return a < b; }); break;
+        case 2: depth_row(zst, z, in, n, write, [](s32 a, s32 b) { return a == b; }); break;
+        case 3: depth_row(zst, z, in, n, write, [](s32 a, s32 b) { return a <= b; }); break;
+        case 4: depth_row(zst, z, in, n, write, [](s32 a, s32 b) { return a > b; }); break;
+        case 5: depth_row(zst, z, in, n, write, [](s32 a, s32 b) { return a != b; }); break;
+        case 6: depth_row(zst, z, in, n, write, [](s32 a, s32 b) { return a >= b; }); break;
+        default: depth_row(zst, z, in, n, write, [](s32, s32) { return true; }); break;
+    }
+}
+
+}  // namespace
+
+u64 Impact::triangle_rows(const Triangle& tri, int ya, int yb) {
+    static thread_local Span span;
+    const GeDraw& d = tri.d;
+    const auto& v = tri.v;
+    const auto& ex = tri.ex;
+    const auto& ey = tri.ey;
+    const float A = tri.A;
+    const bool zst_used = d.stencil || d.depth_test, plain = !tri.plan.overlay && !tri.plan.unhandled;
+    const bool alpha_test = d.alpha_test && !d.ci, blend = d.blend && !d.ci;
+    // The texel has no say in the depth test unless its alpha can drop the
+    // fragment first, so hidden fragments need no texel.
+    const bool early = zst_used && !alpha_test;
+    const bool footprint = tri.tex && tri.tex->needs_footprint();
+    const float tw = static_cast<float>(1u << (d.tex.size & 0xF)), th = static_cast<float>(1u << ((d.tex.size >> 4) & 0xF));
+    u64 drawn = 0;
     for (int y = ya; y <= yb; ++y) {
         const float py = static_cast<float>(y) + 0.5f;
-        int xa = std::max(x0, -ox), xb = std::min(x1, fb - 1 - ox);
-        if (d.scissor) xa = std::max(xa, d.scissor_box[0]), xb = std::min(xb, d.scissor_box[1]);
-        int fa = xa + ox, fz = xb + ox;
-        if (!mask_span(d, y + oy, fa, fz)) continue;
-        xa = fa - ox, xb = fz - ox;
-        const RowTest visible = row_test(d, &cid_[std::size_t{static_cast<unsigned>(y + oy)} * kFbSize], y + oy);
-        const bool checks = visible.any();
+        const int fy = y + tri.oy;
+        int xa = tri.xa, xb = tri.xb;
+        int fa = xa + tri.ox, fz = xb + tri.ox;
+        if (!mask_span(d, fy, fa, fz)) continue;
+        xa = fa - tri.ox, xb = fz - tri.ox;
         // Each edge's crossing of the row bounds the span, widened by more
         // than the rounding of the edge test below, which still decides.
         for (unsigned i = 0; i < 3 && xa <= xb; ++i) {
@@ -307,58 +389,187 @@ void Impact::ge_triangle(const GeDraw& d, const GeVertex& a, const GeVertex& b, 
             else xa = std::max(xa, static_cast<int>(std::ceil(cross - margin - 0.5)));
         }
         if (xa > xb) continue;
-        // The edge tests and weights for the whole span first, in plain
-        // loops the compiler can run several pixels at a time.
+        // Each stage for the whole span, in plain loops the compiler can run
+        // several pixels at a time. One pixel more than the span has: the
+        // texture's footprint is taken from the next one.
         const unsigned n = static_cast<unsigned>(xb - xa + 1);
-        if (gl_span_.size() < 4 * std::size_t{n}) gl_span_.resize(4 * std::size_t{n});
-        float* const L0 = gl_span_.data();
-        float* const L1 = L0 + n;
-        float* const L2 = L1 + n;
-        float* const IN = L2 + n;  // 1: inside all three edges
-        {
-            float r[3], vx[3];  // each edge's row term; its start's x
-            for (unsigned i = 0; i < 3; ++i) r[i] = ex[i] * (py - v[i]->y), vx[i] = v[i]->x;
-            for (unsigned j = 0; j < n; ++j) {
+        span.size(std::size_t{n} + 1);
+        float* const L0 = span.row(Span::kL0);
+        float* const L1 = span.row(Span::kL1);
+        float* const L2 = span.row(Span::kL2);
+        s32* const in = span.i.data();
+        // The weights of the row at height `qy`: edge i's value weights the
+        // vertex opposite it, i+2.
+        auto edges = [&](float qy, unsigned count, auto&& each) {
+            const float r0 = ex[0] * (qy - v[0]->y), r1 = ex[1] * (qy - v[1]->y), r2 = ex[2] * (qy - v[2]->y);
+            const float x0 = v[0]->x, x1 = v[1]->x, x2 = v[2]->x, y0 = ey[0], y1 = ey[1], y2 = ey[2];
+            for (unsigned j = 0; j < count; ++j) {
                 const float px = static_cast<float>(xa + static_cast<int>(j)) + 0.5f;
-                const float e0 = r[0] - ey[0] * (px - vx[0]), e1 = r[1] - ey[1] * (px - vx[1]), e2 = r[2] - ey[2] * (px - vx[2]);
-                const bool in = (e0 > 0 || (e0 == 0 && incl[0])) && (e1 > 0 || (e1 == 0 && incl[1])) && (e2 > 0 || (e2 == 0 && incl[2]));
-                IN[j] = in ? 1.0f : 0.0f;
-                // Edge i's value weights the vertex opposite it, i+2.
+                each(j, r0 - y0 * (px - x0), r1 - y1 * (px - x1), r2 - y2 * (px - x2));
+            }
+        };
+        {
+            const s32 i0 = tri.incl[0], i1 = tri.incl[1], i2 = tri.incl[2];
+            edges(py, n + 1, [=](unsigned j, float e0, float e1, float e2) {
+                in[j] = -((s32{e0 > 0} | (s32{e0 == 0} & i0)) & (s32{e1 > 0} | (s32{e1 == 0} & i1)) & (s32{e2 > 0} | (s32{e2 == 0} & i2)));
                 L0[j] = e1 / A, L1[j] = e2 / A, L2[j] = e0 / A;
+            });
+        }
+        const RowTest visible = row_test(d, &cid_[std::size_t{static_cast<unsigned>(fy)} * kFbSize], fy);
+        if (visible.any())
+            for (unsigned j = 0; j < n; ++j)
+                if (in[j] && !visible(xa + static_cast<int>(j) + tri.ox)) in[j] = 0;
+        if (d.poly_stipple) {
+            const u32 row = d.stipple[static_cast<unsigned>(y) & 31];
+            for (unsigned j = 0; j < n; ++j) in[j] &= -static_cast<s32>((row >> (31 - (static_cast<unsigned>(xa + static_cast<int>(j)) & 31))) & 1);
+        }
+        const float z0 = v[0]->z, z1 = v[1]->z, z2 = v[2]->z;
+        u32* const zst = zst_used ? &zst_at(xa + tri.ox, fy) : nullptr;  // a row is contiguous
+        if (early && !d.stencil) {
+            u32* const z = span.z.data();
+            for (unsigned j = 0; j < n; ++j) {
+                float f = L0[j] * z0 + L1[j] * z1 + L2[j] * z2;
+                f = f < 0.0f ? 0.0f : f;
+                f = ImpactGe::kZMax < f ? ImpactGe::kZMax : f;
+                z[j] = static_cast<u32>(static_cast<s32>(f + 0.5f)) & 0xFFFFFF;
+            }
+            depth_row(d.depth_func, zst, z, in, n, d.depth_write);
+        } else if (early) {
+            for (unsigned j = 0; j < n; ++j)
+                if (in[j] && !zst_test(d, zst[j], L0[j] * z0 + L1[j] * z1 + L2[j] * z2)) in[j] = 0;
+        }
+        // The fragments left.
+        u32* const at = span.at.data();
+        unsigned left = 0;
+        for (unsigned j = 0; j < n; ++j) {
+            at[left] = j;
+            left += static_cast<u32>(in[j]) & 1;
+        }
+        if (!left) continue;
+        float* const S = span.row(Span::kS);
+        float* const T = span.row(Span::kT);
+        float* const rho = span.row(Span::kRho);
+        if (tri.tex) {
+            const auto& tq = tri.tq;
+            const unsigned lo = at[0], hi = at[left - 1] + 1;  // what the texture is wanted for
+            auto coordinates = [&tq](float m0, float m1, float m2, float& s, float& t) {
+                const float qs = 0.0f + m0 * tq[0][0] + m1 * tq[1][0] + m2 * tq[2][0], qt = 0.0f + m0 * tq[0][1] + m1 * tq[1][1] + m2 * tq[2][1];
+                const float qq = 0.0f + m0 * tq[0][2] + m1 * tq[1][2] + m2 * tq[2][2], by = qq != 0 ? qq : 1.0f;
+                s = qs / by, t = qt / by;
+            };
+            for (unsigned j = lo; j < hi + footprint; ++j) coordinates(L0[j], L1[j], L2[j], S[j], T[j]);
+            if (footprint) {
+                float* const Su = span.row(Span::kSUp);
+                float* const Tu = span.row(Span::kTUp);
+                edges(py + 1, hi, [&](unsigned j, float e0, float e1, float e2) { coordinates(e1 / A, e2 / A, e0 / A, Su[j], Tu[j]); });
+                for (unsigned j = lo; j < hi; ++j) {
+                    const double ax = (S[j + 1] - S[j]) * tw, ay = (T[j + 1] - T[j]) * th, bx = (Su[j] - S[j]) * tw, by = (Tu[j] - T[j]) * th;
+                    const float p = static_cast<float>(std::sqrt(ax * ax + ay * ay)), q = static_cast<float>(std::sqrt(bx * bx + by * by));
+                    rho[j] = p < q ? q : p;
+                }
+                for (unsigned j = lo; j < hi; ++j)
+                    if (!std::isfinite(rho[j])) rho[j] = 0;
+            } else {
+                std::fill(rho + lo, rho + hi, 0.0f);
             }
         }
-        for (int x = xa; x <= xb; ++x) {
-            const unsigned j = static_cast<unsigned>(x - xa);
-            if (IN[j] == 0 || (checks && !visible(x + ox))) continue;
-            const float px = static_cast<float>(x) + 0.5f;
+        // Pixel memory: a tile's stretch of the row at a time.
+        const unsigned engine = tri.two ? static_cast<unsigned>(fy) & 1 : 0;
+        const unsigned mem_row = tri.two ? static_cast<unsigned>(fy) >> 1 : static_cast<unsigned>(fy);
+        std::array<u64*, 2> tile{};
+        int tile_end = -1;
+        const StorePlan& plan = tri.plan;
+        const bool logic = plan.logic;
+        for (unsigned k = 0; k < left; ++k) {
+            const unsigned j = at[k];
+            const int fx = xa + static_cast<int>(j) + tri.ox;
             const float l0 = L0[j], l1 = L1[j], l2 = L2[j];
             float col[4];
-            for (unsigned k = 0; k < 4; ++k) col[k] = l0 * v[0]->c[k] + l1 * v[1]->c[k] + l2 * v[2]->c[k];
-            if (d.tex.on) {
-                // The planes of s/w, t/w, q/w at (px, py) and one pixel on.
-                auto at = [&](float qx, float qy, float& s, float& t) {
-                    float m[3];
-                    for (unsigned i = 0; i < 3; ++i) {
-                        const GeVertex& p = *v[(i + 1) % 3];
-                        const GeVertex& q = *v[(i + 2) % 3];
-                        m[i] = ((q.x - p.x) * (qy - p.y) - (q.y - p.y) * (qx - p.x)) / A;
-                    }
-                    float qs = 0, qt = 0, qq = 0;
-                    for (unsigned i = 0; i < 3; ++i) qs += m[i] * tq[i][0], qt += m[i] * tq[i][1], qq += m[i] * tq[i][2];
-                    s = qq != 0 ? qs / qq : qs, t = qq != 0 ? qt / qq : qt;
-                    return qq;
-                };
-                float s0, t0, sx, tx, sy, ty;
-                at(px, py, s0, t0);
-                at(px + 1, py, sx, tx);
-                at(px, py + 1, sy, ty);
-                const float fog = l0 * v[0]->fog + l1 * v[1]->fog + l2 * v[2]->fog;
-                gl_shade(d, col, s0, t0, 1, tex_lambda(d.tex, sx - s0, tx - t0, sy - s0, ty - t0), fog);
+            for (unsigned c = 0; c < 4; ++c) col[c] = l0 * v[0]->c[c] + l1 * v[1]->c[c] + l2 * v[2]->c[c];
+            if (tri.tex) tri.tex->shade(col, S[j], T[j], rho[j], l0 * v[0]->fog + l1 * v[1]->fog + l2 * v[2]->fog);
+            if (alpha_test) {
+                if (!compare(d.alpha_func, col[3], d.alpha_ref)) continue;
+                if (zst_used && !zst_test(d, zst[j], l0 * z0 + l1 * z1 + l2 * z2)) continue;
             }
-            gl_fragment_at(d, plan, x, y, x + ox, y + oy, col, l0 * v[0]->z + l1 * v[1]->z + l2 * v[2]->z);
+            if (!plain) {
+                store_planned(plan, fx, fy, fragment_colour(d, col, blend ? target_colour(plan.t, fx, fy) : 0));
+                continue;
+            }
+            if (fx >= tile_end) {
+                const int first = fx - fx % static_cast<int>(kTileWidth);
+                tile_end = first + static_cast<int>(kTileWidth);
+                for (unsigned b = 0; b < plan.puts; ++b) {
+                    const std::size_t w = word_index(plan.page[b], first, mem_row);
+                    row_written_[engine][w / kTileWidth] = 1;
+                    tile[b] = &pixmem_[engine][w];
+                }
+            }
+            const unsigned in_tile = static_cast<unsigned>(fx - (tile_end - static_cast<int>(kTileWidth)));
+            const u32 colour = fragment_colour(d, col, blend ? word_colour(plan.type, tri.pair_b, tile[0][in_tile]) : 0);
+            const u64 w = pp1::format(plan.type, plan.dither, plan.size36, fx, fy, colour);
+            for (unsigned b = 0; b < plan.puts; ++b) {
+                u64& q = tile[b][in_tile];
+                q = ((q & ~plan.mask[b]) | ((logic ? pp1::logic_op(plan.op, w, q) : w) & plan.mask[b])) & pp1::kWord36;
+            }
+            ++drawn;
         }
     }
+    return drawn;
+}
+
+// Triangles: pixel centres inside, edges shared by two triangles drawn once
+// (left and bottom edges inclusive); colour and depth interpolated linearly
+// in window space, texture coordinates perspective correct (s/w, t/w, q/w
+// linear in window space).
+void Impact::ge_triangle(const GeDraw& d, const GeVertex& a, const GeVertex& b, const GeVertex& c) {
+    const float area = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
+    if (area == 0 || !std::isfinite(area)) return;
+    Triangle tri{d, {&a, &b, &c}, std::abs(area), {}, {}, {}, {}, 0, 0, half(d.origin), half(d.origin >> 16), store_plan(gl_target(d)), nullptr, false, false, 0};
+    auto& v = tri.v;
+    if (area < 0) std::swap(v[1], v[2]);
+    const int x0 = std::max(-4096, static_cast<int>(std::floor(std::min({a.x, b.x, c.x}))));
+    const int x1 = std::min(4096, static_cast<int>(std::ceil(std::max({a.x, b.x, c.x}))));
+    const int y0 = std::max(-4096, static_cast<int>(std::floor(std::min({a.y, b.y, c.y}))));
+    const int y1 = std::min(4096, static_cast<int>(std::ceil(std::max({a.y, b.y, c.y}))));
+    for (unsigned i = 0; i < 3; ++i) {
+        const GeVertex& p = *v[i];
+        const GeVertex& q = *v[(i + 1) % 3];
+        tri.ex[i] = q.x - p.x, tri.ey[i] = q.y - p.y;
+        // A left edge runs downwards; a bottom edge runs to the right.
+        tri.incl[i] = tri.ey[i] < 0 || (tri.ey[i] == 0 && tri.ex[i] > 0);
+        tri.tq[i][0] = p.t[0] * p.w, tri.tq[i][1] = p.t[1] * p.w, tri.tq[i][2] = p.t[3] * p.w;
+    }
+    // Only the rows and spans of the framebuffer, the scissor box and the
+    // window are visited (what gl_fragment would turn away).
+    const int fb = static_cast<int>(kFbSize);
+    int ya = std::max(y0, -tri.oy), yb = std::min(y1, fb - 1 - tri.oy);
+    tri.xa = std::max(x0, -tri.ox), tri.xb = std::min(x1, fb - 1 - tri.ox);
+    if (d.scissor) {
+        ya = std::max(ya, d.scissor_box[2]), yb = std::min(yb, d.scissor_box[3]);
+        tri.xa = std::max(tri.xa, d.scissor_box[0]), tri.xb = std::min(tri.xb, d.scissor_box[1]);
+    }
     ++display_version_;
+    if (ya > yb || tri.xa > tri.xb) return;
+    std::optional<ImpactSampler> sampler;
+    if (d.tex.on) tri.tex = &sampler.emplace(tram_, d.tex);
+    if (zst_.empty() && (d.stencil || d.depth_test)) zst_at(0, 0);  // made here, not by the rows
+    tri.two = engines() == 2 && !pixmem_[1].empty();
+    const unsigned field = (d.pp1 >> 14) & 0x7F;
+    tri.pair_b = field == 2 || field == 4;
+    // Rows are independent, so several threads share out a large triangle's:
+    // each touches its own rows of the buffers (with two buffers written,
+    // rows of one could be rows of the other).
+    const double box = static_cast<double>(tri.xb - tri.xa + 1) * (yb - ya + 1);
+    const double work = std::min(static_cast<double>(tri.A) / 2, box) * (d.tex.on ? 4 : 1);
+    if (work < kSharedWork || tri.plan.puts != 1 || tri.plan.overlay || tri.plan.unhandled) {
+        pixels_drawn_ += triangle_rows(tri, ya, yb);
+        return;
+    }
+    std::atomic<u64> drawn{0};
+    WorkerPool::shared().run(static_cast<unsigned>(yb - ya + 1), [&](unsigned first, unsigned last) {
+        drawn += triangle_rows(tri, ya + static_cast<int>(first), ya + static_cast<int>(last) - 1);
+    });
+    pixels_drawn_ += drawn;
 }
 
 // Lines: along the major axis, the pixels whose centres lie in [start, end)
@@ -577,13 +788,34 @@ void Impact::ge_clear_colour(const GeDraw& d, u32 colour) {
     int x0, x1, y0, y1;
     if (!gl_clear_rect(d, x0, x1, y0, y1)) return;
     const StorePlan plan = store_plan(gl_target(d));
+    const bool plain = !plan.overlay && !plan.unhandled;
     for (int fy = y0; fy <= y1; ++fy) {
         int a = x0, b = x1;
         if (!mask_span(d, fy, a, b)) continue;
         const RowTest visible = row_test(d, &cid_[std::size_t{static_cast<unsigned>(fy)} * kFbSize], fy);
         const bool checks = visible.any();
-        for (int fx = a; fx <= b; ++fx)
-            if (!checks || visible(fx)) store_planned(plan, fx, fy, colour);
+        if (checks || !plain) {
+            for (int fx = a; fx <= b; ++fx)
+                if (!checks || visible(fx)) store_planned(plan, fx, fy, colour);
+            continue;
+        }
+        // Dither repeats every four pixels; a tile's stretch of the row at a
+        // time.
+        std::array<u64, 4> word;
+        for (int k = 0; k < 4; ++k) word[static_cast<unsigned>(k)] = pp1::format(plan.type, plan.dither, plan.size36, k, fy, colour);
+        for (int fx = a; fx <= b;) {
+            const int end = std::min(b + 1, fx - fx % static_cast<int>(kTileWidth) + static_cast<int>(kTileWidth));
+            for (unsigned k = 0; k < plan.puts; ++k) {
+                u64* const q = word_at(plan.page[k], fx, fy);
+                const u64 m = plan.mask[k] & pp1::kWord36, keep = pp1::kWord36 & ~plan.mask[k];
+                if (plan.logic)
+                    for (int x = fx; x < end; ++x) q[x - fx] = (q[x - fx] & keep) | (pp1::logic_op(plan.op, word[x & 3], q[x - fx]) & m);
+                else
+                    for (int x = fx; x < end; ++x) q[x - fx] = (q[x - fx] & keep) | (word[x & 3] & m);
+            }
+            fx = end;
+        }
+        pixels_drawn_ += static_cast<u64>(b - a + 1);
     }
     ++display_version_;
 }
