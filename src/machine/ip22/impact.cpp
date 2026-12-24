@@ -83,6 +83,7 @@ Impact::Impact(Scheduler& scheduler, double cpu_hz)
 }
 
 void Impact::reset() {
+    settle();
     std::fill(ucode_.begin(), ucode_.end(), 0);
     std::fill(priv_.begin(), priv_.end(), 0);
     flags_ = flag_enable_ = int_enable_ = 0;
@@ -718,7 +719,8 @@ void Impact::ge_command(FifoPort& port, u32 cmd, const u32* data, unsigned words
     // fourth component of 1.0.
     const unsigned conv = port.conv;
     if ((conv & 0x60) && bytes) {
-        std::vector<u32> f;
+        std::vector<u32>& f = converted_;
+        f.clear();
         auto put = [&](double v) {
             const float x = static_cast<float>(v);
             u32 b;
@@ -1113,6 +1115,7 @@ u32 Impact::rss_read(u32 reg) const {
 
 void Impact::rss_write(u32 reg, u32 value, bool go) {
     reg &= 0x3FF;
+    if (reg == kDrbSize) settle();
     rss_[reg] = value;
     if (reg == kIrAlias) rss_[kIr] = value;
     if (reg == kXfrControl && (value & 0xF) == 9 && dma_read_pending_)  // the raster side of a DMA read
@@ -1386,6 +1389,7 @@ void Impact::pixel_to_host(u32 px, std::vector<u8>& out) const {
 // The read buffer's pixel (PP1FILLMODE bits 25:21: 0 A, 1 B, 4 the overlay)
 // in store_pixel's terms.
 u32 Impact::read_pixel(int fx, int fy) const {
+    settle();
     if (fx < 0 || fy < 0 || fx >= static_cast<int>(kFbSize) || fy >= static_cast<int>(kFbSize)) return 0;
     if (gl_read_zst_) {  // the depth word as it is, or the stencil index
         const u32 z = zst_.empty() ? 0 : zst_[std::size_t{static_cast<unsigned>(fy)} * kFbSize + static_cast<unsigned>(fx)];
@@ -1675,6 +1679,7 @@ void Impact::dma_run(u32 word) {
 // texel the transfer mode's size, its bytes kept as they come. Pages are
 // relative to the context's TRAM base, as the GE's loads are.
 void Impact::te_load_bytes(const std::vector<u8>& bytes) {
+    settle();
     const unsigned bpt = std::max(1u, ImpactTram::read_texel_bytes(rss_[kXfrMode]));
     GeTexLoad l;
     l.mode = rss_[kTlMode];
@@ -1702,10 +1707,14 @@ void Impact::te_load_bytes(const std::vector<u8>& bytes) {
     te_load_part_.assign(in.begin() + static_cast<std::ptrdiff_t>(at), in.end());
 }
 
-u64 Impact::pixel_word(unsigned page, int fx, int fy) const { return *word_at(page, fx, fy); }
+u64 Impact::pixel_word(unsigned page, int fx, int fy) const {
+    settle();
+    return *word_at(page, fx, fy);
+}
 
 // The overlay: 768 x 16 pixel pages of 9-bit pixels, four to a word.
 const u64* Impact::overlay_word(unsigned page, int fx, int fy, unsigned& shift) const {
+    settle();
     const unsigned two = engines() == 2 && !pixmem_[1].empty();
     const unsigned engine = two ? fy & 1 : 0, row = two ? static_cast<unsigned>(fy) >> 1 : static_cast<unsigned>(fy);
     const unsigned tiles = std::max(1u, rss_[kDrbSize] & 3);
@@ -1763,6 +1772,7 @@ Impact::PixelTarget Impact::rss_target() const {
 }
 
 void Impact::store_pixel(int fx, int fy, u32 colour) {
+    settle();
     if (!pixel_visible(fx, fy)) return;
     if (((rss_[kPp1FillMode] >> 14) & 0x7F) == 0x50) {  // the clip-ID planes, under PP1WINMODE's write enables (11:10)
         u8& c = cid_[std::size_t{static_cast<unsigned>(fy)} * kFbSize + static_cast<unsigned>(fx)];
@@ -1816,6 +1826,7 @@ Impact::StorePlan Impact::store_plan(const PixelTarget& t) const {
 }
 
 void Impact::store_planned(const StorePlan& p, int fx, int fy, u32 colour) {
+    settle();
     if (p.overlay) {
         store_overlay(p.t, fx, fy, colour & 0xFF);
         ++pixels_drawn_;
@@ -1893,6 +1904,7 @@ Impact::Shown Impact::shown() const {
 // As render_full(), but converting only the rows that show a page row
 // written since the last call, or that the cursor left or entered.
 bool Impact::render(std::vector<u32>& argb, unsigned& width, unsigned& height) {
+    settle();
     const Shown now = shown();
     width = now.width, height = now.height;
     const std::size_t total = std::size_t{width} * height;
@@ -1945,6 +1957,7 @@ bool Impact::render(std::vector<u32>& argb, unsigned& width, unsigned& height) {
 }
 
 bool Impact::render_full(std::vector<u32>& argb, unsigned& width, unsigned& height) const {
+    settle();
     display_size(width, height);
     argb.assign(std::size_t{width} * height, 0xFF000000u);
     if (!dac_.regs[4]) return true;  // pixel read mask 0: blank

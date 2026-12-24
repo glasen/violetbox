@@ -198,9 +198,22 @@ u32 word_colour(unsigned type, bool b, u64 w) {
     }
 }
 
-// Work, in untextured pixels, that makes sharing a triangle's rows among
-// threads worth waking them.
-constexpr double kSharedWork = 4000;
+// Runs rows(first, last) over the rows [y0, y1] of `width` pixels each: at
+// once on several threads where they are `apart` and there is enough to do.
+template <typename Rows>
+void share_rows(int y0, int y1, int width, bool apart, Rows rows) {
+    constexpr int kSharedPixels = 100000;
+    if (!apart || (y1 - y0 + 1) * width < kSharedPixels) return rows(y0, y1);
+    WorkerPool::shared().run(static_cast<unsigned>(y1 - y0 + 1), [&](unsigned first, unsigned last) {
+        rows(y0 + static_cast<int>(first), y0 + static_cast<int>(last) - 1);
+    });
+}
+
+// Work, in untextured pixels, that makes sharing rows among threads worth
+// waking them, and what a triangle costs besides its pixels.
+constexpr double kSharedWork = 4000, kTriangleWork = 60;
+// A batch is drawn when it holds this many triangles or drawing states.
+constexpr unsigned kBatchTriangles = 1024, kBatchStates = 64;
 
 }  // namespace
 
@@ -299,11 +312,10 @@ struct Impact::Triangle {
     float tq[3][3];                    // s/w, t/w, q/w a vertex
     int xa, xb;                        // the columns that may be touched
     int ox, oy;
-    StorePlan plan;
+    const StorePlan& plan;
     const ImpactSampler* tex;          // null: not textured
     // Pixel memory's layout (see word_at).
     bool two, pair_b;
-    unsigned tiles;
 };
 
 namespace {
@@ -377,7 +389,8 @@ u64 Impact::triangle_rows(const Triangle& tri, int ya, int yb) {
         xa = fa - tri.ox, xb = fz - tri.ox;
         // Each edge's crossing of the row bounds the span, widened by more
         // than the rounding of the edge test below, which still decides.
-        for (unsigned i = 0; i < 3 && xa <= xb; ++i) {
+        // (A few pixels are tested as fast as they are ruled out.)
+        for (unsigned i = 0; i < 3 && xb - xa >= 8; ++i) {
             if (ey[i] == 0) continue;
             const GeVertex& p = *v[i];
             const double dy = static_cast<double>(py) - p.y;
@@ -517,6 +530,70 @@ u64 Impact::triangle_rows(const Triangle& tri, int ya, int yb) {
     return drawn;
 }
 
+// The triangles waiting to be drawn, in order, and the states they are drawn
+// with: consecutive ones mostly share theirs, worked out once.
+struct Impact::Batch {
+    struct State {
+        GeDraw d;
+        StorePlan plan;
+        std::optional<ImpactSampler> tex;
+        bool shareable = false;  // its rows touch nothing of one another's
+    };
+    struct Item {
+        std::array<GeVertex, 3> v;
+        std::optional<Triangle> tri;
+        int ya = 0, yb = 0;  // window rows
+    };
+    struct Rows {
+        int first, last;  // framebuffer rows
+    };
+    std::vector<State> states = std::vector<State>(kBatchStates);
+    std::vector<Item> items = std::vector<Item>(kBatchTriangles);
+    std::vector<Rows> rows = std::vector<Rows>(kBatchTriangles);
+    unsigned state_count = 0;
+    int first = 0, last = 0;  // framebuffer rows of all of them
+    double work = 0;
+};
+
+// Whether framebuffer rows up to `fy`, as far as column `fx`, are in different
+// words of one buffer: it runs neither past its tiles to a row nor around
+// the end of pixel memory.
+bool Impact::rows_apart(int fx, int fy) const {
+    const bool two = engines() == 2 && !pixmem_[1].empty();
+    const unsigned tiles = std::max(1u, (rss_[kDrbSize] >> 2) & 15);
+    return static_cast<unsigned>(fx) < tiles * kTileWidth && (static_cast<unsigned>(fy) >> two) / kTileRows * tiles + tiles <= kPages;
+}
+
+void Impact::BatchDelete::operator()(Batch* b) const { delete b; }
+
+void Impact::draw_batch() {
+    Batch& b = *batch_;
+    const unsigned n = std::exchange(batched_, 0);
+    // The framebuffer rows [ya, yb] of every triangle, in order.
+    auto draw = [&](int ya, int yb) {
+        u64 drawn = 0;
+        for (unsigned i = 0; i < n; ++i) {
+            if (b.rows[i].first > yb || b.rows[i].last < ya) continue;
+            const Triangle& t = *b.items[i].tri;
+            drawn += triangle_rows(t, std::max(b.items[i].ya, ya - t.oy), std::min(b.items[i].yb, yb - t.oy));
+        }
+        return drawn;
+    };
+    if (b.work < kSharedWork) {
+        pixels_drawn_ += draw(b.first, b.last);
+    } else {
+        std::atomic<u64> drawn{0};
+        WorkerPool::shared().run(static_cast<unsigned>(b.last - b.first + 1), [&](unsigned first, unsigned last) {
+            drawn += draw(b.first + static_cast<int>(first), b.first + static_cast<int>(last) - 1);
+        });
+        pixels_drawn_ += drawn;
+    }
+    b.work = 0;
+    // The last state may go on into the next batch, but texture memory is
+    // free to change: its sampler is made again.
+    b.state_count = 0;
+}
+
 // Triangles: pixel centres inside, edges shared by two triangles drawn once
 // (left and bottom edges inclusive); colour and depth interpolated linearly
 // in window space, texture coordinates perspective correct (s/w, t/w, q/w
@@ -524,58 +601,79 @@ u64 Impact::triangle_rows(const Triangle& tri, int ya, int yb) {
 void Impact::ge_triangle(const GeDraw& d, const GeVertex& a, const GeVertex& b, const GeVertex& c) {
     const float area = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
     if (area == 0 || !std::isfinite(area)) return;
-    Triangle tri{d, {&a, &b, &c}, std::abs(area), {}, {}, {}, {}, 0, 0, half(d.origin), half(d.origin >> 16), store_plan(gl_target(d)), nullptr, false, false, 0};
-    auto& v = tri.v;
-    if (area < 0) std::swap(v[1], v[2]);
-    const int x0 = std::max(-4096, static_cast<int>(std::floor(std::min({a.x, b.x, c.x}))));
-    const int x1 = std::min(4096, static_cast<int>(std::ceil(std::max({a.x, b.x, c.x}))));
-    const int y0 = std::max(-4096, static_cast<int>(std::floor(std::min({a.y, b.y, c.y}))));
-    const int y1 = std::min(4096, static_cast<int>(std::ceil(std::max({a.y, b.y, c.y}))));
+    ++display_version_;
+    // Only the rows and spans of the framebuffer, the scissor box and the
+    // window are visited (what gl_fragment would turn away).
+    const int fb = static_cast<int>(kFbSize), ox = half(d.origin), oy = half(d.origin >> 16);
+    int xa = std::max({-4096, static_cast<int>(std::floor(std::min({a.x, b.x, c.x}))), -ox});
+    int xb = std::min({4096, static_cast<int>(std::ceil(std::max({a.x, b.x, c.x}))), fb - 1 - ox});
+    int ya = std::max({-4096, static_cast<int>(std::floor(std::min({a.y, b.y, c.y}))), -oy});
+    int yb = std::min({4096, static_cast<int>(std::ceil(std::max({a.y, b.y, c.y}))), fb - 1 - oy});
+    if (d.scissor) {
+        ya = std::max(ya, d.scissor_box[2]), yb = std::min(yb, d.scissor_box[3]);
+        xa = std::max(xa, d.scissor_box[0]), xb = std::min(xb, d.scissor_box[1]);
+    }
+    for (unsigned n = 0; n < 4; ++n) {  // the screen masks that keep their inside
+        if ((d.winmode & (0x11u << n)) != (0x11u << n)) continue;
+        const u32 mx = d.masks[n][0], my = d.masks[n][1];
+        xa = std::max(xa, half(mx >> 16) - ox), xb = std::min(xb, half(mx) - ox);
+        ya = std::max(ya, half(my >> 16) - oy), yb = std::min(yb, half(my) - oy);
+    }
+    if (ya > yb || xa > xb) return;
+
+    if (!batch_) batch_.reset(new Batch);
+    Batch& q = *batch_;
+    if (batched_ == kBatchTriangles) settle();
+    const auto same = [&d](const GeDraw& last) { return d.serial && last.serial ? d.serial == last.serial : d == last; };
+    if (!q.state_count || !same(q.states[q.state_count - 1].d)) {
+        const StorePlan plan = store_plan(gl_target(d));
+        // Buffers at different pages may overlay one another's rows.
+        if (q.state_count == kBatchStates || (batched_ && (plan.puts != 1 || plan.page[0] != q.states[0].plan.page[0]))) settle();
+        if (!batched_) q.state_count = 0;
+        Batch::State& s = q.states[q.state_count++];
+        s.d = d;
+        s.plan = plan;
+        s.tex.reset();
+        if (d.tex.on) s.tex.emplace(tram_, s.d.tex);
+        s.shareable = plan.puts == 1 && !plan.overlay && !plan.unhandled;
+    }
+    Batch::State& s = q.states[q.state_count - 1];
+    const bool apart = s.shareable && rows_apart(xb + ox, yb + oy);
+    if (!apart) settle();
+    if ((d.stencil || d.depth_test) && zst_.empty()) zst_at(0, 0);  // made here, not by the rows
+    Batch::Item& item = q.items[batched_];
+    item.v = {a, b, c};
+    if (area < 0) std::swap(item.v[1], item.v[2]);
+    item.ya = ya, item.yb = yb;
+    const unsigned field = (d.pp1 >> 14) & 0x7F;
+    Triangle& tri = item.tri.emplace(Triangle{s.d, {&item.v[0], &item.v[1], &item.v[2]}, std::abs(area), {}, {}, {}, {}, xa, xb, ox, oy,
+                                              s.plan, s.tex ? &*s.tex : nullptr, engines() == 2 && !pixmem_[1].empty(), field == 2 || field == 4});
     for (unsigned i = 0; i < 3; ++i) {
-        const GeVertex& p = *v[i];
-        const GeVertex& q = *v[(i + 1) % 3];
-        tri.ex[i] = q.x - p.x, tri.ey[i] = q.y - p.y;
+        const GeVertex& p = item.v[i];
+        const GeVertex& r = item.v[(i + 1) % 3];
+        tri.ex[i] = r.x - p.x, tri.ey[i] = r.y - p.y;
         // A left edge runs downwards; a bottom edge runs to the right.
         tri.incl[i] = tri.ey[i] < 0 || (tri.ey[i] == 0 && tri.ex[i] > 0);
         tri.tq[i][0] = p.t[0] * p.w, tri.tq[i][1] = p.t[1] * p.w, tri.tq[i][2] = p.t[3] * p.w;
     }
-    // Only the rows and spans of the framebuffer, the scissor box and the
-    // window are visited (what gl_fragment would turn away).
-    const int fb = static_cast<int>(kFbSize);
-    int ya = std::max(y0, -tri.oy), yb = std::min(y1, fb - 1 - tri.oy);
-    tri.xa = std::max(x0, -tri.ox), tri.xb = std::min(x1, fb - 1 - tri.ox);
-    if (d.scissor) {
-        ya = std::max(ya, d.scissor_box[2]), yb = std::min(yb, d.scissor_box[3]);
-        tri.xa = std::max(tri.xa, d.scissor_box[0]), tri.xb = std::min(tri.xb, d.scissor_box[1]);
-    }
-    ++display_version_;
-    if (ya > yb || tri.xa > tri.xb) return;
-    std::optional<ImpactSampler> sampler;
-    if (d.tex.on) tri.tex = &sampler.emplace(tram_, d.tex);
-    if (zst_.empty() && (d.stencil || d.depth_test)) zst_at(0, 0);  // made here, not by the rows
-    tri.two = engines() == 2 && !pixmem_[1].empty();
-    const unsigned field = (d.pp1 >> 14) & 0x7F;
-    tri.pair_b = field == 2 || field == 4;
-    // Rows are independent, so several threads share out a large triangle's:
-    // each touches its own rows of the buffers (with two buffers written,
-    // rows of one could be rows of the other).
-    const double box = static_cast<double>(tri.xb - tri.xa + 1) * (yb - ya + 1);
-    const double work = std::min(static_cast<double>(tri.A) / 2, box) * (d.tex.on ? 4 : 1);
-    if (work < kSharedWork || tri.plan.puts != 1 || tri.plan.overlay || tri.plan.unhandled) {
+    if (!apart) {  // on its own, here
         pixels_drawn_ += triangle_rows(tri, ya, yb);
+        q.state_count = 0;
         return;
     }
-    std::atomic<u64> drawn{0};
-    WorkerPool::shared().run(static_cast<unsigned>(yb - ya + 1), [&](unsigned first, unsigned last) {
-        drawn += triangle_rows(tri, ya + static_cast<int>(first), ya + static_cast<int>(last) - 1);
-    });
-    pixels_drawn_ += drawn;
+    const double box = static_cast<double>(xb - xa + 1) * (yb - ya + 1);
+    q.rows[batched_] = {ya + oy, yb + oy};
+    q.first = batched_ ? std::min(q.first, ya + oy) : ya + oy;
+    q.last = batched_ ? std::max(q.last, yb + oy) : yb + oy;
+    q.work += kTriangleWork + std::min(static_cast<double>(tri.A) / 2, box) * (d.tex.on ? 4 : 1);
+    ++batched_;
 }
 
 // Lines: along the major axis, the pixels whose centres lie in [start, end)
 // in the direction of travel; `width` pixels across the minor axis.
 void Impact::ge_line(const GeDraw& d, const GeVertex& a, const GeVertex& b, float width, bool stipple, u32 pattern, u32 repeat,
                      u32& pos) {
+    settle();
     const float dx = b.x - a.x, dy = b.y - a.y;
     const bool xmajor = std::abs(dx) >= std::abs(dy);
     const float da = xmajor ? dx : dy;
@@ -675,6 +773,7 @@ void Impact::smooth_line(const GeDraw& d, const GeVertex& a, const GeVertex& b, 
 }
 
 void Impact::ge_zst_put(const GeDraw& d, int x, int y, bool depth, u32 v) {
+    settle();
     if (d.scissor && (x < d.scissor_box[0] || x > d.scissor_box[1] || y < d.scissor_box[2] || y > d.scissor_box[3])) return;
     int fx, fy;
     if (!gl_to_framebuffer(d, x, y, fx, fy) || !gl_visible(d, fx, fy)) return;
@@ -684,6 +783,7 @@ void Impact::ge_zst_put(const GeDraw& d, int x, int y, bool depth, u32 v) {
 }
 
 void Impact::ge_fragment(const GeDraw& d, int x, int y, const std::array<float, 4>& colour, float z) {
+    settle();
     gl_fragment(d, store_plan(gl_target(d)), x, y, colour.data(), z);
     ++display_version_;
 }
@@ -692,6 +792,7 @@ void Impact::ge_fragment(const GeDraw& d, int x, int y, const std::array<float, 
 // window's loaded (origin, Y up, screen masks, clip-ID match, the buffer
 // and pixel mode); they come back when it ends.
 void Impact::ge_bracket(bool enter, const GeDraw* d) {
+    settle();
     if (!enter) {
         if (gl_saved_rss_) rss_ = *gl_saved_rss_;
         gl_saved_rss_.reset();
@@ -713,6 +814,7 @@ void Impact::ge_bracket(bool enter, const GeDraw* d) {
 // buffer the GE names; the host's transfer reads it out.
 void Impact::ge_read_pixels(const GeDraw& d, u32 block_start, u32 block_end, u32 xfrmode, bool pio, u32 drb, bool b_half,
                             unsigned zst) {
+    settle();
     (void)d;
     rss_[kDrbPointers] = drb;
     rss_[kPp1FillMode] = (rss_[kPp1FillMode] & ~(0x1Fu << 21)) | (b_half ? 1u << 21 : 0);
@@ -726,6 +828,7 @@ void Impact::ge_read_pixels(const GeDraw& d, u32 block_start, u32 block_end, u32
 
 // A texture readback: its rows go to the host's DMA reads.
 void Impact::ge_tex_read(const GeTexture& t, u32 xfrmode, bool raw, unsigned rows, unsigned w) {
+    settle();
     if (!w || w > 8192 || rows > 8192) return;
     te_out_.clear();
     for (unsigned r = 0; r < rows; ++r) {
@@ -740,6 +843,7 @@ void Impact::ge_tex_read(const GeTexture& t, u32 xfrmode, bool raw, unsigned row
 // rounded), each pixel drawn with its coverage multiplying alpha (at least
 // half covered in colour index); the GE11's own coverage is not known.
 void Impact::ge_point(const GeDraw& d, const GeVertex& v, float size) {
+    settle();
     if (d.point_smooth) {
         const float r = std::max(size, 1.0f) / 2;
         std::array<float, 4> c = v.c;
@@ -785,58 +889,82 @@ bool Impact::gl_clear_rect(const GeDraw& d, int& x0, int& x1, int& y0, int& y1) 
 }
 
 void Impact::ge_clear_colour(const GeDraw& d, u32 colour) {
+    settle();
     int x0, x1, y0, y1;
     if (!gl_clear_rect(d, x0, x1, y0, y1)) return;
     const StorePlan plan = store_plan(gl_target(d));
-    const bool plain = !plan.overlay && !plan.unhandled;
-    for (int fy = y0; fy <= y1; ++fy) {
-        int a = x0, b = x1;
-        if (!mask_span(d, fy, a, b)) continue;
-        const RowTest visible = row_test(d, &cid_[std::size_t{static_cast<unsigned>(fy)} * kFbSize], fy);
-        const bool checks = visible.any();
-        if (checks || !plain) {
-            for (int fx = a; fx <= b; ++fx)
-                if (!checks || visible(fx)) store_planned(plan, fx, fy, colour);
-            continue;
-        }
-        // Dither repeats every four pixels; a tile's stretch of the row at a
-        // time.
-        std::array<u64, 4> word;
-        for (int k = 0; k < 4; ++k) word[static_cast<unsigned>(k)] = pp1::format(plan.type, plan.dither, plan.size36, k, fy, colour);
-        for (int fx = a; fx <= b;) {
-            const int end = std::min(b + 1, fx - fx % static_cast<int>(kTileWidth) + static_cast<int>(kTileWidth));
-            for (unsigned k = 0; k < plan.puts; ++k) {
-                u64* const q = word_at(plan.page[k], fx, fy);
-                const u64 m = plan.mask[k] & pp1::kWord36, keep = pp1::kWord36 & ~plan.mask[k];
-                if (plan.logic)
-                    for (int x = fx; x < end; ++x) q[x - fx] = (q[x - fx] & keep) | (pp1::logic_op(plan.op, word[x & 3], q[x - fx]) & m);
-                else
-                    for (int x = fx; x < end; ++x) q[x - fx] = (q[x - fx] & keep) | (word[x & 3] & m);
-            }
-            fx = end;
-        }
-        pixels_drawn_ += static_cast<u64>(b - a + 1);
-    }
     ++display_version_;
+    if (plan.overlay || plan.unhandled) {
+        for (int fy = y0; fy <= y1; ++fy) {
+            int a = x0, b = x1;
+            if (!mask_span(d, fy, a, b)) continue;
+            const RowTest visible = row_test(d, &cid_[std::size_t{static_cast<unsigned>(fy)} * kFbSize], fy);
+            for (int fx = a; fx <= b; ++fx)
+                if (visible(fx)) store_planned(plan, fx, fy, colour);
+        }
+        return;
+    }
+    std::atomic<u64> drawn{0};
+    share_rows(y0, y1, x1 - x0 + 1, plan.puts == 1 && rows_apart(x1, y1), [&](int first, int last) {
+        u64 count = 0;
+        for (int fy = first; fy <= last; ++fy) {
+            int a = x0, b = x1;
+            if (!mask_span(d, fy, a, b)) continue;
+            const RowTest visible = row_test(d, &cid_[std::size_t{static_cast<unsigned>(fy)} * kFbSize], fy);
+            const bool checks = visible.any();
+            // Dither repeats every four pixels; a tile's stretch of the row,
+            // as far as it is visible, at a time.
+            std::array<u64, 4> word;
+            for (int k = 0; k < 4; ++k) word[static_cast<unsigned>(k)] = pp1::format(plan.type, plan.dither, plan.size36, k, fy, colour);
+            for (int fx = a; fx <= b;) {
+                int end = std::min(b + 1, fx - fx % static_cast<int>(kTileWidth) + static_cast<int>(kTileWidth));
+                if (checks) {
+                    if (!visible(fx)) {
+                        ++fx;
+                        continue;
+                    }
+                    int x = fx + 1;
+                    while (x < end && visible(x)) ++x;
+                    end = x;
+                }
+                for (unsigned k = 0; k < plan.puts; ++k) {
+                    u64* const q = word_at(plan.page[k], fx, fy);
+                    const u64 m = plan.mask[k] & pp1::kWord36, keep = pp1::kWord36 & ~plan.mask[k];
+                    if (plan.logic)
+                        for (int x = fx; x < end; ++x) q[x - fx] = (q[x - fx] & keep) | (pp1::logic_op(plan.op, word[x & 3], q[x - fx]) & m);
+                    else
+                        for (int x = fx; x < end; ++x) q[x - fx] = (q[x - fx] & keep) | (word[x & 3] & m);
+                }
+                count += static_cast<u64>(end - fx);
+                fx = end;
+            }
+        }
+        drawn += count;
+    });
+    pixels_drawn_ += drawn;
 }
 
 void Impact::ge_clear_zst(const GeDraw& d, bool depth, u32 value, u32 mask) {
+    settle();
     int x0, x1, y0, y1;
     if (!gl_clear_rect(d, x0, x1, y0, y1)) return;
     const u32 m = depth ? mask & 0xFFFFFF : (mask & 0xFF) << 24;
     const u32 v = depth ? value & 0xFFFFFF : (value & 0xFF) << 24;
-    for (int fy = y0; fy <= y1; ++fy) {
-        int a = x0, b = x1;
-        if (!mask_span(d, fy, a, b)) continue;
-        const RowTest visible = row_test(d, &cid_[std::size_t{static_cast<unsigned>(fy)} * kFbSize], fy);
-        u32* row = &zst_at(a, fy);  // a row is contiguous
-        if (!visible.any()) {
-            for (int fx = a; fx <= b; ++fx, ++row) *row = (*row & ~m) | (v & m);
-            continue;
+    zst_at(0, 0);  // made here, not by the rows
+    share_rows(y0, y1, x1 - x0 + 1, true, [&](int first, int last) {
+        for (int fy = first; fy <= last; ++fy) {
+            int a = x0, b = x1;
+            if (!mask_span(d, fy, a, b)) continue;
+            const RowTest visible = row_test(d, &cid_[std::size_t{static_cast<unsigned>(fy)} * kFbSize], fy);
+            u32* row = &zst_at(a, fy);  // a row is contiguous
+            if (!visible.any()) {
+                for (int fx = a; fx <= b; ++fx, ++row) *row = (*row & ~m) | (v & m);
+                continue;
+            }
+            for (int fx = a; fx <= b; ++fx, ++row)
+                if (visible(fx)) *row = (*row & ~m) | (v & m);
         }
-        for (int fx = a; fx <= b; ++fx, ++row)
-            if (visible(fx)) *row = (*row & ~m) | (v & m);
-    }
+    });
 }
 
 }  // namespace sg::ip22

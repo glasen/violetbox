@@ -51,6 +51,7 @@ struct GeTexture {
     std::array<u32, 16> pages{}, border_pages{};
     bool fog = false;
     std::array<float, 3> fog_colour{};
+    bool operator==(const GeTexture&) const = default;
 };
 
 // A texture load's destination, as the texture loader registers give it:
@@ -95,6 +96,9 @@ struct GeDraw {
     bool line_smooth = false, point_smooth = false;  // antialiased lines, points
     bool overlay = false;  // drawing the overlay planes
     GeTexture tex;
+    // Set by the GE: the same number, the same state (0: not known).
+    u64 serial = 0;
+    bool operator==(const GeDraw&) const = default;
 };
 
 // What the raster side does for the GE.
@@ -337,13 +341,26 @@ public:
     // The window from the kernel (a context image or KERN_WINDOW).
     void set_window(u32 origin, u32 mode, u32 pp1winmode, const std::array<std::array<u32, 2>, 4>& masks, u32 drb);
 
-    State& state() { return s_; }
+    State& state() {
+        draw_known_ = false;
+        return s_;
+    }
     const State& state() const { return s_; }
     void init_state();  // OpenGL's initial values
 
     static constexpr u32 kFormatSent = 1u << 31;
 
 private:
+    // Around everything that may change what draw() depends on, and may call
+    // it on the way.
+    struct Changes {
+        explicit Changes(ImpactGe& ge) : ge_(ge) { ge_.draw_known_ = false; }
+        ~Changes() { ge_.draw_known_ = false; }
+        Changes(const Changes&) = delete;
+        Changes& operator=(const Changes&) = delete;
+        ImpactGe& ge_;
+    };
+    bool run_token(u32 cmd, const u32* d, unsigned n);
     void ensure_init() {
         if (!s_.inited) init_state();
     }
@@ -400,7 +417,13 @@ private:
 
     ImpactRaster& raster_;
     State s_;
-    GeDraw draw_;
+    // vertex()'s and polygon()'s working space, too large to set up anew
+    // for every vertex.
+    std::array<PVertex, kMaxPoly> poly_{};
+    std::array<GeVertex, kMaxPoly> window_{};
+    GeDraw draw_;              // draw()'s last answer,
+    bool draw_known_ = false;  // which still holds
+    u64 draw_serial_ = 0;
     bool bracket_ = false;
     // mv_inverse's cache: the modelview it was made from, and its inverse.
     mutable Mat4 inv_of_, inv_;

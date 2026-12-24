@@ -33,6 +33,7 @@
 #include <array>
 #include <deque>
 #include <map>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -207,7 +208,10 @@ private:
                         unsigned zst) override;
     void ge_clear_colour(const GeDraw& d, u32 colour) override;
     void ge_clear_zst(const GeDraw& d, bool depth, u32 value, u32 mask) override;
-    void ge_tex_load(const GeTexLoad& l, unsigned line, const u8* texels, unsigned n) override { tram_.load_line(l, line, texels, n); }
+    void ge_tex_load(const GeTexLoad& l, unsigned line, const u8* texels, unsigned n) override {
+        settle();
+        tram_.load_line(l, line, texels, n);
+    }
     void ge_tex_read(const GeTexture& t, u32 xfrmode, bool raw, unsigned rows, unsigned w) override;
     void gl_shade(const GeDraw& d, float* rgba, float s, float t, float q, float lambda, float fog) const;
     PixelTarget gl_target(const GeDraw& d) const;
@@ -220,6 +224,20 @@ private:
     // pixels written.
     struct Triangle;
     u64 triangle_rows(const Triangle& tri, int ya, int yb);
+    // Triangles are collected and drawn many at a time, their rows shared
+    // out among threads: a small one is not worth waking them for. Whatever
+    // looks at or changes pixel memory, depth, clip IDs, texture memory or
+    // the buffers' layout calls settle() first, so that nothing can tell.
+    bool rows_apart(int fx, int fy) const;
+    struct Batch;
+    struct BatchDelete {
+        void operator()(Batch* b) const;
+    };
+    void draw_batch();
+    void settle() {
+        if (batched_) draw_batch();
+    }
+    void settle() const { const_cast<Impact*>(this)->settle(); }
     bool gl_clear_rect(const GeDraw& d, int& x0, int& x1, int& y0, int& y1) const;
     u32& zst_at(int fx, int fy);
     // Whether a framebuffer pixel may be written: its clip ID matches and it
@@ -363,6 +381,7 @@ private:
     std::optional<std::pair<u32, u32>> eram_read_ge0_;
     std::optional<unsigned> eram_write_ge_;
     std::deque<u8> eram_out_;  // bytes for the board-to-host DMA ahead of the raster side's: ERAM reads, texture reads
+    std::vector<u32> converted_;  // ge_command()'s converted data words, kept to be used again
     std::vector<u32> pixel_buf_;  // a pixel data command's words collected
     std::vector<u32> gl_pixels_;  // pixel data for the GE, until it has what it needs
 
@@ -424,6 +443,8 @@ private:
     static constexpr unsigned kFbSize = 2048;
     std::vector<u8> cid_ = std::vector<u8>(kFbSize * kFbSize);
     ImpactTram tram_;
+    std::unique_ptr<Batch, BatchDelete> batch_;
+    unsigned batched_ = 0;  // triangles in it, not drawn yet
     std::vector<u32> zst_;  // depth (23:0) and stencil (31:24) a framebuffer pixel, made on first use
     std::optional<std::array<u32, 0x400>> gl_saved_rss_;  // the X server's raster registers during a GL pixel operation
     unsigned gl_read_zst_ = 0;  // a GL read of the depth (1) or stencil (2) buffer is armed

@@ -238,9 +238,13 @@ ImpactGe::PVertex lerp(const ImpactGe::PVertex& a, const ImpactGe::PVertex& b, f
 
 ImpactGe::ImpactGe(ImpactRaster& raster) : raster_(raster) { reset(); }
 
-void ImpactGe::reset() { s_ = State{}; }
+void ImpactGe::reset() {
+    const Changes changes(*this);
+    s_ = State{};
+}
 
 void ImpactGe::init_state() {
+    const Changes changes(*this);
     State n{};
     // The window stays: the kernel gives it with the context, not GL.
     n.win_valid = s_.win_valid, n.win_origin = s_.win_origin, n.win_mode = s_.win_mode, n.win_pp1 = s_.win_pp1;
@@ -437,6 +441,13 @@ void ImpactGe::material(const u32* d, unsigned n) {
 }
 
 bool ImpactGe::token(u32 cmd, const u32* d, unsigned n) {
+    // What comes with every vertex has no part in the drawing state.
+    if (cmd == kVertex || cmd == kColour || cmd == kNormal || cmd == kIrisNormal || cmd == kTexCoord) return run_token(cmd, d, n);
+    const Changes changes(*this);
+    return run_token(cmd, d, n);
+}
+
+bool ImpactGe::run_token(u32 cmd, const u32* d, unsigned n) {
     ensure_init();
     State& s = s_;
     const u32 w0 = n ? d[0] : 0;
@@ -1058,7 +1069,7 @@ void ImpactGe::vertex(const std::array<float, 4>& obj) {
     if (s.prim == kNone) return;
     const PVertex v = transform(obj);
     const unsigned n = s.nv++;
-    PVertex poly[kMaxPoly];
+    PVertex* const poly = poly_.data();
     // Edge flags count in separate triangles, quads and polygons only.
     const auto strip = [&](unsigned m) {
         for (unsigned k = 0; k < m; ++k) poly[k].edge = 1;
@@ -1145,6 +1156,15 @@ void ImpactGe::end_primitive() {
 
 // Sutherland-Hodgman against the view volume and the user planes.
 unsigned ImpactGe::clip_polygon(PVertex* v, unsigned n) const {
+    // Mostly everything is in view.
+    if (!(s_.clip_on & 0x3F)) {
+        bool in = true;
+        for (unsigned i = 0; i < n && in; ++i) {
+            const auto& h = v[i].h;
+            in = (h[3] + h[0] >= 0) & (h[3] - h[0] >= 0) & (h[3] + h[1] >= 0) & (h[3] - h[1] >= 0) & (h[3] + h[2] >= 0) & (h[3] - h[2] >= 0);
+        }
+        if (in) return n;
+    }
     PVertex tmp[kMaxPoly];
     for (unsigned plane = 0; plane < 12 && n; ++plane) {
         if (plane >= 6 && !(s_.clip_on & (1u << (plane - 6)))) continue;
@@ -1220,7 +1240,7 @@ void ImpactGe::polygon(PVertex* v, unsigned n, const PVertex& provoking) {
     State& s = s_;
     n = clip_polygon(v, n);
     if (n < 3) return;
-    GeVertex w[kMaxPoly];
+    GeVertex* const w = window_.data();
     for (unsigned i = 0; i < n; ++i) {
         if (v[i].h[3] <= 0) return;
         w[i] = project(v[i]);
@@ -1304,6 +1324,7 @@ unsigned ImpactGe::pixel_words_needed() const {
 }
 
 void ImpactGe::pixel_data(const u32* words, unsigned n) {
+    const Changes changes(*this);
     if (s_.tram_restore_words) {
         s_.tram_restore_words = 0;
         tram_restore(words, n);
@@ -1377,6 +1398,7 @@ void ImpactGe::pix_write(u32 addr, u32 v) {
 
 // A pixel state write: [?, ?, bytes, address, 0, 2, count, values].
 void ImpactGe::pixel_state_block(const u32* d, unsigned n) {
+    const Changes changes(*this);
     ensure_init();
     if (n < 7) return;
     const u32 addr = d[3], count = std::min(d[6], n - 7);
@@ -1396,6 +1418,7 @@ void ImpactGe::pixel_state_block(const u32* d, unsigned n) {
 // INIT_COLOR_TABLE: [?, bytes, table, ?, offset, count, entries], two
 // 16-bit entries a word.
 void ImpactGe::colour_table(const u32* d, unsigned n) {
+    const Changes changes(*this);
     if (n < 6) return;
     const u32 off = d[4], count = std::min(d[5], n - 6);
     for (u32 k = 0; k < count && off + k < lut_.size(); ++k) lut_[off + k] = d[6 + k];
@@ -1406,6 +1429,7 @@ void ImpactGe::colour_table(const u32* d, unsigned n) {
 // are the GE's shadow of the context's raster state, kept for its pixel
 // paths.
 void ImpactGe::rss_list(const u32* d, unsigned n, unsigned group) {
+    const Changes changes(*this);
     ensure_init();
     State& s = s_;
     for (unsigned i = 0; i + group <= n; i += group) {
@@ -1428,6 +1452,7 @@ void ImpactGe::rss_list(const u32* d, unsigned n, unsigned group) {
 }
 
 void ImpactGe::end_bracket() {
+    const Changes changes(*this);
     if (bracket_) raster_.ge_bracket(false, nullptr);
     bracket_ = false;
 }
@@ -1990,17 +2015,20 @@ void ImpactGe::tram_restore(const u32* words, unsigned n) {
 // SCHEDULE_SWAP: front and back trade places for what follows, unless the
 // kernel names the bank drawn (VALIDATE_BANKS).
 void ImpactGe::swap_buffers() {
+    const Changes changes(*this);
     ensure_init();
     if (!s_.banks_known) s_.swapped ^= 1;
 }
 
 // The bank GL draws into (the window's displayed bank xor 1): 1 is B.
 void ImpactGe::set_draw_bank(u32 bank) {
+    const Changes changes(*this);
     s_.swapped = (bank & 1) == 0;
     s_.banks_known = 1;
 }
 
 void ImpactGe::set_window(u32 origin, u32 mode, u32 pp1winmode, const std::array<std::array<u32, 2>, 4>& masks, u32 drb) {
+    const Changes changes(*this);
     s_.win_valid = 1;
     s_.win_origin = origin;
     s_.win_mode = mode;
@@ -2122,8 +2150,9 @@ std::array<int, 4> ImpactGe::scissor_rect() const {
 }
 
 const GeDraw& ImpactGe::draw() {
+    if (draw_known_) return draw_;
     const State& s = s_;
-    GeDraw& d = draw_;
+    GeDraw d;
     d.origin = s.win_origin;
     d.winmode = s.win_mode;
     d.masks = s.win_masks;
@@ -2152,13 +2181,19 @@ const GeDraw& ImpactGe::draw() {
     d.poly_stipple = s.poly_stipple;
     d.stipple = s.stipple_rows;
     d.line_smooth = s.line_smooth, d.point_smooth = s.point_smooth;
-    d.tex = GeTexture{};
     if (texturing() && !s.ci) d.tex = tex_state();
-    return d;
+    d.serial = draw_.serial;
+    if (!d.serial || !(d == draw_)) {
+        d.serial = ++draw_serial_;
+        draw_ = d;
+    }
+    draw_known_ = true;
+    return draw_;
 }
 
 void ImpactGe::clear_colour_buffer() {
     GeDraw d = draw();
+    d.serial = 0;
     d.alpha_test = d.stencil = d.depth_test = d.blend = d.poly_stipple = false;
     if (s_.ci) {
         raster_.ge_clear_colour(d, s_.clear_index & 0xFFF);
@@ -2171,6 +2206,7 @@ void ImpactGe::clear_colour_buffer() {
 
 void ImpactGe::clear_zst(bool depth) {
     GeDraw d = draw();
+    d.serial = 0;
     d.alpha_test = d.stencil = d.depth_test = d.blend = d.poly_stipple = false;
     if (depth) {
         if (!s_.depth_mask) return;

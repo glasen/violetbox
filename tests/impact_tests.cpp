@@ -716,6 +716,73 @@ TEST(impact_gl_large_triangles_are_the_same_drawn_in_strips) {
     CHECK_EQ(wrong, 0u);
 }
 
+// Small triangles are collected and drawn many at a time: the picture is the
+// one they leave drawn one by one (looking at a pixel draws what waits),
+// with the state changing between them.
+TEST(impact_gl_triangles_drawn_in_batches_keep_their_order_and_state) {
+    constexpr int kSize = 256;
+    auto draw = [&](Rig& t, bool one_by_one) {
+        gl_context(t, 0x1000, true, 100, 200, kSize, kSize);
+        gl_rgb24(t, kSize, kSize);
+        tok(t, 0x0BC, {0xFFFFFF});
+        tok(t, 0x04A);
+        tok(t, 0x03F, {0x302, 0x303});  // plain transparency
+        u32 seed = 7;
+        auto unit = [&] { return seed = seed * 1664525u + 1013904223u, static_cast<float>(seed >> 16) / 65535.0f; };
+        for (int k = 0; k < 3000; ++k) {
+            if (k % 7 == 0) tok(t, 0x066, {k / 7 % 3 != 0});  // depth test
+            if (k % 11 == 0) tok(t, 0x065, {k / 11 % 2 != 0});  // blending
+            if (k % 13 == 0) tok(t, 0x03B, {k / 13 % 2 ? 1u : 0u, 1, 1, 1});  // colour mask
+            if (k % 1100 == 1099) tok(t, 0x04A);  // a clear in between
+            const float x = unit() * 2 - 1, y = unit() * 2 - 1, size = k % 50 ? 0.08f : 0.9f;
+            tok(t, 0x01A);
+            for (int i = 0; i < 3; ++i) {
+                tok(t, 0x002, {fbits(unit()), fbits(unit()), fbits(unit()), fbits(unit())});
+                vertex(t, x + (unit() - 0.5f) * size, y + (unit() - 0.5f) * size, unit() * 2 - 1);
+            }
+            tok(t, 0x024);
+            if (one_by_one) gl_pixel(t, 0, 0);
+        }
+    };
+    Rig batched, single;
+    draw(batched, false);
+    draw(single, true);
+    unsigned drawn = 0, wrong = 0;
+    for (int y = 0; y < kSize; ++y)
+        for (int x = 0; x < kSize; ++x) {
+            const u32 v = gl_pixel(single, x, y);
+            drawn += v != 0;
+            wrong += v != gl_pixel(batched, x, y);
+        }
+    CHECK(drawn > kSize * kSize / 4);
+    CHECK_EQ(wrong, 0u);
+    CHECK_EQ(batched.board.pixels_drawn(), single.board.pixels_drawn());
+}
+
+// State set between triangles takes hold for the next one, though nothing
+// has been drawn yet.
+TEST(impact_gl_state_between_batched_triangles_takes_hold) {
+    Rig t;
+    gl_context(t, 0x1000, true);
+    gl_rgb24(t);
+    auto quad = [&](float r, float g, float b) {
+        tok(t, 0x01D);
+        colour(t, r, g, b);
+        vertex(t, -1, -1), vertex(t, 1, -1), vertex(t, 1, 1), vertex(t, -1, 1);
+        tok(t, 0x027);
+    };
+    quad(1, 0, 0);
+    tok(t, 0x039, {0, 31, 0, 63});  // scissor: the left half
+    tok(t, 0x06E, {1});
+    quad(0, 1, 0);
+    tok(t, 0x06E, {0});
+    tok(t, 0x065, {1});
+    tok(t, 0x03F, {1, 1});  // added
+    quad(0, 0, 1);
+    CHECK_EQ(gl_pixel(t, 10, 10), 0xFFFF00u);
+    CHECK_EQ(gl_pixel(t, 50, 10), 0xFF00FFu);
+}
+
 // Depth: with the test on (LESS), the nearer of two overlapping triangles
 // wins whatever the order; the clear sets the buffer to its value.
 TEST(impact_gl_depth_test_keeps_the_nearer_surface) {
