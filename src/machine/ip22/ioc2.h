@@ -70,6 +70,13 @@ public:
     // expansion slot's to its mappable input (GIO EXP0, EXP1).
     void set_gio_slot_irq(unsigned slot, unsigned gio_int, bool level);
     void set_gfx_slot_irq(unsigned gio_int, bool level) { set_gio_slot_irq(0, gio_int, level); }
+    // The graphics slot's retrace interrupt as an edge, held until the
+    // system clears it (PORT_CONFIG; on the Indy GEN_CNTL), and the vertical
+    // status the Full House shows in EXTIO: high while the screen is blanked.
+    void latch_gfx_retrace() { slot_irq_[0][2] = true, retrace_latched_ = true, update_slot_irqs(); }
+    void set_gfx_status(bool level) {
+        ext_io_ = static_cast<u16>(level ? (ext_io_ | kExtSgStat0) : (ext_io_ & ~kExtSgStat0));
+    }
     // Full House: a graphics board's FIFO drain feedback lines (mappable
     // inputs 6 and 7, the Indy's expansion slot interrupts).
     void set_gfx_drain(unsigned line, bool level) {
@@ -121,6 +128,7 @@ private:
     // IOC registers
     std::array<u8, 10> pport_{};
     u8 panel_ = 0, dmasel_ = 0, reset_ = 0, write_ = 0;
+    bool retrace_latched_ = false;     // the graphics slot's, on the Indy
     u8 gc_select_ = 0, gen_ctrl_ = 0;  // general control pins: directions and levels
 
     // INT3

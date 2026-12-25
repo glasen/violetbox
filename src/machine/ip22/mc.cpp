@@ -8,6 +8,7 @@
 
 #include "core/endian.h"
 #include "core/log.h"
+#include "machine/ip22/memmap.h"
 
 namespace sg::ip22 {
 
@@ -559,7 +560,9 @@ void Mc::finish_dma() {
     // The GIO address, through the protection mask: masked bits come from SUBST.
     const u32 mask = regs_.count(kDmaGioMask) ? regs_[kDmaGioMask] : 0;
     const u32 subst = regs_.count(kDmaGioSubst) ? regs_[kDmaGioSubst] : 0;
-    const u64 gio = ((dma_gio_addr_ & ~mask) | (subst & mask)) & ~u32{7};
+    const u32 target = (dma_gio_addr_ & ~mask) | (subst & mask);
+    const bool narrow = gio32_ && target >= kGioGfx && target < kGioGfx + kGioGfxSize;
+    const u64 gio = target & (narrow ? ~u32{3} : ~u32{7});
     u32 lines = dma_size_ >> 16;
     u32 zoom_left = (dma_count_ >> 16) & 0x3FF;
     u32 fault = 0;
@@ -575,6 +578,18 @@ void Mc::finish_dma() {
             if (fill && to_memory) {
                 for (u32 n = 0; n < width; n += 4, a += static_cast<u32>(4 * step))
                     bus_.write<u32>(dma_translate(a, true, fault), dma_gio_addr_);
+            } else if (narrow) {
+                for (u32 n = 0; n < width; n += 4) {
+                    u32 data = 0;
+                    if (to_memory) bus_.read<u32>(gio, data);
+                    for (u32 b = 0; b < 4 && n + b < width; ++b, a += static_cast<u32>(step)) {
+                        const u32 at = dma_translate(a, to_memory, fault), shift = 24 - 8 * b;
+                        u8 v = static_cast<u8>(data >> shift);
+                        if (to_memory) bus_.write<u8>(at, v);
+                        else if (bus_.read<u8>(at, v)) data |= u32{v} << shift;
+                    }
+                    if (!to_memory) bus_.write<u32>(gio, data);
+                }
             } else if (to_memory) {
                 for (u32 n = 0; n < width; n += 8) {
                     u64 data = 0;

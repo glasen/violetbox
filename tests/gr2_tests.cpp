@@ -1,0 +1,285 @@
+// SPDX-License-Identifier: GPL-2.0-or-later AND BSD-3-Clause
+// Written after the GR2 board of the IRIS emulator
+// (https://github.com/techomancer/iris), which is under this licence:
+//
+// Copyright (c) 2026, Dominik Behr
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+// 1. Redistributions of source code must retain the above copyright notice, this
+//    list of conditions and the following disclaimer.
+//
+// 2. Redistributions in binary form must reproduce the above copyright notice,
+//    this list of conditions and the following disclaimer in the documentation
+//    and/or other materials provided with the distribution.
+//
+// 3. Neither the name of the copyright holder nor the names of its
+//    contributors may be used to endorse or promote products derived from
+//    this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// GR2 (XZ, Elan, Extreme) graphics tests, driven through the command FIFO.
+// The scenes, the recorded command streams in tests/traces and the colours
+// expected are those of the IRIS emulator's tests.
+#include <bit>
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "core/scheduler.h"
+#include "machine/ip22/gr2.h"
+#include "test.h"
+
+using namespace sg;
+using namespace sg::ip22;
+
+namespace {
+
+constexpr u32 kData = 0x1DF, kFlush = 0x0A3;
+constexpr u32 kWhite = 0xFFFFFF, kBlue = 0xFF0000;  // red in the low byte
+
+struct Rig {
+    u64 now = 0;
+    Scheduler sched;
+    Gr2 gr2;
+    explicit Rig(Gr2::Model m = Gr2::kXz) : gr2((sched.set_clock([this] { return now; }), sched), 150.0e6, m) {}
+
+    void w(u32 offset, u32 value) { CHECK(gr2.write(offset, 4, value)); }
+    u32 r(u32 offset) {
+        u64 v = 0;
+        CHECK(gr2.read(offset, 4, v));
+        return static_cast<u32>(v);
+    }
+    void cmd(u32 index, u32 value = 0) { w(kFifo + index * 4, value); }
+    void cmd(u32 index, float value) { cmd(index, std::bit_cast<u32>(value)); }
+    void data(std::initializer_list<u32> values) {
+        for (u32 v : values) cmd(kData, v);
+    }
+    void floats(u32 index, std::initializer_list<float> values) {
+        for (float v : values) cmd(index, v);
+    }
+
+    // A 400 x 300 window at (64, 660), window coordinates as in OpenGL.
+    void window() {
+        cmd(0x1E5, 64u);
+        data({660, 400, 300, 0x10, 0, 1, (463 << 11) | 64, (959 << 10) | 660, 0, 0, 0, 0, 0, 0});
+        cmd(0x03B, 1.0f);
+        floats(kData, {0, 399, 0, 299, 1073741823.0f, 1073741823.0f});
+        cmd(0x03C);
+        data({0, 0x7FF, 0x7FF});
+        floats(0x038, {2.0f / 400, 0, 0, 0, 0, 2.0f / 300, 0, 0, 0, 0, -1, 0, -1, -1, 0, 1});
+        floats(0x037, {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1});
+        cmd(0x013);  // flat
+    }
+    void clear(float red, float green, float blue) {
+        cmd(0x104, red);
+        floats(kData, {green, blue, 1});
+        cmd(kFlush);
+    }
+    // Counterclockwise; the last vertex is blue.
+    void triangle() {
+        cmd(0x0F0);
+        cmd(0x4F2);
+        const float colour[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}, at[3][2] = {{80, 60}, {320, 60}, {200, 240}};
+        for (int i = 0; i < 3; ++i) {
+            floats(0x1982, {colour[i][0], colour[i][1], colour[i][2]});
+            floats(0xA63, {at[i][0], at[i][1], 0});
+        }
+        cmd(0x0F1);
+        cmd(0x465);
+        cmd(kFlush);
+    }
+    void replay(const char* name) {
+        std::ifstream f(std::string(SG_TEST_TRACES "/gr2_") + name + ".trace");
+        CHECK(f.good());
+        for (std::string line; std::getline(f, line);) {
+            if (line.empty() || line[0] == '#') continue;
+            std::istringstream words(line);
+            u32 index = 0, value = 0;
+            words >> std::hex >> index >> value;
+            if (index == Gr2Engine::kDmaData) w(kGeDma, value);
+            else cmd(index, value);
+        }
+        CHECK(gr2.engine().unknown().empty());
+    }
+    u32 at(int x, int y) const {  // on the screen, from the bottom
+        return gr2.raster().pixels()[static_cast<std::size_t>(y * Gr2Raster::kWidth + x)] & 0xFFFFFF;
+    }
+    u32 px(int x, int y) const { return at(64 + x, 660 + y); }
+
+    static constexpr u32 kFifo = 0x40000, kGeDma = 0x6A068;
+};
+
+bool near(u32 got, u32 want, int tolerance) {
+    for (int shift : {0, 8, 16})
+        if (std::abs(static_cast<int>(got >> shift & 0xFF) - static_cast<int>(want >> shift & 0xFF)) > tolerance) return false;
+    return true;
+}
+
+}  // namespace
+
+TEST(gr2_board_version_tells_the_models_apart) {
+    for (const auto& m : {Gr2::kXz, Gr2::kElan, Gr2::kExtreme}) {
+        Rig t(m);
+        CHECK_EQ(~t.r(0x6C000) & 0xF, m.board_revision);  // read inverted
+    }
+}
+
+TEST(gr2_clears_a_window_and_draws_a_flat_triangle) {
+    Rig t;
+    t.window();
+    t.clear(0.5f, 0.75f, 1.0f);
+    t.triangle();
+    const u32 pink = 0xFFC080;
+    CHECK_EQ(t.px(0, 0), pink);
+    CHECK_EQ(t.px(399, 299), pink);
+    CHECK_EQ(t.px(0, -1), 0u);   // outside of the window
+    CHECK_EQ(t.px(-1, 0), 0u);
+    CHECK_EQ(t.px(200, 120), kBlue);
+    CHECK_EQ(t.px(80, 60), kBlue);
+    CHECK_EQ(t.px(79, 60), pink);
+    CHECK_EQ(t.px(200, 241), pink);
+    CHECK_EQ(t.px(200, 59), pink);
+    CHECK(t.gr2.engine().unknown().empty());
+}
+
+TEST(gr2_shades_smoothly_between_the_vertices) {
+    Rig t;
+    t.window();
+    t.clear(0, 0, 0);
+    t.cmd(0x013, 1u);
+    t.triangle();
+    CHECK(near(t.px(82, 61), 0x0000FF, 25));
+    CHECK(near(t.px(317, 61), 0x00FF00, 25));
+    CHECK(near(t.px(200, 120), 0x555555, 15));
+}
+
+TEST(gr2_culls_faces) {
+    Rig t;
+    t.window();
+    const auto drawn = [&](u32 front, u32 back) {
+        t.clear(0, 0, 0);
+        t.cmd(0x01B, front);
+        t.cmd(0x01C, back);
+        t.triangle();
+        return t.px(200, 120) != 0;
+    };
+    CHECK(drawn(0, 1));
+    CHECK(!drawn(1, 0));
+    t.cmd(0x108, 0u);  // clockwise is the front
+    CHECK(!drawn(0, 1));
+}
+
+TEST(gr2_stipples_polygons_by_window_position) {
+    Rig t;
+    t.window();
+    t.clear(0, 0, 0);
+    const auto row = [](u32 r) { return r == 0 ? ~0u : 0x80000000u; };  // row 0 solid, else each 32nd pixel
+    t.cmd(0x01F, 1u);
+    for (u32 i = 0; i < 16; ++i) t.data({(row(30 - 2 * i) & 0xFFFF0000) | row(31 - 2 * i) >> 16});
+    for (u32 i = 0; i < 16; ++i) t.data({row(30 - 2 * i) << 16 | (row(31 - 2 * i) & 0xFFFF)});
+    t.cmd(0x0F3);
+    t.cmd(0x4F5);
+    const float corner[4][2] = {{0, 0}, {400, 0}, {400, 300}, {0, 300}};
+    for (const auto& c : corner) {
+        t.floats(0x1982, {1, 1, 1});
+        t.floats(0x1263, {c[0], c[1]});
+    }
+    t.cmd(0x0F4);
+    t.cmd(0x465);
+    CHECK_EQ(t.px(5, 0), kWhite);
+    CHECK_EQ(t.px(5, 32), kWhite);
+    CHECK_EQ(t.px(0, 1), kWhite);
+    CHECK_EQ(t.px(32, 1), kWhite);
+    CHECK_EQ(t.px(1, 1), 0u);
+    CHECK_EQ(t.px(31, 1), 0u);
+}
+
+// What IRIX 6.5.22's OpenGL library sends for four lit or fogged scenes.
+TEST(gr2_directional_light) {
+    Rig t;
+    t.replay("lit");
+    CHECK(near(t.at(32 + 200, 692 + 150), 0x8D88F0, 4));
+}
+
+TEST(gr2_local_light_and_spotlight) {
+    Rig t;
+    t.replay("litlocal");
+    CHECK(near(t.at(0x40 + 200, 0x294 + 150), 0x4F417D, 6));
+    CHECK(near(t.at(0x40 + 318, 0x294 + 150), 0x27260E, 3));  // in the spot
+}
+
+TEST(gr2_two_sided_lighting) {
+    Rig t;
+    t.replay("twoside");
+    CHECK(near(t.at(0x60 + 110, 0x274 + 150), 0x2424F0, 3));
+    CHECK(near(t.at(0x60 + 290, 0x274 + 150), 0x0A0A0A, 3));
+}
+
+TEST(gr2_fog) {
+    Rig t;
+    t.replay("fog");
+    CHECK(near(t.at(0x80 + 41, 0x254 + 150), 0xFFFFFF, 4));
+    CHECK(near(t.at(0x80 + 358, 0x254 + 150), 0x00FF00, 4));
+    CHECK(near(t.at(0x80 + 200, 0x254 + 150), 0x80FF80, 6));
+}
+
+// Underlay planes, as IRIS GL uses them (flight's instruments): a colour index
+// polygon in the upper two planes shows where the picture is black only.
+TEST(gr2_underlay_shows_where_the_picture_is_black) {
+    Rig t;
+    constexpr u32 kDac = 0x6C0A0, kXmapAll = 0x6C1A0;
+    for (u32 dac = 0; dac < 3; ++dac) {
+        t.w(kDac + dac * 0x20, 4);
+        t.w(kDac + dac * 0x20 + 8, 0xFF);  // read mask
+        t.w(kDac + dac * 0x20, 0);
+        for (u32 i = 0; i < 256; ++i) t.w(kDac + dac * 0x20 + 4, i);
+    }
+    const auto xmap = [&](u32 address, u32 port, u32 value) {
+        t.w(kXmapAll + 20, address >> 8);
+        t.w(kXmapAll + 16, address & 0xFF);
+        t.w(kXmapAll + port, value);
+    };
+    xmap(0x1C44, 8, 0x32323200);  // underlay colour 1
+
+    t.window();
+    t.clear(0, 0, 0);
+    t.triangle();
+    t.cmd(0x004, 0xBu);  // the overlay visual
+    t.cmd(0x005, 0u);
+    t.cmd(0x003, 0xCu);  // its upper two planes
+    t.cmd(0x7030, 1u);
+    t.cmd(0x1A4);
+    t.cmd(0x5AE);
+    t.floats(0x1263, {0, 0, 399, 0, 399, 299, 0, 299});
+    t.cmd(0x041);
+    t.cmd(0x465);
+
+    std::vector<u32> screen;
+    unsigned width = 0, height = 0;
+    const auto shown = [&](int x, int y) {  // in the window
+        CHECK(t.gr2.render_full(screen, width, height));
+        return screen[static_cast<std::size_t>((1023 - 660 - y) * 1280 + 64 + x)] & 0xFFFFFF;
+    };
+    xmap(0, 4, 0x07310900);  // 24 bits; the popup planes over it, the others under it
+    CHECK_EQ(shown(200, 120), 0x0000FFu);  // the triangle
+    CHECK_EQ(shown(10, 10), 0x323232u);
+    xmap(0, 4, 0x07F10800);  // all four over it
+    CHECK_EQ(shown(200, 120), 0x323232u);
+    xmap(0, 4, 0x07310800);  // the popup planes only
+    CHECK_EQ(shown(200, 120), 0x0000FFu);
+    CHECK_EQ(shown(10, 10), 0u);
+}

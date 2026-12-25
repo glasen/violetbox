@@ -130,7 +130,8 @@ See [Known limitations](#known-limitations) and the [Roadmap](#roadmap).
 | Real-time clock/NVRAM | Dallas DS1386; on the Indigo², settings in the 93CS56 serial EEPROM | working, saved as it changes |
 | SCSI | WD33C93 with disk and CD-ROM targets (a second controller on the Indigo²) | working |
 | EISA (Indigo²) | the bus, with no cards fitted | working |
-| Graphics | Newport XL24 (REX3, VC2, XMAP9, CMAP, RAMDAC) | working |
+| Graphics | Newport XL, 8 and 24 bits (REX3, VC2, XMAP9, CMAP, RAMDAC) | working |
+| Graphics | XZ and, on the Indigo², Elan and Extreme (GR2: the commands of the HQ2 and GE7s, not their microcode; RE3, VC1, XMAP5, Bt457) | working |
 | Graphics (Indigo²) | Solid, High and Maximum IMPACT with up to 4 MB texture memory (HQ3, one or two GE11s and RE4s, PP1, TE1, VC3, XMAP, CMAP, RAMDAC) | complete |
 | Keyboard / mouse | 8042-compatible PS/2 | working |
 | Ethernet | Seeq 80C03 | working |
@@ -250,17 +251,18 @@ The machines and what each can be fitted with:
 
 | Machine | Processors (MHz) | Graphics |
 |---|---|---|
-| Indy | R4000PC 100, R4000SC 100, R4400SC 100/150/175/200, R4600PC 100/133, R4600SC 133, R5000PC 150, R5000SC 150/180 | XL 24-bit |
-| Indigo² (teal) | R4000SC 100, R4400SC with 1 MB of secondary cache 150/175/200, with 2 MB 200/250, R4600SC 133 | XL 24-bit |
+| Indy | R4000PC 100, R4000SC 100, R4400SC 100/150/175/200, R4600PC 100/133, R4600SC 133, R5000PC 150, R5000SC 150/180 | XL 8-bit, XL 24-bit, XZ |
+| Indigo² (teal) | R4000SC 100, R4400SC with 1 MB of secondary cache 150/175/200, with 2 MB 200/250, R4600SC 133 | XL 24-bit, XZ, the later XZ (Elan), Extreme |
 | Indigo² IMPACT (purple) | R4400SC with 1 MB of secondary cache 175, with 2 MB 200/250 | Solid, High or Maximum IMPACT |
 | Indigo² IMPACT 10000 (purple) | R10000 175/195 | Solid, High or Maximum IMPACT |
 
-High and Maximum IMPACT come with 1 or 4 MB of texture memory, High IMPACT AA (a second geometry
-engine) with 1 MB; Solid IMPACT has
-none, and IRIX draws its textures on the processor. SGI also sold the Indy with
-8-bit XL and XZ graphics and the teal Indigo² with XZ and Extreme; these boards
-are not emulated. The Indy and the teal Indigo² without graphics (sold as the
-Challenge S and Challenge M servers) are on the command line only.
+High and Maximum IMPACT come with 1 or 4 MB of texture memory, High IMPACT AA
+(a second geometry engine) with 1 MB; Solid IMPACT has none, and IRIX draws its
+textures on the processor. The same goes for the XL, XZ and Extreme boards. The
+XZ has four geometry engines in the Indy and two in the Indigo², whose later XZ
+(hinv: GR3-Elan) has four; the Extreme has eight. The Indy and the teal Indigo²
+without graphics (sold as the Challenge S and Challenge M servers) are on the
+command line only.
 `r4400sc-2mb` is the R4400SC with 2 MB of secondary cache.
 
 Main options (`siliconghost --help` lists them all):
@@ -275,7 +277,7 @@ Main options (`siliconghost --help` lists them all):
 | `--cpu r4400sc\|r4400sc-2mb\|r4000sc\|r4000pc\|r4600sc\|r4600pc\|r5000sc\|r5000pc\|r10000` | processor module (default R4400SC; R10000 on the IP28, its only choice) |
 | `--cpu-mhz N` | CPU clock: one the module shipped at on that platform (default: the module's usual clock) |
 | `--any-clock` | allow a `--cpu-mhz` no such machine shipped with |
-| `--graphics xl24\|solid-impact\|high-impact\|high-impact-aa\|max-impact\|none` | the machine's own board is the default: the 24-bit Newport in the Indy and the teal Indigo², Maximum IMPACT with 4 MB of texture memory in the two IMPACT models. `high-impact-1mb` and `max-impact-1mb` have 1 MB of texture memory. The Indy and the teal Indigo² also run with no board (the console is then on the first serial port) |
+| `--graphics xl8\|xl24\|xz\|elan\|extreme\|solid-impact\|high-impact\|high-impact-aa\|max-impact\|none` | the machine's own board is the default: the 24-bit Newport in the Indy and the teal Indigo², Maximum IMPACT with 4 MB of texture memory in the two IMPACT models. `high-impact-1mb` and `max-impact-1mb` have 1 MB of texture memory. The Indy and the teal Indigo² also run with no board (the console is then on the first serial port) |
 | `--graphics-gpu` | draw the IMPACT boards' OpenGL on this computer's graphics card (Vulkan 1.2) instead of the processor; off by default. A colour may differ by a step here and there; without a suitable card the processor draws |
 | `--console graphics\|serial` | write the PROM's console setting to the NVRAM at power-on: the screen and keyboard, or serial port 1 (default: leave it as the NVRAM has it) |
 | `--graphics-rev N` | the board revision the Newport reports, 0-7 (default 0); drivers pick timings and cursor offsets by it |
@@ -411,8 +413,10 @@ it goes in. The IRIX 6.5 Base Documentation disc is a plain ISO 9660 disc to
 browse, not an installer distribution, so the installer cannot open it.
 
 Install with the graphics board present (no `--no-graphics`): IRIX only
-installs the Newport kernel driver and X server on a machine where it finds
-the board. To add them to a system installed without graphics, start
+installs the kernel driver and X server of the board it finds. A disk
+installed with one kind of board (Newport; XZ, Elan and Extreme; IMPACT)
+therefore starts with a black screen or on the serial console with another kind:
+install IRIX anew for it. To add the Newport's to a system installed without graphics, start
 *Install System Software* again with the board present, install
 `eoe1.sw.unix`, `eoe1.sw.gfx_lib` and `x_eoe.sw.Server`, and let it rebuild
 the kernel.

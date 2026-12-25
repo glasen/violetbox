@@ -108,6 +108,29 @@ TEST(newport_block_fill_and_host_read) {
     CHECK_EQ(t.r(kHostRw0), 0x42420000u);
 }
 
+// The 8-bit XL says so in CMAP0's revision register, and has only the lowest
+// 8 of the 24 colour planes.
+TEST(newport_8_bit_board) {
+    for (const bool eight_bit : {false, true}) {
+        Newport::Options o;
+        o.eight_bit = eight_bit;
+        Rig t(o);
+        t.w(kDcbMode, width(1) | crs(6) | slave(2));
+        CHECK_EQ(t.r(kDcbData0) >> 31, eight_bit ? 1u : 0u);
+        t.w(kDrawMode1, (3u << 28) | (1u << 15) | (3u << 3) | 1u | 0x7000u);  // RGB, 24 bits a pixel
+        t.w(kWrMask, 0xFFFFFF);
+        t.w(kColorI, 0x563412);
+        t.w(kXYStartI, 0);
+        t.w(kXYEndI, 0);
+        t.w(kDrawMode0 | kGo, 2u | (1u << 2) | (1u << 5) | (1u << 8) | (1u << 9));
+        t.w(kDrawMode1, (3u << 28) | (1u << 15) | (3u << 8) | (1u << 7) | (3u << 3) | 1u | 0x7000u);
+        t.w(kXYStartI, 0);
+        t.w(kXYEndI, 0);
+        t.w(kDrawMode0 | kGo, 1u);
+        CHECK_EQ(t.r(kHostRw0) & 0xFFFFFF, eight_bit ? 0x12u : 0x563412u);
+    }
+}
+
 TEST(newport_scanout_through_vc2_xmap_cmap) {
     Rig t;
     // 4x2 visible screen: frame table at 0x400 -> line sequence at 0 for 2

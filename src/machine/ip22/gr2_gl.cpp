@@ -1,0 +1,1546 @@
+// SPDX-License-Identifier: GPL-2.0-or-later AND BSD-3-Clause
+// Written after the GR2 board of the IRIS emulator
+// (https://github.com/techomancer/iris), which is under this licence:
+//
+// Copyright (c) 2026, Dominik Behr
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+// 1. Redistributions of source code must retain the above copyright notice, this
+//    list of conditions and the following disclaimer.
+//
+// 2. Redistributions in binary form must reproduce the above copyright notice,
+//    this list of conditions and the following disclaimer in the documentation
+//    and/or other materials provided with the distribution.
+//
+// 3. Neither the name of the copyright holder nor the names of its
+//    contributors may be used to endorse or promote products derived from
+//    this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// GR2 geometry: the GL microcode's commands (gr2_engine.h). A FIFO word
+// index is a command (bits 8:0) and how its words are to be taken: as a
+// vertex or colour of so many components (13:11), as integers (14), as a
+// vertex to draw (9) or as the kind of primitive to make (10). OpenGL and
+// IRIS GL share the microcode, each with some commands of its own.
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <cstring>
+#include <type_traits>
+#include <utility>
+
+#include "core/log.h"
+#include "machine/ip22/gr2_engine.h"
+
+namespace sg::ip22 {
+
+namespace {
+
+constexpr int kW = Gr2Raster::kWidth, kH = Gr2Raster::kHeight;
+
+// Modifiers
+constexpr u32 kUseVertex = 0x200, kLoadRoutine = 0x400, kInteger = 0x4000;
+
+enum : u32 {
+    // state
+    kAuxWriteMask = 0x003, kMakeCurrent = 0x004, kIrisWriteMask = 0x005, kIrisReadSource = 0x008, kDepthMask = 0x00A,
+    kStencilBits = 0x00E, kStencilMode = 0x00F, kStencilWriteMask = 0x010, kDither = 0x011, kFullScreen = 0x012,
+    kShadeModel = 0x013, kDepthTest = 0x014, kLineStipplePattern = 0x016, kLineWidth = 0x017, kLineStipple = 0x018,
+    kLogicOp = 0x01A, kCullFront = 0x01B, kCullBack = 0x01C, kStippleOff = 0x01E, kStippleOn = 0x01F, kPointSize = 0x020,
+    kPointSmooth = 0x021, kLineSmooth = 0x022, kDepthFunc = 0x024, kBlendFactor = 0x025, kBlendMode = 0x026,
+    kClipPlaneOn = 0x02E, kClipPlane = 0x02F, kIrisMatrix = 0x036, kModelview = 0x037, kProjection = 0x038,
+    kNormalMatrix = 0x039, kTextureMatrix = 0x03A, kViewport = 0x03B, kScissor = 0x03C, kPolygonMode = 0x0E2,
+    kPolygonOffset = 0x0E4, kContextFlush = 0x0E6, kEdgeFlag = 0x0F6, kState106 = 0x106, kFrontFace = 0x108,
+    kColourMask = 0x10B, kWindow = 0x1E5, kSwapBuffers = 0x1E7,
+    // the current vertex's
+    kIrisIndex = 0x030, kIrisNormal = 0x035, kIndex = 0x0FE, kNormal = 0x10D, kIrisColour = 0x113, kColour = 0x182,
+    kVertex = 0x063, kIrisPolyPoint = 0x045,
+    // drawing
+    kSpanSetup = 0x029, kSpanColour = 0x02A, kSpanColourB = 0x02C, kSpanSkip = 0x02D, kFragment = 0x402B,
+    kIrisPolyEnd = 0x041, kIrisPolyClose = 0x042, kIrisPolyMove = 0x044, kSwapTmesh = 0x04B, kIrisSbox = 0x052,
+    kIrisSboxI = 0x4052, kIrisSboxF = 0x053, kIrisSboxFi = 0x4053, kIrisMove = 0x05B, kIrisDraw = 0x05D,
+    kIrisCharPos = 0x066, kIrisChar16 = 0x069, kIrisChar16Tall = 0x06A, kIrisChar32 = 0x06D, kIrisSetCharPos = 0x0D0,
+    kIrisPolyBegin = 0x1A4, kRasterPos = 0x105, kBitmap = 0x18C, kBitmapTall = 0x18D, kBitmapHuge = 0x18E,
+    // clears
+    kIrisClear = 0x09E, kIrisZClear = 0x09F, kClearColourDepth = 0x0A0, kClearStencil = 0x0A1, kClearColour = 0x104,
+    kClearIndex = 0x3104, kClearIndexDepth = 0x30A0, kClearIndexDepthI = 0x70A0, kClearPackedDepth = 0x68A0,
+    // pixels
+    kPixData = 0x071, kPacking = 0x0A7, kReadSetupB = 0x0A8, kReadRect = 0x0AD, kPixStart = 0x0B1, kPixPlace = 0x0B2,
+    kPixEnd = 0x0B3, kCopyPixels = 0x0BA, kPixelZoom = 0x0BB, kReadMode = 0x0BC, kReadDone = 0x0BD, kReadBuffer = 0x10A,
+    // questions
+    kGetCharPos = 0x068, kGetOrigin = 0x0CD, kGetPosition = 0x0CE, kIrisGetColour = 0x0CF, kGetColour = 0x0E9,
+    kGetNormal = 0x0EA, kGetRasterPos = 0x107,
+    // lighting and fog
+    kFogOn = 0x027, kFog = 0x028, kSpecularTable = 0x074, kSceneAmbient = 0x075, kMaterial = 0x076, kMaterialLast = 0x07D,
+    kIrisLightColour = 0x07E, kLightPosition = 0x07F, kLightParam = 0x080, kColourMaterial = 0x081, kNormalizeB = 0x082,
+    kMaterialDone = 0x083, kSpotDirection = 0x084, kModelParam = 0x085, kSpotTable = 0x086, kTwoSided = 0x0D4,
+    kIrisLighting = 0x0DB, kNormalize = 0x0E3, kLightAmbient = 0x0E5, kLightDiffuse = 0x101, kLightSpecular = 0x102,
+    kAttenuation = 0x109, kLighting = 0x10E,
+};
+
+// What to make of vertices.
+enum : u32 {
+    kTriStrip = 0x047, kQuadStrip = 0x04D, kLineStrip = 0x056, kLineLoop = 0x059, kLines = 0x0EB, kTriFan = 0x0ED,
+    kTriangles = 0x0F2, kQuads = 0x0F5, kPolygon = 0x0F8, kPoints = 0x123, kIrisPolygon = 0x1AE,
+};
+constexpr u32 kEndLineLoop = 0x05A;
+// The other begins and ends: the routine says it all.
+constexpr u32 kBeginEnd[] = {0x11D, 0x17C, 0x058, 0x0F0, 0x046, 0x0F3, 0x04C, 0x0F7, 0x168,
+                             0x057, 0x05A, 0x0F1, 0x04A, 0x0F4, 0x051, 0x0FC, 0x0FD};
+
+// Software fragments and spans count from here.
+constexpr int kFragmentBias = 6144;
+constexpr unsigned kBitmapHeader = 6;
+constexpr u32 kImageMagic = 0x47523247;
+
+float f(u32 v) { return std::bit_cast<float>(v); }
+u32 bits(float v) { return std::bit_cast<u32>(v); }
+int s(u32 v) { return static_cast<int>(v); }
+
+// To integers without the surprises of values out of range.
+int to_int(float v) {
+    if (!(v > -2.0e9f)) return -2000000000;
+    return v < 2.0e9f ? static_cast<int>(v) : 2000000000;
+}
+int ifloor(float v) { return to_int(std::floor(v)); }
+int iceil(float v) { return to_int(std::ceil(v)); }
+u32 to_u32(float v) { return v > 0 ? static_cast<u32>(to_int(v)) : 0; }
+
+using V3 = std::array<float, 3>;
+float dot(const V3& a, const V3& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+V3 unit(const V3& a) {
+    const float l = std::sqrt(dot(a, a));
+    return l > 0 ? V3{a[0] / l, a[1] / l, a[2] / l} : a;
+}
+
+std::array<float, 4> times(const std::array<float, 16>& m, const std::array<float, 4>& v) {
+    std::array<float, 4> r;
+    for (unsigned i = 0; i < 4; ++i) r[i] = m[i] * v[0] + m[4 + i] * v[1] + m[8 + i] * v[2] + m[12 + i] * v[3];
+    return r;
+}
+
+constexpr std::array<float, 16> kIdentity = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+
+float table_value(const float* t, unsigned n, float scale, float start, float x) {
+    if (!(x > 0)) return 0;
+    const float at = (x - start) * scale;
+    if (!(at > 0)) return 0;  // below the table the power is as good as nothing
+    if (at >= static_cast<float>(n - 1)) return t[n - 1];
+    const unsigned i = static_cast<unsigned>(at);
+    return t[i] + (t[i + 1] - t[i]) * (at - static_cast<float>(i));
+}
+
+void sort_few(int* v, unsigned n) {
+    for (unsigned i = 1; i < n; ++i)
+        for (unsigned k = i; k > 0 && v[k - 1] > v[k]; --k) std::swap(v[k - 1], v[k]);
+}
+
+int whole_zoom(float v) { return v >= 1 ? std::min(to_int(std::round(v)), 4096) : 1; }
+
+}  // namespace
+
+// ---- lighting -------------------------------------------------------------------
+
+void Gr2Lighting::init() {
+    *this = Gr2Lighting{};
+    normal_matrix = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    for (Material& m : material) m.ambient = {0.2f, 0.2f, 0.2f}, m.diffuse = {0.8f, 0.8f, 0.8f, 1};
+    for (Light& l : light) l.position = {0, 0, 1, 0}, l.spot_dir = {0, 0, -1}, l.atten = {0, 0, 1};
+    colour_material_param = 5;  // ambient and diffuse
+}
+
+// Colour material: the current colour goes to the material.
+void Gr2Lighting::track_colour(const std::array<float, 4>& c) {
+    if (!colour_material) return;
+    for (unsigned side = 0; side < 2; ++side) {
+        if (colour_material_face != 2 && colour_material_face != side) continue;
+        Material& m = material[side];
+        const V3 rgb{c[0], c[1], c[2]};
+        switch (colour_material_param) {
+            case 1: m.emission = rgb; break;
+            case 2: m.ambient = rgb; break;
+            case 3: m.diffuse = c; break;
+            case 4: m.specular = rgb; break;
+            case 5: m.ambient = rgb, m.diffuse = c; break;
+            default: break;
+        }
+    }
+}
+
+// OpenGL's lighting equation at an eye position.
+std::array<float, 4> Gr2Lighting::shade(const std::array<float, 4>& eye, const V3& n0, bool back) const {
+    const auto& nm = normal_matrix;
+    V3 n{nm[0] * n0[0] + nm[3] * n0[1] + nm[6] * n0[2], nm[1] * n0[0] + nm[4] * n0[1] + nm[7] * n0[2],
+         nm[2] * n0[0] + nm[5] * n0[1] + nm[8] * n0[2]};
+    if (normalize) n = unit(n);
+    if (back) n = {-n[0], -n[1], -n[2]};
+    const Material& m = material[back ? 1 : 0];
+    const float w = eye[3] != 0 ? eye[3] : 1;
+    const V3 p{eye[0] / w, eye[1] / w, eye[2] / w};
+
+    // libGL adds the lights' ambient light to the scene's itself, unless
+    // something makes it depend on the vertex.
+    bool each = local_viewer || two_sided;
+    s32 i = first;
+    for (int k = 0; k < kLights && i >= 0 && i < kLights; ++k, i = light[static_cast<unsigned>(i)].next)
+        each = each || light[static_cast<unsigned>(i)].position[3] != 0;
+
+    V3 c;
+    for (unsigned k = 0; k < 3; ++k) c[k] = m.emission[k] + m.ambient[k] * ambient[k];
+    i = first;
+    for (u32 k = 0; k < std::min<u32>(count, kLights) && i >= 0 && i < kLights; ++k, i = light[static_cast<unsigned>(i)].next) {
+        const Light& l = light[static_cast<unsigned>(i)];
+        V3 to{l.position[0], l.position[1], l.position[2]};
+        float att = 1;
+        if (l.position[3] != 0) {
+            for (unsigned j = 0; j < 3; ++j) to[j] = to[j] / l.position[3] - p[j];
+            const float d = std::sqrt(dot(to, to)), den = l.atten[2] + l.atten[0] * d + l.atten[1] * d * d;
+            to = unit(to);
+            att = den > 0 ? 1 / den : 1;
+            if (l.spot) att *= table_value(l.table.data(), 32, l.table_scale, l.table_start, -dot(to, l.spot_dir));
+        } else {
+            to = unit(to);
+        }
+        V3 term{};
+        if (each)
+            for (unsigned j = 0; j < 3; ++j) term[j] = m.ambient[j] * l.ambient[j];
+        const float nl = dot(n, to);
+        if (nl > 0) {
+            for (unsigned j = 0; j < 3; ++j) term[j] += nl * m.diffuse[j] * l.diffuse[j];
+            V3 h{to[0], to[1], to[2] + 1};
+            if (local_viewer) {
+                const V3 v = unit({-p[0], -p[1], -p[2]});
+                h = {to[0] + v[0], to[1] + v[1], to[2] + v[2]};
+            }
+            const float sp = table_value(m.table.data(), 128, m.table_scale, m.table_start, dot(n, unit(h)));
+            for (unsigned j = 0; j < 3; ++j) term[j] += sp * m.specular[j] * l.specular[j];
+        }
+        for (unsigned j = 0; j < 3; ++j) c[j] += att * term[j];
+    }
+    auto unit_range = [](float v) { return std::clamp(v, 0.0f, 1.0f); };
+    return {unit_range(c[0]), unit_range(c[1]), unit_range(c[2]), unit_range(m.diffuse[3])};
+}
+
+float Gr2Lighting::fog(const std::array<float, 4>& eye) const {
+    if (!fog_on) return 1;
+    const float z = std::abs(eye[3] != 0 ? eye[2] / eye[3] : eye[2]);
+    float v;
+    switch (fog_mode) {
+        case 0: v = (fog_a - z) * fog_b; break;  // linear: the end, 1 / (end - start)
+        case 2: v = std::exp(-(fog_a * z) * (fog_a * z)); break;
+        default: v = std::exp(-fog_a * z); break;
+    }
+    return std::clamp(v, 0.0f, 1.0f);
+}
+
+void Gr2Engine::gl_light_param(int address, float value) {
+    Gr2Lighting& l = gl_.light;
+    const int v = to_int(value);
+    auto at = [&l](s32 i) { return i >= 0 && i < Gr2Lighting::kLights ? &l.light[static_cast<unsigned>(i)] : nullptr; };
+    switch (address) {
+        case 2: l.material[0].table_scale = value; break;
+        case 3: l.material[0].table_start = value; break;
+        case 24: l.material[1].table_scale = value; break;
+        case 25: l.material[1].table_start = value; break;
+        case 4: l.first = v; break;
+        case 5: l.current = v; break;
+        case 6:
+            if (auto* p = at(l.current)) p->next = v;
+            break;
+        case 7: l.table = v, l.table_at = 0; break;
+        case 10: l.count = v > 0 ? static_cast<u32>(v) : 0; break;
+        case 29:
+            if (auto* p = at(l.spot_light)) p->table_scale = value;
+            break;
+        case 30:
+            if (auto* p = at(l.spot_light)) p->table_start = value;
+            break;
+        case 31:  // the light the spot table is for; none: the current one is no spot
+            l.spot_light = v;
+            if (auto* p = at(v < 0 ? l.current : v)) p->spot = v >= 0;
+            break;
+        default: break;
+    }
+}
+
+void Gr2Engine::gl_light_port(u32 token, const u32* d) {
+    Gr2Lighting& l = gl_.light;
+    const V3 v{f(d[0]), f(d[1]), f(d[2])};
+    if (token >= kMaterial && token <= kMaterialLast) {
+        Gr2Lighting::Material& m = l.material[(token - kMaterial) & 1];
+        switch ((token - kMaterial) / 2) {
+            case 0: m.emission = v; break;
+            case 1: m.ambient = v; break;
+            case 2: m.diffuse = {v[0], v[1], v[2], f(d[3])}; break;
+            default: m.specular = v; break;
+        }
+        return;
+    }
+    Gr2Lighting::Light* const cur =
+        l.current >= 0 && l.current < Gr2Lighting::kLights ? &l.light[static_cast<unsigned>(l.current)] : nullptr;
+    switch (token) {
+        case kLightParam: gl_light_param(to_int(v[0]), v[1]); return;
+        case kModelParam:
+            if (to_int(v[0]) == 6) l.local_viewer = v[1] != 0;
+            return;
+        case kSceneAmbient: l.ambient = v; return;
+        case kColourMaterial:
+            l.colour_material_param = d[0], l.colour_material_face = d[1], l.colour_material = d[2] & 1;
+            l.track_colour(gl_.colour);
+            return;
+        case kFog:
+            l.fog_mode = d[0];
+            l.fog_a = d[0] ? v[1] / 0.18046426f : v[1];  // libGL scales the density
+            l.fog_b = v[2];
+            l.fog_colour = {f(d[3]), f(d[4]), f(d[5])};
+            return;
+        case kSpecularTable: case kSpotTable: {
+            const u32 n = static_cast<u32>(l.table_at++), slot = static_cast<u32>(l.table);
+            if (token == kSpecularTable) {
+                if (slot < 2 && n < 128) l.material[slot].table[n] = v[0];
+            } else if (slot >= 2 && slot < 2 + Gr2Lighting::kLights && n < 32) {
+                l.light[slot - 2].table[n] = v[0];
+            }
+            return;
+        }
+        default: break;
+    }
+    if (!cur) return;
+    switch (token) {
+        case kLightAmbient: cur->ambient = v; break;
+        case kLightDiffuse: cur->diffuse = v; break;
+        case kLightSpecular: cur->specular = v; break;
+        case kIrisLightColour: cur->diffuse = cur->specular = v; break;
+        case kLightPosition: cur->position = {v[0], v[1], v[2], f(d[3])}; break;
+        case kSpotDirection: cur->spot_dir = unit(v); break;
+        case kAttenuation: cur->atten = v; break;
+        default: break;
+    }
+}
+
+// ---- contexts -------------------------------------------------------------------
+
+// Context switches (Gr2PcxSwap in the kernel): the new context's number and
+// whether it is new (0), here already (1), about to be restored (2) or
+// leaving for good (3). Shared memory tells the kernel how many words the
+// outgoing one's state has and whose it is.
+void Gr2Engine::switch_context(u32 id, u32 state) {
+    constexpr u32 kSize = 0x302, kOwner = 0x303;
+    const bool outgoing = have_context_ && (context_ == id) == (state == 3);
+    if (outgoing) {
+        saved_ = context_image();
+        host_.put(kOwner, context_);
+    }
+    host_.put(kSize, outgoing ? kImageWords : 0);
+    if (state == 3) {
+        have_context_ = false;
+        return;
+    }
+    if (state == 0) gl_ = GlState{};
+    context_ = id;
+    have_context_ = true;
+}
+
+std::vector<u32> Gr2Engine::context_image() const {
+    static_assert(std::is_trivially_copyable_v<GlState>);
+    std::vector<u32> image(kImageWords);
+    image[0] = kImageMagic, image[1] = sizeof(GlState);
+    std::memcpy(&image[2], &gl_, sizeof(GlState));
+    return image;
+}
+
+void Gr2Engine::restore_context() {
+    const bool ours = restoring_.size() == kImageWords && restoring_[0] == kImageMagic && restoring_[1] == sizeof(GlState);
+    if (!ours) {
+        SG_LOG(Info, "gr2", "a context image of %zu words is not one of ours", restoring_.size());
+        gl_ = GlState{};
+        return;
+    }
+    std::memcpy(static_cast<void*>(&gl_), &restoring_[2], sizeof(GlState));
+    // It has been through the guest's memory.
+    if (gl_.port_n > gl_.port_buf.size()) gl_.port_n = 0;
+    gl_.pn = std::min(gl_.pn, kVertices);
+    for (u32& p : gl_.pv)
+        if (p >= kRing) p = kNoVertex;
+    if (gl_.vfirst >= kRing) gl_.vfirst = kNoVertex;
+    gl_.vhead %= kRing;
+}
+
+void Gr2Engine::gl_init() {
+    if (gl_.inited) return;
+    gl_ = GlState{};
+    gl_.inited = 1;
+    gl_.mv = gl_.proj = gl_.mvp = kIdentity;
+    gl_.colour = {1, 1, 1, 1};
+    gl_.smooth = 1;
+    gl_.masks = {0xFFFFFF, 0xFFFFFF};
+    gl_.logic_op = R::kCopy;
+    gl_.light.init();
+    gl_.blend_src = 1;
+    gl_.normal = {0, 0, 1};
+    gl_.front_ccw = gl_.polygon_mode = gl_.edge_flag = 1;
+    gl_.scissor = {0, 0, 0x7FF, 0x7FF};
+    gl_.win_w = kW, gl_.win_h = kH;
+    gl_.vp_x1 = kW - 1, gl_.vp_y1 = kH - 1;
+    gl_.vp_zscale = 1;
+    gl_.pv = {kNoVertex, kNoVertex, kNoVertex};
+    gl_.vfirst = kNoVertex;
+}
+
+// ---- ports: matrices, vertices, colours -------------------------------------------
+
+u32 Gr2Engine::port_words(u32 index) {
+    if (index >= 0x8000) return 0;
+    const u32 t = index & 0x1FF, form = (index >> 11) & 7;  // 1: x y z, 2: x y, 3: r g b, 4: r g b a, 5: packed, 6: one
+    const bool bare = !(index & ~0x1FFu);
+    const u32 vertex = form == 1 ? 3 : form == 2 ? 2 : 4, colour = form == 3 ? 3 : form == 4 ? 4 : 1;
+    switch (t) {
+        case kSpanColour: case kSpanColourB: return form == 5 ? 1 : form == 0 || form == 4 ? 4 : 0;
+        case kSpanSetup: return bare ? 6 : 0;
+        case kSpanSkip: return bare ? 1 : 0;
+        case kVertex: case kIrisPolyPoint: return (index & (kUseVertex | kLoadRoutine)) || form ? vertex : 0;
+        case kIrisIndex: case kIndex: return form == 6 ? 1 : 0;
+        case kIrisDraw: return bare ? 4 : form ? vertex : 0;
+        case kIrisCharPos: return form ? vertex : 0;
+        case kColour: return bare ? 0 : colour;
+        case kIrisColour: return colour;
+        default: break;
+    }
+    if (!bare) return 0;
+    switch (t) {
+        case kModelview: case kProjection: case kTextureMatrix: case kIrisMatrix: return 16;
+        case kNormalMatrix: return 9;
+        case kIrisChar16: return 13;
+        case kIrisChar16Tall: case kIrisChar32: return 21;
+        case kNormal: case kIrisNormal: case kBlendFactor: return 3;
+        case kColourMask: case kReadBuffer: case kLineWidth: case kLineStipplePattern: case kPolygonOffset: return 2;
+        case kLightParam: case kModelParam: return 2;
+        case kSceneAmbient: case kLightAmbient: case kLightDiffuse: case kLightSpecular: case kSpotDirection: case kAttenuation:
+        case kColourMaterial: case kIrisLightColour: return 3;
+        case kLightPosition: case kMaterial + 4: case kMaterial + 5: return 4;
+        case kFog: return 6;
+        case kSpecularTable: case kSpotTable: return 1;
+        default: return t >= kMaterial && t <= kMaterialLast ? 3 : 0;
+    }
+}
+
+void Gr2Engine::gl_port(u32 index, u32 value) {
+    gl_init();
+    GlState& g = gl_;
+    const u32 n = port_words(index);
+    if (!n) return;
+    if (g.port != index || g.port_n >= n) g.port = index, g.port_n = 0;
+    g.port_buf[g.port_n++] = value;
+    if (g.port_n < n) return;
+    const auto b = g.port_buf;
+    const u32 t = index & 0x1FF, form = (index >> 11) & 7;
+    const bool ints = index & kInteger;
+    auto num = [ints](u32 w) { return ints ? static_cast<float>(static_cast<s32>(w)) : f(w); };
+    auto unit_num = [ints](u32 w) { return ints ? static_cast<float>(static_cast<s32>(w)) / 255.0f : f(w); };
+    auto byte = [&b](unsigned shift) { return static_cast<float>((b[0] >> shift) & 0xFF) / 255.0f; };
+    auto point_at = [&]() -> V4 {
+        return {num(b[0]), num(b[1]), form == 2 ? 0 : num(b[2]), form == 0 || form > 2 ? num(b[3]) : 1};
+    };
+    switch (t) {
+        case kModelview: case kProjection: case kIrisMatrix: {
+            Mat4& m = t == kModelview ? g.mv : t == kProjection ? g.proj : g.mvp;
+            for (unsigned i = 0; i < 16; ++i) m[i] = f(b[i]);
+            g.mvp_stale = t != kIrisMatrix;  // IRIS GL can send the product itself
+            break;
+        }
+        case kTextureMatrix: case kLineWidth: case kLineStipplePattern: case kPolygonOffset: break;
+        case kNormalMatrix:
+            for (unsigned i = 0; i < 9; ++i) g.light.normal_matrix[i] = f(b[i]);
+            break;
+        case kSpanSetup:
+            for (unsigned i = 0; i < 6; ++i) g.software_span[i] = f(b[i]);
+            g.software_span[0] -= kFragmentBias, g.software_span[2] -= kFragmentBias;
+            break;
+        case kSpanColour: case kSpanColourB: case kSpanSkip: {
+            const auto at = g.software_span;  // x, y and depth, each with its step
+            g.software_span[0] += at[1], g.software_span[2] += at[3], g.software_span[4] += at[5];
+            if (t == kSpanSkip) break;
+            const V4 c = form == 5 ? V4{byte(0), byte(8), byte(16), byte(24)}
+                                   : V4{unit_num(b[0]), unit_num(b[1]), unit_num(b[2]), unit_num(b[3])};
+            const float z = std::clamp(static_cast<float>(std::round(at[4])), -8388608.0f, 8388607.0f);
+            fragment(ifloor(static_cast<float>(at[0])), ifloor(static_cast<float>(at[2])), static_cast<u32>(to_int(z)) & 0xFFFFFF, c);
+            break;
+        }
+        case kColour:
+            if (form == 3 || form == 4) g.colour = {unit_num(b[0]), unit_num(b[1]), unit_num(b[2]), form == 4 ? unit_num(b[3]) : 1};
+            else if (form == 5) g.colour = {byte(24), byte(16), byte(8), byte(0)};
+            g.light.track_colour(g.colour);
+            break;
+        case kIrisColour:
+            // IRIS GL: a colour after the last normal means "not lit",
+            // unless the colour goes to the material.
+            g.unlit = !g.light.colour_material && !g.light.colour_material_param;
+            if (form == 3 || form == 4) g.colour = {unit_num(b[0]), unit_num(b[1]), unit_num(b[2]), form == 4 ? unit_num(b[3]) : 1};
+            else g.colour = {byte(0), byte(8), byte(16), byte(24)};
+            g.light.track_colour(g.colour);
+            break;
+        case kIrisIndex: case kIndex: g.colour = {num(b[0]) / 255.0f, 0, 0, 1}; break;
+        case kNormal: g.normal = {f(b[0]), f(b[1]), f(b[2])}; break;
+        case kIrisNormal: g.normal = {f(b[0]), f(b[1]), f(b[2])}, g.unlit = 0; break;
+        case kIrisCharPos: {
+            const Vertex v = transform(point_at());
+            g.char_x = ifloor(v.x - static_cast<float>(g.win_x));
+            g.char_y = ifloor(v.y - static_cast<float>(g.win_y));
+            g.char_invalid = !v.ok;
+            break;
+        }
+        case kIrisChar16: case kIrisChar16Tall: case kIrisChar32: character(t, b.data(), n); break;
+        case kIrisDraw: {
+            const Vertex v = transform(point_at()), from = g.pen_at;
+            const bool draws = g.pen;
+            g.pen_at = v, g.pen = 1;
+            if (draws) line(from, v, v.c);
+            break;
+        }
+        case kVertex: case kIrisPolyPoint: {
+            Vertex v = transform(point_at());
+            const Gr2Lighting& l = g.light;
+            if (l.on && !g.unlit) {
+                v.c = l.shade(v.e, g.normal, false);
+                v.cb = l.two_sided ? l.shade(v.e, g.normal, true) : v.c;
+            }
+            if (l.fog_on) {
+                const float k = l.fog(v.e);
+                for (unsigned i = 0; i < 3; ++i) {
+                    v.c[i] = v.c[i] * k + l.fog_colour[i] * (1 - k);
+                    v.cb[i] = v.cb[i] * k + l.fog_colour[i] * (1 - k);
+                }
+            }
+            vertex(v);
+            break;
+        }
+        case kBlendFactor: g.blend_on = b[0] & 1, g.blend_src = b[1] & 7, g.blend_dst = b[2] & 7; break;
+        case kReadBuffer: g.read_source = {b[0], b[1]}; break;
+        case kColourMask: g.masks = {b[0] & 0xFFFFFF, b[1] & 0xFFFFFF}; break;
+        default: gl_light_port(t, b.data()); break;
+    }
+}
+
+// ---- commands -----------------------------------------------------------------------
+
+u32 Gr2Engine::gl_arg_count(u32 cmd) {
+    switch (cmd) {
+        case kViewport: case kFragment: case kReadRect: case kCopyPixels: case kStencilMode: return 7;
+        case kScissor: case kClearColour: case kClearIndex: case kRasterPos: case kIrisSbox: case kIrisSboxI: case kIrisSboxF:
+        case kIrisSboxFi: return 4;
+        case kClearColourDepth: case kClearIndexDepth: case kClearIndexDepthI: return 6;
+        case kWindow: return 15;
+        case kLighting: case kTwoSided: case kIrisLighting: case kClearStencil: case kIrisReadSource: case kClipPlaneOn: return 2;
+        case kNormalize: case kNormalizeB: case kFogOn: case kMaterialDone: case kShadeModel: case kFrontFace: case kMakeCurrent:
+        case kCullFront: case kCullBack: case kPolygonMode: case kSwapBuffers: case kDither: case kStippleOff: case kDepthTest:
+        case kDepthFunc: case kDepthMask: case kStencilWriteMask: case kStencilBits: case kBlendMode: case kLogicOp: case kGetColour:
+        case kGetNormal: case kGetRasterPos: case kReadDone: case kPacking: case kReadSetupB: case kReadMode: case kLineStipple:
+        case kPointSize: case kPointSmooth: case kLineSmooth: case kContextFlush: case kEdgeFlag: case kIrisWriteMask: case kIrisClear:
+        case kIrisZClear: case kIrisPolyBegin: case kIrisPolyEnd: case kIrisPolyMove: case kIrisPolyClose: case kIrisMove:
+        case kGetCharPos: case kGetOrigin: case kIrisGetColour: case kGetPosition: case kPixStart: case kPixEnd: case kAuxWriteMask:
+        case kSwapTmesh: case kFullScreen: return 1;
+        case kState106: return 10;
+        case kClearPackedDepth: case kIrisSetCharPos: case kPixelZoom: return 3;
+        case kPixPlace: case kClipPlane: return 5;
+        case kBitmap: return kBitmapHeader + 9;
+        case kBitmapTall: return kBitmapHeader + 17;
+        case kBitmapHuge: return kBitmapHeader + 33;
+        case kStippleOn: return 33;
+        default: break;
+    }
+    if (std::find(std::begin(kBeginEnd), std::end(kBeginEnd), cmd) != std::end(kBeginEnd)) return 1;
+    return (cmd & ~0x1FFu) == kLoadRoutine ? 1 : 0;
+}
+
+bool Gr2Engine::gl_execute(u32 cmd) {
+    if (!gl_arg_count(cmd) && cmd != kPixData) return false;
+    gl_init();
+    GlState& g = gl_;
+    const auto& a = args_;
+    const u32 answer = answers();
+    if (cmd & kLoadRoutine && cmd < 0x800) {
+        // The end of the primitive before, too: a polygon is drawn now.
+        flush_polygon(true);
+        g.routine = cmd & 0x1FF;
+        g.nv = g.flip = g.pn = g.pcont = 0;
+        g.pv = {kNoVertex, kNoVertex, kNoVertex};
+        g.vfirst = kNoVertex;
+        return true;
+    }
+    switch (cmd) {
+        case kWindow: {
+            // From the kernel: where the window is, its ID, and what can be
+            // seen of it, up to four rectangles.
+            g.win_x = s(a[0]), g.win_y = s(a[1]), g.win_w = s(a[2]), g.win_h = s(a[3]);
+            g.clip_wid = a[4], g.clip_obscured = a[5] & 1, g.clip_n = a[6];
+            const u32 n = !g.clip_n && g.clip_obscured ? 1 : std::min(g.clip_n, 4u);
+            for (u32 k = 0; k < n; ++k) {
+                const u32 x = a[7 + 2 * k], y = a[8 + 2 * k];
+                g.clip[k] = {s(x & 0x7FF), s(y & 0x3FF), s((x >> 11) & 0x7FF) + 1, s((y >> 10) & 0x3FF) + 1};
+            }
+            break;
+        }
+        case kViewport:
+            g.vp_x0 = f(a[1]), g.vp_x1 = f(a[2]), g.vp_y0 = f(a[3]), g.vp_y1 = f(a[4]), g.vp_zscale = f(a[5]), g.vp_zcentre = f(a[6]);
+            break;
+        case kScissor: g.scissor = {s(a[0]), s(a[1]), s(a[2]), s(a[3])}; break;
+        case kShadeModel: g.smooth = a[0] & 1; break;
+        case kFrontFace: g.front_ccw = a[0] & 1; break;
+        case kCullFront: g.cull_front = a[0] & 1; break;
+        case kCullBack: g.cull_back = a[0] & 1; break;
+        case kPolygonMode: g.polygon_mode = a[0]; break;
+        case kSwapBuffers: g.swap = a[0] & 1; break;
+        case kDither: g.dither = a[0] & 1; break;
+        case kEdgeFlag: g.edge_flag = a[0] & 1; break;
+        case kStippleOn:
+            // Rows from the top in pairs, the left halves and then the right.
+            g.stipple_on = 1;
+            for (unsigned r = 0; r < 32; ++r) {
+                const unsigned i = (31 - r) / 2;
+                auto half = [r](u32 v) { return r & 1 ? v & 0xFFFF : v >> 16; };
+                g.stipple[r] = half(a[1 + i]) << 16 | half(a[17 + i]);
+            }
+            break;
+        case kStippleOff: g.stipple_on = 0; break;
+        case kBlendMode: g.blend_fast = a[0] & 1; break;
+        case kLogicOp: g.logic_op = a[0] & 0xF; break;
+        case kIrisReadSource: g.read_source = {a[0], a[1]}; break;
+        case kIrisWriteMask: g.masks = {a[0] & 0xFFFFFF, a[0] & 0xFFFFFF}; break;
+        case kAuxWriteMask: g.aux_mask = a[0] & 0xF; break;
+        case kDepthTest: g.ztest = a[0] & 1; break;
+        case kDepthFunc: g.zfunc = a[0] & 7; break;
+        case kDepthMask: g.zmask = a[0] & 0xFFFFFF; break;
+        case kStencilMode: std::copy_n(a.begin(), 7, g.stencil.begin()); break;
+        case kStencilWriteMask: g.stencil_write = a[0] & 0xFF; break;
+        case kStencilBits: g.stencil_bits = a[0] & 0xFF; break;
+        case kLighting: case kIrisLighting: g.light.on = a[1] & 1; break;
+        case kTwoSided: g.light.two_sided = a[1] & 1; break;
+        case kNormalize: case kNormalizeB: g.light.normalize = a[0] & 1; break;
+        case kFogOn: g.light.fog_on = a[0] & 1; break;
+        case kClipPlaneOn:
+            if (a[1] < 6) g.user_on = (g.user_on & ~(1u << a[1])) | (a[0] & 1) << a[1];
+            break;
+        case kClipPlane:
+            if (a[0] < 6) g.user_plane[a[0]] = {f(a[1]), f(a[2]), f(a[3]), f(a[4])};
+            break;
+        case kMakeCurrent:  // the window's visual, numbered as X's 2D modes are
+            g.aux_draw = 0;
+            switch (a[0]) {
+                case 0: g.format = R::kRgb4; break;
+                case 1: g.format = R::kRgb8; break;
+                case 2: g.format = R::kRgb12; break;
+                case 4: g.format = R::kRgb24; break;
+                case 8: case 11: g.format = R::kCi8, g.aux_draw = a[0]; break;  // overlay and popup planes
+                case 9: g.format = R::kCi8; break;
+                case 10: g.format = R::kCi12; break;
+                default: break;
+            }
+            break;
+
+        case kIrisClear: clear(g.colour); break;
+        case kIrisZClear: clear_depth(0x7FFFFF, a[0] & 0xFFFFFF); break;
+        case kClearColour: case kClearColourDepth:
+            clear({f(a[0]), f(a[1]), f(a[2]), 1});
+            if (cmd == kClearColourDepth) clear_depth(a[4] & 0xFFFFFF, 0xFFFFFF);
+            break;
+        case kClearIndex: clear({f(a[0]) / 255.0f, 0, 0, 1}); break;
+        case kClearIndexDepth: case kClearIndexDepthI:
+            clear({(cmd == kClearIndexDepthI ? static_cast<float>(s(a[0])) : f(a[0])) / 255.0f, 0, 0, 1});
+            clear_depth(a[4] & 0xFFFFFF, 0xFFFFFF);
+            break;
+        case kClearPackedDepth:  // a packed colour, the depth, the colour's plane mask
+            if (const u32 planes = a[2] & 0xFFFFFF) {
+                const auto masks = g.masks;
+                auto byte = [&a](unsigned shift) { return static_cast<float>((a[0] >> shift) & 0xFF) / 255.0f; };
+                g.masks = {planes, planes};
+                clear({byte(0), byte(8), byte(16), byte(24)});
+                g.masks = masks;
+            }
+            clear_depth(a[1] & 0xFFFFFF, 0xFFFFFF);
+            break;
+        case kClearStencil: clear_depth((a[0] & 0xFF) << 24, (a[1] & 0xFF) << 24); break;
+
+        case kGetColour:
+            for (u32 k = 0; k < 4; ++k) host_.put(answer + k, bits(g.colour[k]));
+            break;
+        case kGetNormal:
+            for (u32 k = 0; k < 3; ++k) host_.put(answer + k, bits(g.normal[k]));
+            break;
+        case kGetRasterPos:
+            for (u32 k = 0; k < 4; ++k) host_.put(answer + k, bits(g.raster_colour[k]));
+            break;
+        case kIrisGetColour: {
+            const auto c = fixed(g.colour);
+            for (u32 k = 0; k < 3; ++k) host_.put(answer + k, c[k]);
+            break;
+        }
+        case kGetPosition:
+            for (u32 k = 0; k < 4; ++k) host_.put(answer + k, bits(g.pen_at.h[k]));
+            break;
+        case kGetOrigin:
+            host_.put(answer, static_cast<u32>(g.win_x));
+            host_.put(answer + 1, static_cast<u32>(g.win_y));
+            break;
+        case kGetCharPos:  // on the screen, and whether it is valid
+            host_.put(answer, static_cast<u32>(g.win_x + g.char_x));
+            host_.put(answer + 1, static_cast<u32>(g.win_y + g.char_y));
+            host_.put(answer + 2, g.char_invalid ? 0x80000000u : 1);
+            break;
+        case kIrisSetCharPos:
+            g.char_x = s(a[0]) - g.win_x, g.char_y = s(a[1]) - g.win_y;
+            g.raster = {static_cast<float>(g.char_x), static_cast<float>(g.char_y)};
+            break;
+
+        case kIrisMove: g.pen = 0; break;
+        case kSwapTmesh: std::swap(g.pv[0], g.pv[1]), g.flip ^= 1; break;
+        case kIrisSbox: case kIrisSboxI: box_outline(cmd == kIrisSboxI); break;
+        case kIrisSboxF: case kIrisSboxFi: box(cmd == kIrisSboxFi); break;
+        case kEndLineLoop:
+            if (g.routine == kLineLoop && g.nv > 1 && g.pv[0] != kNoVertex && g.vfirst != kNoVertex)
+                line(g.vb[g.pv[0]], g.vb[g.vfirst], g.vb[g.vfirst].c);
+            break;
+        case kFragment:
+            fragment(s(a[0]) - kFragmentBias, s(a[1]) - kFragmentBias, a[2], {f(a[3]), f(a[4]), f(a[5]), f(a[6])});
+            break;
+        case kRasterPos: {
+            const Vertex v = transform({f(a[0]), f(a[1]), f(a[2]), f(a[3])});
+            g.raster = {v.x - static_cast<float>(g.win_x), v.y - static_cast<float>(g.win_y)};
+            g.char_x = ifloor(g.raster[0]), g.char_y = ifloor(g.raster[1]);
+            g.char_invalid = !v.ok || v.out;
+            g.raster_colour = g.colour;
+            break;
+        }
+        case kBitmap: case kBitmapTall: case kBitmapHuge: bitmap(cmd); break;
+
+        case kPixelZoom: g.zoom = {f(a[1]), f(a[2])}; break;
+        case kPacking: g.packing = a[0] & 3; break;
+        case kPixStart: case kPixEnd: pix_n_ = 0; break;
+        case kPixData:
+            for (u32 k = 0; k < last_nargs_ && pix_n_ < kPixWords; ++k) pix_[pix_n_++] = a[k];
+            break;
+        case kPixPlace: place_pixels(); break;
+        case kCopyPixels: copy_pixels(); break;
+        case kReadRect: mailbox_read(); break;
+        default: break;  // nothing to do for it: lines and points are one pixel wide and not smoothed
+    }
+    return true;
+}
+
+// ---- transform and clipping ---------------------------------------------------------
+
+void Gr2Engine::update_mvp() {
+    if (!gl_.mvp_stale) return;
+    gl_.mvp_stale = 0;
+    for (unsigned c = 0; c < 4; ++c) {
+        const V4 r = times(gl_.proj, {gl_.mv[4 * c], gl_.mv[4 * c + 1], gl_.mv[4 * c + 2], gl_.mv[4 * c + 3]});
+        std::copy(r.begin(), r.end(), gl_.mvp.begin() + 4 * c);
+    }
+}
+
+Gr2Engine::Vertex Gr2Engine::transform(const V4& p) {
+    update_mvp();
+    Vertex v;
+    v.c = v.cb = gl_.colour;
+    v.h = times(gl_.mvp, p);
+    v.e = times(gl_.mv, p);
+    v.out = outcode(v);
+    project(v);
+    return v;
+}
+
+// Planes 0-5: -w <= x, y, z <= w; 6-11: the user's, in eye space.
+float Gr2Engine::plane_distance(const Vertex& v, unsigned plane) const {
+    if (plane < 6) return plane & 1 ? v.h[3] - v.h[plane / 2] : v.h[3] + v.h[plane / 2];
+    const V4& q = gl_.user_plane[plane - 6];
+    return q[0] * v.e[0] + q[1] * v.e[1] + q[2] * v.e[2] + q[3] * v.e[3];
+}
+
+u32 Gr2Engine::outcode(const Vertex& v) const {
+    u32 out = 0;
+    for (unsigned k = 0; k < 6; ++k) out |= static_cast<u32>(plane_distance(v, k) < 0) << k;
+    for (unsigned k = 0; k < 6; ++k)
+        if (gl_.user_on & (1u << k)) out |= static_cast<u32>(plane_distance(v, k + 6) < 0) << (k + 6);
+    return out;
+}
+
+Gr2Engine::Vertex Gr2Engine::between(const Vertex& a, const Vertex& b, float t) {
+    Vertex v;
+    for (unsigned k = 0; k < 4; ++k) {
+        v.c[k] = a.c[k] + (b.c[k] - a.c[k]) * t;
+        v.cb[k] = a.cb[k] + (b.cb[k] - a.cb[k]) * t;
+        v.h[k] = a.h[k] + (b.h[k] - a.h[k]) * t;
+        v.e[k] = a.e[k] + (b.e[k] - a.e[k]) * t;
+    }
+    return v;
+}
+
+// To the screen, to a sixteenth of a pixel. The viewport is given by its
+// first and last pixels' centres.
+void Gr2Engine::project(Vertex& v) const {
+    v.ok = v.h[3] > 0;
+    if (!v.ok) return;
+    const float w = 1 / v.h[3];
+    auto map = [w](float c, float lo, float hi, int origin) {
+        const float at = lo + (c * w + 1) * 0.5f * (hi - lo) + static_cast<float>(origin);
+        return std::floor(at * 16 + 0.5f) / 16;
+    };
+    v.x = map(v.h[0], gl_.vp_x0, gl_.vp_x1, gl_.win_x);
+    v.y = map(v.h[1], gl_.vp_y0, gl_.vp_y1, gl_.win_y);
+    v.z = v.h[2] * w * gl_.vp_zscale + gl_.vp_zcentre;
+    if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z)) v.ok = 0;
+}
+
+// ---- what can be seen of the window ---------------------------------------------------
+
+Gr2Engine::Rect Gr2Engine::clip_rect() const {
+    const GlState& g = gl_;
+    Rect r{g.win_x, g.win_y, g.win_x + g.win_w, g.win_y + g.win_h};
+    const auto& c = g.scissor;
+    if (c[0] || c[1] || c[2] < 0x7FF || c[3] < 0x7FF)
+        r = {std::max(r.x0, g.win_x + c[0]), std::max(r.y0, g.win_y + c[1]), std::min(r.x1, g.win_x + c[2] + 1),
+             std::min(r.y1, g.win_y + c[3] + 1)};
+    return {std::max(r.x0, 0), std::max(r.y0, 0), std::min(r.x1, kW), std::min(r.y1, kH)};
+}
+
+// A pixel shows when an odd number of the kernel's rectangles have it: X
+// sends the parts that show, or the whole window and the hole in it. With
+// more than four parts the window IDs tell.
+Gr2Engine::Runs Gr2Engine::visible_runs(int y, int x0, int x1) const {
+    const GlState& g = gl_;
+    Runs out;
+    Rect r = clip_rect();
+    const bool parts = g.clip_n && !window_test();
+    if (!parts && !g.clip_n && g.clip_obscured) {
+        const Rect& b = g.clip[0];
+        r = {std::max(r.x0, b.x0), std::max(r.y0, b.y0), std::min(r.x1, b.x1), std::min(r.y1, b.y1)};
+    }
+    if (y < r.y0 || y >= r.y1) return out;
+    x0 = std::max(x0, r.x0), x1 = std::min(x1, r.x1);
+    if (x0 >= x1) return out;
+    if (!parts) {
+        out.add({x0, x1});
+        return out;
+    }
+    std::array<int, 8> edge{};
+    unsigned n = 0;
+    for (u32 k = 0; k < std::min(g.clip_n, 4u); ++k) {
+        const Rect& p = g.clip[k];
+        if (y >= p.y0 && y < p.y1 && p.x0 < p.x1) edge[n++] = p.x0, edge[n++] = p.x1;
+    }
+    sort_few(edge.data(), n);
+    for (unsigned k = 0; k + 1 < n; k += 2) {
+        const Run run{std::max(edge[k], x0), std::min(edge[k + 1], x1)};
+        if (run.a < run.b) out.add(run);
+    }
+    return out;
+}
+
+Gr2Engine::Rects Gr2Engine::visible_rects() const {
+    const Rect r = clip_rect();
+    Rects out;
+    if (r.x0 >= r.x1 || r.y0 >= r.y1) return out;
+    // Bands of rows alike.
+    std::array<int, 10> edge{r.y0, r.y1};
+    unsigned n = 2;
+    for (u32 k = 0; k < std::clamp(gl_.clip_n, 1u, 4u); ++k)
+        for (int y : {gl_.clip[k].y0, gl_.clip[k].y1})
+            if (y > r.y0 && y < r.y1) edge[n++] = y;
+    sort_few(edge.data(), n);
+    for (unsigned k = 0; k + 1 < n; ++k) {
+        if (edge[k] >= edge[k + 1]) continue;
+        for (const Run& run : visible_runs(edge[k], r.x0, r.x1)) out.add({run.a, edge[k], run.b, edge[k + 1]});
+    }
+    return out;
+}
+
+// ---- the raster engine's state for GL ---------------------------------------------------
+
+float Gr2Engine::colour_top(unsigned k) const {
+    if (ci()) return k == 0 && gl_.format == R::kCi12 ? 4095.0f : 255.0f;
+    return 255.0f + 2047.0f / 2048.0f;
+}
+
+// A colour as the iterators take it. The real board makes 0..1 of a channel
+// floor(v * 256), at most 255 (IRIS measured an Indy XZ).
+std::array<u32, 3> Gr2Engine::fixed(const V4& c) const {
+    std::array<u32, 3> out;
+    for (unsigned k = 0; k < 3; ++k) {
+        const float v = std::max(c[k], 0.0f);
+        out[k] = ci() ? to_u32(std::min(v * 255.0f, colour_top(k)) + 0.5f) << 11 : std::min(to_u32(std::min(v, 1.0f) * 256.0f), 255u) << 11;
+    }
+    return out;
+}
+
+u32 Gr2Engine::aux_value(u32 index) const {
+    if (gl_.aux_draw == 8) return index & 0xF;
+    return gl_.aux_mask & 0xC ? (index << 2) & 0xC : index & 3;
+}
+
+void Gr2Engine::gl_setup() {
+    const GlState& g = gl_;
+    re_.reg(R::kFunc, g.logic_op);
+    if (blending()) {
+        re_.set_blend(true, g.blend_fast ? 4 : g.blend_src, g.blend_fast ? 5 : g.blend_dst);
+        blend_sent_ = true;
+    }
+    re_.reg(R::kNoPup, 1);
+    re_.reg(R::kAuxMask, g.aux_draw ? g.aux_mask : 0);
+    re_.reg(R::kAuxData, g.aux_draw ? aux_value(to_u32(std::round(g.colour[0] * 255.0f))) : 0);
+    if (window_test()) {
+        re_.reg(R::kCurWid, g.clip_wid & 0xF);
+        re_.reg(R::kFbOption, 1);
+        re_.reg(R::kEnabWid, 1);
+        window_sent_ = true;
+    }
+    re_.reg(R::kAlignPat, 0);
+    re_.reg(R::kPixMask, g.aux_draw ? 0 : g.masks[g.swap & 1]);
+    re_.set_format(g.format);
+    if (g.format) re_.reg(R::kEnabDith, g.dither);
+    if (depth_stencil()) {
+        auto u = [](u32 v) { return static_cast<u8>(v); };
+        const auto& st = g.stencil;
+        re_.set_depth(g.ztest, g.zfunc, g.zmask);
+        re_.set_stencil({(st[0] & 1) != 0, u(st[2] & 7), u(st[1]), u(st[3]), u(g.stencil_write), u(st[4] & 0xF), u(st[5] & 0xF), u(st[6] & 0xF)});
+        depth_sent_ = true;
+    }
+    full_screen();
+}
+
+// Back to what the 2D commands expect.
+void Gr2Engine::gl_done() {
+    if (gl_.aux_draw) re_.reg(R::kAuxMask, 0), re_.reg(R::kAuxData, 0);
+    if (gl_.format) re_.set_format(R::kRgb24), re_.reg(R::kEnabDith, 0);
+    if (depth_sent_) re_.set_depth(false, 0, 0), re_.set_stencil({}), depth_sent_ = false;
+    if (blend_sent_) re_.set_blend(false, 0, 0), blend_sent_ = false;
+    if (gl_.logic_op != R::kCopy) re_.reg(R::kFunc, R::kCopy);
+    if (window_sent_) re_.reg(R::kEnabWid, 0), re_.reg(R::kFbOption, 0), window_sent_ = false;
+}
+
+void Gr2Engine::gl_colour(const std::array<u32, 3>& c) {
+    if (gl_.aux_draw) re_.reg(R::kAuxData, aux_value(c[0] >> 11));
+    re_.reg(R::kR, c[0]);
+    re_.reg(R::kG, c[1]);
+    re_.reg(R::kB, c[2]);
+}
+
+void Gr2Engine::gl_span(int x, int y, u32 n, u32 instruction, bool patterned, u32 pattern) {
+    if (pattern_on_ != patterned) re_.reg(R::kEnabPat, patterned), pattern_on_ = patterned;
+    if (patterned) re_.reg(R::kPatHigh, pattern >> 16), re_.reg(R::kPatLow, pattern);
+    re_.reg(R::kX, static_cast<u32>(x));
+    re_.reg(R::kY, static_cast<u32>(y));
+    re_.reg(R::kNumPix, n);
+    re_.reg(R::kIr, instruction);
+}
+
+// Flat spans step them too.
+void Gr2Engine::clear_iterators() {
+    for (unsigned r : {R::kDr, R::kDg, R::kDb, R::kDzi, R::kDzf, R::kDx, R::kDy, R::kXyFrac}) re_.reg(r, 0);
+}
+
+void Gr2Engine::visible_span(int y, int x0, int x1) {
+    for (const Run& r : visible_runs(y, x0, x1)) span(r.a, y, r.b - r.a);
+}
+
+// ---- primitives -----------------------------------------------------------------------
+
+// A place for a strip's next vertex: not one still in use.
+unsigned Gr2Engine::vertex_slot() {
+    GlState& g = gl_;
+    for (unsigned i = 0; i < kRing; ++i) {
+        const u32 at = (g.vhead + i) % kRing;
+        if (at == g.vfirst || std::find(g.pv.begin(), g.pv.end(), at) != g.pv.end()) continue;
+        g.vhead = (at + 1) % kRing;
+        return at;
+    }
+    return 0;
+}
+
+u64 Gr2Engine::edges(const u8* index, unsigned n) const {
+    u64 e = 0;
+    for (unsigned k = 0; k < n; ++k) e |= u64{gl_.vb_edge[index[k]] != 0} << k;
+    return e;
+}
+
+void Gr2Engine::vertex(const Vertex& v) {
+    GlState& g = gl_;
+    if (g.routine == kPolygon || g.routine == kIrisPolygon) {  // drawn whole at its end
+        if (g.pn >= kVertices) flush_polygon(false);
+        g.vb[g.pn] = v;
+        g.vb_edge[g.pn++] = g.edge_flag;
+        ++g.nv;
+        return;
+    }
+    const u32 n = g.nv++;
+    const unsigned at = vertex_slot();
+    g.vb[at] = v;
+    g.vb_edge[at] = g.edge_flag;
+    if (n == 0) g.vfirst = at;
+    const u8 p0 = static_cast<u8>(g.pv[0]), p1 = static_cast<u8>(g.pv[1]), p2 = static_cast<u8>(g.pv[2]);
+    const u8 now = static_cast<u8>(at), first = static_cast<u8>(g.vfirst);
+    g.pv = {at, g.pv[0], g.pv[1]};
+    auto draw = [&](std::initializer_list<u8> index) {
+        for (u8 i : index)
+            if (i >= kVertices) return;  // a state restored half way
+        polygon(index.begin(), static_cast<unsigned>(index.size()), now, edges(index.begin(), static_cast<unsigned>(index.size())));
+    };
+    switch (g.routine) {
+        case kPoints: point(v, v.c); break;
+        case kLines:
+            if (n % 2 == 1 && p0 < kVertices) line(g.vb[p0], v, v.c);
+            break;
+        case kLineStrip: case kLineLoop:
+            if (n >= 1 && p0 < kVertices) line(g.vb[p0], v, v.c);
+            break;
+        case kTriangles:
+            if (n % 3 == 2) draw({p1, p0, now});
+            break;
+        case kTriStrip:
+            if (n < 2) break;
+            if (g.flip) draw({p0, p1, now});
+            else draw({p1, p0, now});
+            g.flip ^= 1;
+            break;
+        case kTriFan:
+            if (n >= 2) draw({first, p0, now});
+            break;
+        case kQuads:
+            if (n % 4 == 3) draw({p2, p1, p0, now});
+            break;
+        case kQuadStrip:
+            if (n >= 3 && n % 2 == 1) draw({p2, p1, now, p0});
+            break;
+        default: break;
+    }
+}
+
+// The polygon collected so far. More than fit are drawn in parts that
+// share the first vertex.
+void Gr2Engine::flush_polygon(bool last) {
+    GlState& g = gl_;
+    if ((g.routine != kPolygon && g.routine != kIrisPolygon) || g.pn < 3) return;
+    const unsigned n = g.pn;
+    std::array<u8, kVertices> index;
+    for (unsigned k = 0; k < n; ++k) index[k] = static_cast<u8>(k);
+    u64 e = edges(index.data(), n);
+    if (!last) e &= ~(u64{1} << (n - 1));
+    if (g.pcont) e &= ~u64{1};
+    polygon(index.data(), n, 0, e);
+    if (!last) {
+        g.vb[1] = g.vb[n - 1];
+        g.vb_edge[1] = g.vb_edge[n - 1];
+        g.pn = 2, g.pcont = 1;
+    }
+}
+
+// Clips a convex polygon and draws it. Bit k of `edges`: the side from
+// vertex k is one of the polygon's own.
+void Gr2Engine::polygon(const u8* index, unsigned n, unsigned provoking, u64 edges) {
+    u32 all = ~0u, any = 0;
+    for (unsigned k = 0; k < n; ++k) all &= gl_.vb[index[k]].out, any |= gl_.vb[index[k]].out;
+    if (all) return;
+    std::array<Vertex, kMaxPolygon> buf[2];
+    unsigned in = 0;
+    for (unsigned k = 0; k < n; ++k) buf[0][k] = gl_.vb[index[k]];
+    if (any) {
+        for (unsigned plane = 0; plane < kClipPlanes; ++plane) {
+            if (!(any & (1u << plane))) continue;
+            const auto& from = buf[in];
+            auto& to = buf[in ^ 1];
+            unsigned m = 0;
+            u64 kept = 0;
+            for (unsigned k = 0; k < n; ++k) {
+                const Vertex &a = from[k], &b = from[(k + 1) % n];
+                const float da = plane_distance(a, plane), db = plane_distance(b, plane);
+                const u64 own = (edges >> k) & 1;
+                if (da >= 0 && m < kMaxPolygon) {
+                    kept |= own << m;
+                    to[m++] = a;
+                }
+                if ((da >= 0) != (db >= 0) && m < kMaxPolygon) {
+                    // Going out, the next side runs along the plane.
+                    if (da < 0) kept |= own << m;
+                    to[m] = between(a, b, da / (da - db));
+                    project(to[m++]);
+                }
+            }
+            in ^= 1, n = m, edges = kept;
+            if (n < 3) return;
+        }
+    }
+    for (unsigned k = 0; k < n; ++k)
+        if (!buf[in][k].ok) return;
+    const Vertex& p = gl_.vb[provoking];
+    draw_polygon(buf[in].data(), n, p.c, p.cb, edges);
+}
+
+void Gr2Engine::draw_polygon(Vertex* v, unsigned n, V4 flat, const V4& flat_back, u64 edges) {
+    const GlState& g = gl_;
+    float area = 0;
+    for (unsigned k = 0; k < n; ++k) {
+        const Vertex &a = v[k], &b = v[(k + 1) % n];
+        area += (a.x - v[0].x) * (b.y - v[0].y) - (b.x - v[0].x) * (a.y - v[0].y);
+    }
+    if (!(std::abs(area) >= 1e-6f)) return;
+    const bool front = (area > 0) == (g.front_ccw != 0);
+    if (front ? g.cull_front : g.cull_back) return;
+    if (!front && g.light.two_sided && g.light.on) {
+        for (unsigned k = 0; k < n; ++k) v[k].c = v[k].cb;
+        flat = flat_back;
+    }
+    if (g.polygon_mode == 2) {
+        for (unsigned k = 0; k < n; ++k) v[k].out = 0, point(v[k], g.smooth ? v[k].c : flat);
+        return;
+    }
+    if (g.polygon_mode == 3) {
+        for (unsigned k = 0; k < n; ++k) v[k].out = 0;
+        for (unsigned k = 0; k < n; ++k)
+            if ((edges >> k) & 1) line(v[k], v[(k + 1) % n], g.smooth ? v[(k + 1) % n].c : flat);
+        return;
+    }
+    // The real board shades polygons as triangles from the first vertex.
+    if (n > 3 && (g.smooth || depth_stencil())) {
+        for (unsigned k = 1; k + 1 < n; ++k) {
+            const Vertex t[3] = {v[0], v[k], v[k + 1]};
+            fill_polygon(t, 3, flat);
+        }
+        return;
+    }
+    fill_polygon(v, n, flat);
+}
+
+// Fills a convex polygon on the screen: the pixels whose centres are inside
+// it, a span a row, with colour and depth interpolated down the sides and
+// then along the span.
+void Gr2Engine::fill_polygon(const Vertex* v, unsigned n, const V4& flat) {
+    const GlState& g = gl_;
+    const bool smooth = g.smooth, zs = depth_stencil(), mix = blending(), iterate = smooth || zs || mix;
+    const Rect clip = clip_rect();
+    unsigned top = 0;
+    float ymin = v[0].y;
+    for (unsigned k = 1; k < n; ++k) {
+        if (v[k].y > v[top].y) top = k;
+        ymin = std::min(ymin, v[k].y);
+    }
+    const int y0 = std::max(iceil(ymin - 0.5f), clip.y0), y1 = std::min(iceil(v[top].y - 0.5f), clip.y1);
+    if (y0 >= y1) return;
+    gl_setup();
+    const std::array<u32, 3> flat_fixed = fixed(flat);
+    if (iterate) re_.reg(R::kDx, 1 << 14), re_.reg(R::kDy, 0);
+    else gl_colour(flat_fixed);
+    const float scale = colour_scale();
+
+    enum { kAtX, kAtZ, kAtR, kAtG, kAtB, kAtA, kAttributes };
+    using At = std::array<float, kAttributes>;
+    auto along = [&](const Vertex& a, const Vertex& b, float y) {
+        const float t = (y - b.y) / (a.y - b.y);
+        auto mixed = [t](float p, float q) { return q + (p - q) * t; };
+        At r{};
+        r[kAtX] = mixed(a.x, b.x);
+        r[kAtZ] = mixed(a.z, b.z);
+        if (smooth) {
+            for (unsigned k = 0; k < 3; ++k) r[kAtR + k] = mixed(a.c[k], b.c[k]) * scale;
+            r[kAtA] = mixed(a.c[3], b.c[3]) * 255.0f;
+        }
+        return r;
+    };
+    // Both sides from the top down: the one of ascending vertices and the other.
+    struct Side {
+        unsigned a, b, step, walked = 0;
+    } side[2] = {{top, (top + 1) % n, 1}, {top, (top + n - 1) % n, n - 1}};
+    for (int y = y1 - 1; y >= y0; --y) {
+        const float yc = static_cast<float>(y) + 0.5f;
+        At at[2];
+        bool ok = true;
+        for (unsigned k = 0; k < 2 && ok; ++k) {
+            Side& d = side[k];
+            while (v[d.b].y > yc && d.walked < n) d.a = d.b, d.b = (d.b + d.step) % n, ++d.walked;
+            ok = d.walked < n && v[d.a].y > yc;
+            if (ok) at[k] = along(v[d.a], v[d.b], yc);
+        }
+        if (!ok) continue;
+        const At &l = at[0][kAtX] <= at[1][kAtX] ? at[0] : at[1], &r = &l == &at[0] ? at[1] : at[0];
+        const float w = r[kAtX] - l[kAtX];
+        auto slope = [&](unsigned k) { return w > 1e-6f ? (r[k] - l[k]) / w : 0.0f; };
+        for (const Run& run : visible_runs(y, iceil(l[kAtX] - 0.5f), iceil(r[kAtX] - 0.5f))) {
+            const u32 count = static_cast<u32>(run.b - run.a);
+            u32 pattern = 0;
+            if (g.stipple_on)
+                pattern = std::rotl(g.stipple[static_cast<unsigned>(y - g.win_y) & 31], (run.a - g.win_x) & 31);
+            if (!iterate) {
+                gl_span(run.a, y, count, R::kFlat, g.stipple_on, pattern);
+                continue;
+            }
+            const float from = static_cast<float>(run.a) + 0.5f - l[kAtX];
+            // The first value and the step, held within range at both ends.
+            auto ramp = [&](unsigned k, float max) {
+                const float first = std::clamp(l[k] + slope(k) * from, 0.0f, max);
+                const float last = std::clamp(first + slope(k) * static_cast<float>(count - 1), 0.0f, max);
+                return std::pair{first, count > 1 ? (last - first) / static_cast<float>(count - 1) : 0.0f};
+            };
+            std::array<u32, 3> start = flat_fixed, step{};
+            if (smooth)
+                for (unsigned k = 0; k < 3; ++k) {
+                    const auto [c, d] = ramp(kAtR + k, colour_top(k));
+                    start[k] = to_u32(c * 2048.0f), step[k] = static_cast<u32>(to_int(d * 2048.0f));
+                }
+            if (mix) {
+                const auto [c, d] = smooth ? ramp(kAtA, 255.0f) : std::pair{std::clamp(flat[3], 0.0f, 1.0f) * 255.0f, 0.0f};
+                re_.set_alpha(to_u32(c * 2048.0f), to_int(d * 2048.0f));
+            }
+            if (zs) {
+                const float dz = slope(kAtZ), z = std::clamp(l[kAtZ] + dz * from, -8388608.0f, 8388607.0f);
+                const s64 fixed_dz = static_cast<s64>(std::llround(std::clamp(static_cast<double>(dz), -1.6e7, 1.6e7) * 16384.0));
+                re_.reg(R::kZ, static_cast<u32>(to_int(z)));
+                re_.reg(R::kDzi, static_cast<u32>(fixed_dz >> 14));
+                re_.reg(R::kDzf, static_cast<u32>(fixed_dz));
+            }
+            gl_colour(start);
+            re_.reg(R::kDr, step[0]);
+            re_.reg(R::kDg, step[1]);
+            re_.reg(R::kDb, step[2]);
+            gl_span(run.a, y, count, R::kShaded, g.stipple_on, pattern);
+        }
+    }
+    if (iterate) clear_iterators();
+    gl_done();
+}
+
+// A line one pixel wide: the raster engine steps along the longer axis. The
+// last point is left for the next line.
+void Gr2Engine::line(Vertex a, Vertex b, const V4& flat) {
+    if (a.out & b.out) return;
+    if (const u32 any = a.out | b.out) {
+        float t0 = 0, t1 = 1;
+        for (unsigned plane = 0; plane < kClipPlanes; ++plane) {
+            if (!(any & (1u << plane))) continue;
+            const float da = plane_distance(a, plane), db = plane_distance(b, plane), t = da / (da - db);
+            if (da < 0) t0 = std::max(t0, t);
+            else t1 = std::min(t1, t);
+        }
+        if (!(t0 < t1)) return;
+        Vertex p = between(a, b, t0), q = between(a, b, t1);
+        project(p), project(q);
+        a = p, b = q;
+    }
+    if (!a.ok || !b.ok) return;
+    const float dx = b.x - a.x, dy = b.y - a.y;
+    const bool along_x = std::abs(dx) >= std::abs(dy);
+    const float from = along_x ? a.x : a.y, to = along_x ? b.x : b.y, minor = along_x ? a.y : a.x;
+    const float length = to - from;
+    if (length == 0) return;
+    const int dir = length > 0 ? 1 : -1;
+    const float steps = std::abs(length), slope = (along_x ? dy : dx) / steps;
+    const int first = dir > 0 ? iceil(from - 0.5f) : ifloor(from - 0.5f), end = dir > 0 ? iceil(to - 0.5f) : ifloor(to - 0.5f);
+    const int major_size = along_x ? kW : kH, minor_size = along_x ? kH : kW;
+    auto minor_at = [&](int p) { return minor + slope * (static_cast<float>(p) + 0.5f - from) * static_cast<float>(dir); };
+    // The part on the screen.
+    int i0 = 0, i1 = (end - first) * dir;
+    if (dir > 0) i0 = std::max(i0, -first), i1 = std::min(i1, major_size - first);
+    else i0 = std::max(i0, first - (major_size - 1)), i1 = std::min(i1, first + 1);
+    auto inside = [&](int i) {
+        const float m = minor_at(first + dir * i);
+        return m >= 0 && m < static_cast<float>(minor_size);
+    };
+    while (i0 < i1 && !inside(i0)) ++i0;
+    while (i1 > i0 && !inside(i1 - 1)) --i1;
+    if (i0 >= i1) return;
+
+    const int major = first + dir * i0, m16 = ifloor(minor_at(major) * 16);
+    const float t0 = std::clamp((static_cast<float>(major) + 0.5f - from) / length, 0.0f, 1.0f);
+    const V4 &ca = gl_.smooth ? a.c : flat, &cb = gl_.smooth ? b.c : flat;
+    std::array<u32, 3> start, step;
+    const float scale = colour_scale();
+    for (unsigned k = 0; k < 3; ++k) {
+        start[k] = to_u32(std::clamp((ca[k] + (cb[k] - ca[k]) * t0) * scale, 0.0f, colour_top(k)) * 2048.0f);
+        step[k] = static_cast<u32>(to_int((cb[k] - ca[k]) * scale / steps * 2048.0f));
+    }
+    gl_setup();
+    gl_colour(start);
+    re_.reg(R::kDr, step[0]);
+    re_.reg(R::kDg, step[1]);
+    re_.reg(R::kDb, step[2]);
+    if (depth_stencil()) {
+        const float z = std::clamp(a.z + (b.z - a.z) * t0, -8388608.0f, 8388607.0f);
+        const s64 dz = std::llround(std::clamp(static_cast<double>((b.z - a.z) / steps), -1.6e7, 1.6e7) * 16384.0);
+        re_.reg(R::kZ, static_cast<u32>(to_int(z)));
+        re_.reg(R::kDzi, static_cast<u32>(dz >> 14));
+        re_.reg(R::kDzf, static_cast<u32>(dz));
+    }
+    const u32 whole = static_cast<u32>(dir * 16384), part = static_cast<u32>(to_int(std::round(slope * 16384.0f)));
+    re_.reg(R::kDx, along_x ? whole : part);
+    re_.reg(R::kDy, along_x ? part : whole);
+    re_.reg(R::kXyFrac, static_cast<u32>(m16 & 15));
+    for (const Rect& r : visible_rects()) {
+        re_.reg(R::kXMin, static_cast<u32>(r.x0));
+        re_.reg(R::kXMax, static_cast<u32>(r.x1 - 1));
+        re_.reg(R::kYMin, static_cast<u32>(r.y0));
+        re_.reg(R::kYMax, static_cast<u32>(r.y1 - 1));
+        if (blending())
+            re_.set_alpha(to_u32(std::clamp(ca[3] + (cb[3] - ca[3]) * t0, 0.0f, 1.0f) * 255.0f * 2048.0f),
+                          to_int((cb[3] - ca[3]) * 255.0f / steps * 2048.0f));
+        gl_span(along_x ? major : m16 >> 4, along_x ? m16 >> 4 : major, static_cast<u32>(i1 - i0), R::kShaded, false, 0);
+    }
+    full_screen();
+    clear_iterators();
+    gl_done();
+}
+
+void Gr2Engine::point(const Vertex& v, const V4& colour) {
+    if (!v.ok || v.out) return;
+    const int x = ifloor(v.x), y = ifloor(v.y);
+    if (!visible(x, y)) return;
+    if (depth_stencil() || blending()) {
+        const float z = std::clamp(v.z, -8388608.0f, 8388607.0f);
+        gl_setup();
+        gl_colour(fixed(colour));
+        re_.reg(R::kZ, static_cast<u32>(to_int(z)));
+        re_.set_alpha(to_u32(std::clamp(colour[3], 0.0f, 1.0f) * 255.0f * 2048.0f), 0);
+        gl_span(x, y, 1, R::kShaded, false, 0);
+    } else {
+        gl_setup();
+        gl_colour(fixed(colour));
+        span(x, y, 1);
+    }
+    gl_done();
+}
+
+// A pixel the GL library worked out itself, in the window.
+void Gr2Engine::fragment(int x, int y, u32 z, const V4& c0) {
+    x += gl_.win_x, y += gl_.win_y;
+    if (!visible(x, y)) return;
+    V4 c = c0;
+    if (ci()) c = {static_cast<float>(ifloor(c[0]) & (gl_.format == R::kCi12 ? 0xFFF : 0xFF)) / 255.0f, 0, 0, 1};
+    gl_setup();
+    gl_colour(fixed(c));
+    re_.reg(R::kZ, z);
+    re_.set_alpha(to_u32(std::clamp(c[3], 0.0f, 1.0f) * 255.0f + 0.5f) << 11, 0);
+    gl_span(x, y, 1, R::kShaded, false, 0);
+    gl_done();
+}
+
+void Gr2Engine::clear(const V4& c) {
+    const Rects rects = visible_rects();
+    if (!rects.n) return;
+    gl_setup();
+    gl_colour(fixed(c));
+    for (const Rect& r : rects)
+        for (int y = r.y0; y < r.y1; ++y) span(r.x0, y, r.x1 - r.x0);
+    gl_done();
+}
+
+void Gr2Engine::clear_depth(u32 value, u32 mask) {
+    for (const Rect& r : visible_rects()) re_.fill_depth(r.x0, r.y0, r.x1, r.y1, value, mask);
+}
+
+// IRIS GL's boxes between two corners, square to the screen: outlined ...
+void Gr2Engine::box_outline(bool ints) {
+    auto num = [ints](u32 w) { return ints ? static_cast<float>(s(w)) : f(w); };
+    const Vertex p = transform({num(args_[0]), num(args_[1]), 0, 1}), q = transform({num(args_[2]), num(args_[3]), 0, 1});
+    if (!p.ok || !q.ok) return;
+    const int x0 = ifloor(std::min(p.x, q.x)), x1 = ifloor(std::max(p.x, q.x));
+    const int y0 = ifloor(std::min(p.y, q.y)), y1 = ifloor(std::max(p.y, q.y));
+    gl_setup();
+    gl_colour(fixed(gl_.colour));
+    visible_span(y0, x0, x1 + 1);
+    if (y1 > y0) visible_span(y1, x0, x1 + 1);
+    for (int y = std::max(y0 + 1, 0); y < std::min(y1, kH); ++y) {
+        visible_span(y, x0, x0 + 1);
+        if (x1 > x0) visible_span(y, x1, x1 + 1);
+    }
+    gl_done();
+}
+
+// ... and filled.
+void Gr2Engine::box(bool ints) {
+    auto num = [ints](u32 w) { return ints ? static_cast<float>(s(w)) : f(w); };
+    const Vertex p = transform({num(args_[0]), num(args_[1]), 0, 1}), q = transform({num(args_[2]), num(args_[3]), 0, 1});
+    if (!p.ok || !q.ok) return;
+    std::array<Vertex, 4> v;
+    v.fill(p);
+    const float x0 = std::min(p.x, q.x), x1 = std::max(p.x, q.x), y0 = std::min(p.y, q.y), y1 = std::max(p.y, q.y);
+    v[0].x = v[3].x = x0, v[1].x = v[2].x = x1;
+    v[0].y = v[1].y = y0, v[2].y = v[3].y = y1;
+    const u32 front = std::exchange(gl_.cull_front, 0), back = std::exchange(gl_.cull_back, 0);
+    draw_polygon(v.data(), 4, p.c, p.cb, ~u64{0});
+    gl_.cull_front = front, gl_.cull_back = back;
+}
+
+// ---- characters and pixels --------------------------------------------------------------
+
+// Rows from the top, bit 31 leftmost.
+void Gr2Engine::glyph_rows(int x0, int top, int w, int h, const std::vector<u32>& rows, const V4& colour) {
+    const u32 mask = w >= 32 ? ~0u : ~(~0u >> w);
+    gl_setup();
+    gl_colour(fixed(colour));
+    for (int r = 0; r < h && static_cast<std::size_t>(r) < rows.size(); ++r) {
+        const u32 bits = rows[static_cast<std::size_t>(r)] & mask;
+        if (!bits) continue;
+        for (const Run& run : visible_runs(top - r, x0, x0 + std::min(w, 32)))
+            span(run.a, top - r, run.b - run.a, bits << (run.a - x0));
+    }
+    gl_done();
+}
+
+// glBitmap: size, origin and advance, then the rows in a block of 9, 17 or 33.
+void Gr2Engine::bitmap(u32 cmd) {
+    GlState& g = gl_;
+    const auto& a = args_;
+    const int w = s(a[0] >> 16), h = s(a[0] & 0xFFFF);
+    const float x = g.raster[0], y = g.raster[1];
+    g.raster = {x + f(a[3]), y + f(a[4])};
+    g.char_x = ifloor(g.raster[0]), g.char_y = ifloor(g.raster[1]);
+    const int block = cmd == kBitmapHuge ? 33 : cmd == kBitmapTall ? 17 : 9, rows = std::min(h, block);
+    if (g.char_invalid || w <= 0 || rows <= 0) return;
+    glyph_rows(g.win_x + ifloor(x - f(a[1])), g.win_y + ifloor(y - f(a[2])) + rows - 1, w, rows,
+               std::vector<u32>(a.begin() + kBitmapHeader, a.begin() + kBitmapHeader + block), g.raster_colour);
+}
+
+// IRIS GL's characters: size, origin, advance (16 bits each), flags, rows.
+void Gr2Engine::character(u32 token, const u32* b, unsigned n) {
+    GlState& g = gl_;
+    auto high = [](u32 v) { return static_cast<int>(static_cast<s16>(v >> 16)); };
+    auto low = [](u32 v) { return static_cast<int>(static_cast<s16>(v)); };
+    const int w = high(b[0]), h = low(b[0]);
+    const int x0 = g.win_x + g.char_x - high(b[1]), top = g.win_y + g.char_y - low(b[1]) + h - 1;
+    g.char_x += high(b[2]), g.char_y += low(b[2]);
+    if (g.char_invalid || w <= 0 || h <= 0) return;
+    std::vector<u32> rows;
+    if (token == kIrisChar32) {
+        rows.assign(b + 4, b + n);
+    } else {  // two rows a word, the lower half first; the flag says the first is one
+        for (unsigned k = 4; k < n; ++k) rows.push_back(b[k] << 16), rows.push_back(b[k] & 0xFFFF0000u);
+        if (!(b[3] & 1)) rows.erase(rows.begin());
+    }
+    glyph_rows(x0, top, w, h, rows, g.colour);
+}
+
+// One row of an image whose lower left corner is at (x, y) in the window.
+// The rows come from the top, but zoomed ones from the bottom.
+void Gr2Engine::pixel_row(int x, int y, u32 row, u32 w, u32 h, u32 format, const u32* words, unsigned n, Zoom zoom) {
+    gl_init();
+    const GlState& g = gl_;
+    const u32 per = format == 2 ? 4 : format == 1 ? 2 : 1, wide = 32 / per;
+    auto pixel = [&](u32 k) -> u32 {
+        if (k / per >= n) return 0;
+        const u32 v = words[k / per];
+        return per == 1 ? v : (v >> (32 - wide * (1 + k % per))) & ((1u << wide) - 1);
+    };
+    const bool index = ci() || per > 1;
+    auto colour = [&](u32 v) -> V4 {
+        if (index) return {static_cast<float>(v) / 255.0f, 0, 0, 1};
+        auto byte = [v](unsigned shift) { return static_cast<float>((v >> shift) & 0xFF) / 255.0f; };
+        return {byte(0), byte(8), byte(16), byte(24)};
+    };
+    const int zx = zoom == Zoom::None ? 1 : whole_zoom(g.zoom[0]), zy = zoom == Zoom::Both ? whole_zoom(g.zoom[1]) : 1;
+    const int up = zoom == Zoom::Both ? s(row) : s(h) - 1 - s(row);
+    x += g.win_x, y += g.win_y + up * zy;
+    w = std::min(w, 4096u);
+    gl_setup();
+    for (u32 k = 0; k < w;) {
+        const u32 v = pixel(k);
+        u32 e = k + 1;
+        while (e < w && pixel(e) == v) ++e;
+        gl_colour(fixed(colour(v)));
+        for (int j = 0; j < zy; ++j) visible_span(y + j, x + s(k) * zx, x + s(e) * zx);
+        k = e;
+    }
+    gl_done();
+}
+
+// The words collected, at x; y, pixels, words, whether right to left.
+void Gr2Engine::place_pixels() {
+    const auto& a = args_;
+    const u32 format = gl_.packing == 2 ? 2 : gl_.packing == 1 ? 1 : 0, per = format == 2 ? 4 : format == 1 ? 2 : 1, wide = 32 / per;
+    const u32 w = std::min<u32>(a[2], pix_n_ * per);
+    std::vector<u32> pixels(w);
+    for (u32 k = 0; k < w; ++k) {
+        const u32 v = pix_[k / per];
+        pixels[k] = per == 1 ? v : (v >> (32 - wide * (1 + k % per))) & ((1u << wide) - 1);
+    }
+    if (a[4]) std::reverse(pixels.begin(), pixels.end());
+    pixel_row(s(a[0]), s(a[1]), 0, w, 1, 0, pixels.data(), w, Zoom::X);
+    pix_n_ = 0;
+}
+
+// 0; source y, destination y, height, source x, destination x, width.
+void Gr2Engine::copy_pixels() {
+    const GlState& g = gl_;
+    const auto& a = args_;
+    unsigned depth = 0;
+    switch (g.format) {
+        case R::kRgb12: case R::kCi12: depth = 12; break;
+        case R::kRgb8: case R::kCi8: depth = 8; break;
+        case R::kRgb4: depth = 4; break;
+        default: break;
+    }
+    gl_setup();
+    for (const Rect& r : visible_rects()) {
+        re_.reg(R::kXMin, static_cast<u32>(r.x0));
+        re_.reg(R::kXMax, static_cast<u32>(r.x1 - 1));
+        re_.reg(R::kYMin, static_cast<u32>(r.y0));
+        re_.reg(R::kYMax, static_cast<u32>(r.y1 - 1));
+        re_.copy_gl(g.win_x + s(a[4]), g.win_y + s(a[1]), s(a[6]), s(a[3]), g.win_x + s(a[5]), g.win_y + s(a[2]),
+                    static_cast<unsigned>(whole_zoom(g.zoom[0])), static_cast<unsigned>(whole_zoom(g.zoom[1])), depth,
+                    (g.swap ^ g.read_source[1]) & 1);
+    }
+    full_screen();
+    gl_done();
+}
+
+// Which planes a read takes: after a swap to state s, buffer s is in front.
+void Gr2Engine::read_source(Read& r) const {
+    r.bank = (gl_.swap ^ gl_.read_source[1]) & 1;
+    if (gl_.read_source[0] == 2) {
+        r.decode = Decode::Depth;
+        return;
+    }
+    switch (gl_.format) {
+        case R::kRgb12: r.decode = Decode::Rgb12; break;
+        case R::kCi12: r.decode = Decode::Ci12; break;
+        case R::kCi8: r.decode = Decode::Ci8; break;
+        case R::kRgb8: r.decode = Decode::Rgb8; break;
+        case R::kRgb4: r.decode = Decode::Rgb4; break;
+        default: r.decode = Decode::Rgb24; break;
+    }
+}
+
+// x; y (of the bottom row), width, height, words a row. IRIS GL says one
+// word whatever the width, so believe it for packed pixels only.
+void Gr2Engine::mailbox_read() {
+    const auto& a = args_;
+    Read r;
+    read_source(r);
+    r.w = std::min(a[2], 2048u);
+    r.words = gl_.packing && a[4] ? std::min(a[4], 2048u) : r.w;
+    r.rows = std::min(a[3], (Gr2Host::kSharedWords - answers()) / std::max(r.words, 1u));
+    r.x = gl_.win_x + s(a[0]), r.top = gl_.win_y + s(a[1]) + s(r.rows) - 1;
+    r.format = gl_.packing;
+    r.bottom_up = true;
+    read_to_shared(r, answers());
+}
+
+void Gr2Engine::dma_read() {
+    gl_init();
+    const auto& a = args_;
+    Read r;
+    read_source(r);
+    r.w = a[2], r.rows = a[3], r.words = std::max(a[4], 1u);
+    const u32 per = (r.w + r.words - 1) / r.words;
+    r.format = gl_.packing ? gl_.packing : per == 4 ? 2 : per == 2 ? 1 : 0;
+    r.x = gl_.win_x + s(a[0]), r.top = gl_.win_y + s(a[1]) + s(r.rows) - 1;
+    read_to_dma(r);
+}
+
+}  // namespace sg::ip22

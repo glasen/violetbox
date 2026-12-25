@@ -25,6 +25,10 @@ public:
         // Board revision, 0-7, read from CMAP0; -1 for the usual one (0).
         // Drivers choose timings and cursor offsets by it.
         int board_revision = -1;
+        // The 8-bit XL: a third of the frame buffer memory, so 8 bitplanes
+        // (4 + 4 double buffered) instead of 24. The overlay, popup and
+        // window ID planes are the same.
+        bool eight_bit = false;
         // Draw everything a pixel at a time: slow, for checking the rows.
         bool by_pixel = false;
     };
@@ -142,6 +146,8 @@ private:
     void paint_pixel(const Paint& p, int px, int py, u32 laid_out);
     u32 fetch(int px, int py) const;  // raw pixel shifted for the current planes/depth/buffer
     unsigned src_shift() const;
+    // The planes a write can change: WRMASK, of the planes fitted.
+    u32 write_mask(bool rgb) const { return wrmask_ & (rgb && opts_.eight_bit ? 0xFFu : 0xFFFFFFu); }
 
     // ---- DCB ----
     // DCBDATA accesses: the bytes of the CPU access, in address order and

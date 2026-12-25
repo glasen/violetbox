@@ -208,13 +208,19 @@ TEST(settings_platform_limits_processor_clock_and_memory) {
     CHECK_STR(offered(teal), std::string("r4400sc 150 175 200 r4400sc-2mb 200 250 r4000sc 100 r4600sc 133"));
     CHECK_STR(offered(impact), std::string("r4400sc 175 r4400sc-2mb 200 250"));
     CHECK_STR(offered(r10k), std::string("r10000 175 195"));
-    // The graphics: Newport in the Indy and the teal Indigo2, the IMPACT
+    // The graphics: Newport and XZ in the Indy and the teal Indigo2, the IMPACT
     // boards in the other two, whose menus offer nothing else.
     for (const app::Platform* p : {&indy, &teal}) {
-        CHECK_EQ(p->graphics.size(), 1u);
         CHECK(p->takes("xl24"));
+        CHECK(p->takes("xz"));
+        CHECK(!p->takes("max-impact"));
         CHECK(p->headless);
     }
+    CHECK_EQ(indy.graphics.size(), 3u);
+    CHECK(indy.takes("xl8"));
+    CHECK_EQ(teal.graphics.size(), 4u);
+    CHECK(teal.takes("elan"));
+    CHECK(teal.takes("extreme"));
     for (const app::Platform* p : {&impact, &r10k}) {
         CHECK_EQ(p->graphics.size(), 6u);
         for (const char* g : {"solid-impact", "high-impact-1mb", "high-impact", "high-impact-aa", "max-impact-1mb", "max-impact"}) CHECK(p->takes(g));

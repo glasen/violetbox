@@ -101,6 +101,8 @@ public:
     // The virtual DMA engine moves 32 times as much per clock as the real
     // one's 64 bits (the PROM clears all of memory with it at power-on).
     void set_fast_dma(bool fast) { fast_dma_ = fast; }
+    // The graphics slot's board is a 32-bit GIO device: DMA goes to it by the word.
+    void set_gio32(bool on) { gio32_ = on; }
     // CPUCTRL0.SIN (or the watchdog running out): a full system reset.
     void set_reset_callback(std::function<void()> cb) { reset_cb_ = std::move(cb); }
     // CPUCTRL0.WR_ST and WRST: the processor alone is reset, from its reset
@@ -194,6 +196,7 @@ private:
     std::array<u32, 4> dma_tlb_hi_{}, dma_tlb_lo_{};
     Timer dma_timer_;
     bool fast_dma_ = false;
+    bool gio32_ = false;
     std::function<void()> reset_cb_;
     std::function<void(bool)> cpu_reset_cb_;
     u64 refresh_base_ = 0;    // when the refresh counter last loaded CTRLD

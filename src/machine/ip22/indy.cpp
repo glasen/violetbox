@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Andy Taylor
 #include "machine/ip22/indy.h"
 
+#include "machine/ip22/gr2.h"
 #include "machine/ip22/impact.h"
 #include "machine/ip22/newport.h"
 
@@ -19,6 +20,10 @@
 namespace sg::ip22 {
 
 namespace {
+
+using Graphics = IndyConfig::GraphicsBoard;
+constexpr bool newport(Graphics g) { return g == Graphics::Xl8 || g == Graphics::Xl24; }
+constexpr bool express(Graphics g) { return g == Graphics::Xz || g == Graphics::Elan || g == Graphics::Extreme; }
 
 mips::R4000::Options cpu_options(const IndyConfig& c) {
     mips::R4000::Options o;
@@ -112,11 +117,19 @@ Indy::Indy(const IndyConfig& config)
     bus_.map_device(kHpc3, kHpc3Size, &hpc3_);
     if (config_.graphics) {
         using G = IndyConfig::GraphicsBoard;
-        if (config_.graphics_board == G::Xl24) {
-            gfx_ = std::make_unique<Newport>(scheduler_, config.cpu_hz, Newport::Options{0xA, config.graphics_revision});
+        const G b = config_.graphics_board;
+        const bool indigo2 = full_house(config_.board);
+        if (!indigo2 && b != G::Xl8 && b != G::Xl24 && b != G::Xz)
+            throw std::invalid_argument("the Indy takes XL and XZ graphics only");
+        if (newport(b)) {
+            Newport::Options options{0xA, config.graphics_revision};
+            options.eight_bit = b == G::Xl8;
+            gfx_ = std::make_unique<Newport>(scheduler_, config.cpu_hz, options);
+        } else if (express(b)) {
+            const Gr2::Model model = b == G::Extreme ? Gr2::kExtreme : b == G::Elan || !indigo2 ? Gr2::kElan : Gr2::kXz;
+            gfx_ = std::make_unique<Gr2>(scheduler_, config.cpu_hz, model);
+            mc_.set_gio32(true);
         } else {
-            if (!full_house(config_.board)) throw std::invalid_argument("IMPACT graphics fit the Indigo2 only");
-            const G b = config_.graphics_board;
             const Impact::Model model = b == G::SolidImpact   ? Impact::kSolid
                                         : b == G::HighImpact1 ? Impact::kHigh1
                                         : b == G::HighImpact4 ? Impact::kHigh4
@@ -183,7 +196,12 @@ Indy::Indy(const IndyConfig& config)
     // its own interrupt line; on the Indigo2 the graphics slot's GIO
     // interrupt 1 (the Newport driver reads the retrace from the REX3's
     // status there).
-    if (gfx_ && config_.graphics_board != IndyConfig::GraphicsBoard::Xl24)  // IMPACT: its three GIO lines
+    if (gfx_ && express(config_.graphics_board))
+        gfx_->set_irq_callback([this](unsigned line, bool level) {
+            if (line == Gr2::kVerticalStatus) ioc_.set_gfx_status(level);
+            else if (level) ioc_.latch_gfx_retrace();
+        });
+    else if (gfx_ && !newport(config_.graphics_board))  // IMPACT: its three GIO lines
         gfx_->set_irq_callback([this](unsigned line, bool level) { ioc_.set_gfx_slot_irq(line, level); });
     else if (gfx_ && full_house(config_.board))
         gfx_->set_irq_callback([this](unsigned, bool level) { ioc_.set_gfx_slot_irq(1, level); });

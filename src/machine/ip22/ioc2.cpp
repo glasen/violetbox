@@ -292,7 +292,14 @@ void Ioc2::write(unsigned index, u8 value) {
         case kKbdData: kbc_.write_data(value); return;
         case kKbdCmd: kbc_.write_command(value); return;
         case kGcSel: gc_select_ = value; return;
-        case kGenCtrl: gen_ctrl_ = value; return;
+        case kGenCtrl:
+            SG_LOG(Debug, "ioc", "general control %02x (was %02x)", value, gen_ctrl_);
+            gen_ctrl_ = value;
+            if (retrace_latched_ && !full_house_) {
+                retrace_latched_ = slot_irq_[0][2] = false;
+                update_slot_irqs();
+            }
+            return;
         case kPanel:
             SG_LOG(Debug, "ioc", "panel write %02x (was %02x, local1 mask %02x)", value, panel_, local1_mask_);
             // Writing 1 to an interrupt bit acknowledges it; 0 leaves it.

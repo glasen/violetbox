@@ -58,6 +58,10 @@ add_library(sg_emu STATIC
   src/devices/test_device.cpp
   src/devices/wd33c93.cpp
   src/devices/z85230.cpp
+  src/machine/ip22/gr2.cpp
+  src/machine/ip22/gr2_engine.cpp
+  src/machine/ip22/gr2_gl.cpp
+  src/machine/ip22/gr2_raster.cpp
   src/machine/ip22/hal2.cpp
   src/machine/ip22/hpc3.cpp
   src/machine/ip22/indy.cpp
@@ -284,11 +288,13 @@ if(SG_BUILD_TESTS)
     tests/ip22_tests.cpp
     tests/impact_tests.cpp
     tests/newport_tests.cpp
+    tests/gr2_tests.cpp
     tests/app_tests.cpp
     tests/install_server_tests.cpp
     tests/nfs_server_tests.cpp
   )
   target_link_libraries(sg_tests PRIVATE sg_app sg_warnings)
+  target_compile_definitions(sg_tests PRIVATE SG_TEST_TRACES="${CMAKE_CURRENT_SOURCE_DIR}/tests/traces")
   # Tests keep whole machines (over 1 MB each) on the stack; Windows gives
   # the main thread 1 MB by default.
   if(WIN32)

@@ -791,7 +791,7 @@ void Newport::store(int px, int py, u32 colour) {
             default: v = ~0u; break;
         }
     }
-    const u32 mask = wrmask_ & 0xFFFFFFu;
+    const u32 mask = write_mask(planes == kPlanesRgb || planes == kPlanesRgba);
     const u32 updated = (dst & ~mask) | (v & mask);
     if (updated != dst) {
         dst = updated;
@@ -870,7 +870,7 @@ Newport::Paint Newport::paint() const {
     const bool rgb = planes == kPlanesRgb || planes == kPlanesRgba;
     Paint p;
     if (planes != kPlanesNone && planes != 3 && planes != 7) p.planes = const_cast<std::vector<u32>*>(rgb ? &rgbci_ : &cidaux_);
-    p.write = wrmask_ & 0xFFFFFF;
+    p.write = write_mask(rgb);
     p.pixel = depth_mask(depth);
     p.lanes = kLanes[depth];
     p.up = planes == kPlanesOlay ? 8 : planes == kPlanesPup ? 2 : 0;
@@ -1839,11 +1839,12 @@ u8 Newport::cmap_read(unsigned which, unsigned crs) {
         case 3: return c.command;
         case 4: return static_cast<u8>(0x18 | (c.rgb & 3));  // write FIFO empty; the R/G/B byte counter
         case 6:
-            // CMAP0: the 8-bit flag (bit 7, clear: 24 bitplanes), board
+            // CMAP0: the 8-bit flag (bit 7; clear: 24 bitplanes), board
             // revision (6:4) and CMAP revision; CMAP1: monitor sense.
             if (which == 0) {
-                const int rev = opts_.board_revision >= 0 ? opts_.board_revision & 7 : 0;
-                return static_cast<u8>(0x02 | (rev << 4));
+                // Drivers look at the flag from board revision 2 on only.
+                const int rev = opts_.board_revision >= 0 ? opts_.board_revision & 7 : opts_.eight_bit ? 2 : 0;
+                return static_cast<u8>(0x02 | (rev << 4) | (opts_.eight_bit ? 0x80 : 0));
             }
             return static_cast<u8>((opts_.monitor_id << 4) | 0x02);
         case 7: return c.crs7;

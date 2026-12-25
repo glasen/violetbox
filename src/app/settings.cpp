@@ -69,7 +69,11 @@ const CpuModel* find_cpu_model(const std::string& id) {
 const std::vector<GraphicsModel>& graphics_models() {
     using G = ip22::IndyConfig::GraphicsBoard;
     static const std::vector<GraphicsModel> models = {
+        {"xl8", "Newport XL (8-bit)", G::Xl8},
         {"xl24", "Newport XL24 (24-bit)", G::Xl24},
+        {"xz", "XZ", G::Xz},
+        {"elan", "XZ, later model with 4 geometry engines (Elan)", G::Elan},
+        {"extreme", "Extreme", G::Extreme},
         {"solid-impact", "Solid IMPACT (no texture memory)", G::SolidImpact},
         {"high-impact-1mb", "High IMPACT, 1 MB texture memory", G::HighImpact1},
         {"high-impact", "High IMPACT, 4 MB texture memory", G::HighImpact4},
@@ -88,7 +92,7 @@ const GraphicsModel* find_graphics_model(const std::string& id) {
 
 bool is_impact(const std::string& graphics_board) {
     const GraphicsModel* m = find_graphics_model(graphics_board);
-    return m && m->board != ip22::IndyConfig::GraphicsBoard::Xl24;
+    return m && m->board >= ip22::IndyConfig::GraphicsBoard::SolidImpact;
 }
 
 bool Platform::takes(const std::string& graphics_board) const {
@@ -97,12 +101,13 @@ bool Platform::takes(const std::string& graphics_board) const {
 
 const std::vector<Platform>& platforms() {
     using ip22::Board;
-    static const std::vector<const char*> kNewport = {"xl24"};
+    static const std::vector<const char*> kIndy = {"xl8", "xl24", "xz"};
+    static const std::vector<const char*> kTeal = {"xl24", "xz", "elan", "extreme"};
     static const std::vector<const char*> kImpact = {"solid-impact", "high-impact-1mb", "high-impact", "high-impact-aa",
                                                      "max-impact-1mb", "max-impact"};
     static const std::vector<Platform> list = {
-        {"indy", "Indy (IP24)", "Indy", Board::Indy, &CpuModel::indy, "r4400sc", kNewport, "xl24", true},
-        {"indigo2", "Indigo2, teal (IP22)", "Indigo2", Board::Indigo2, &CpuModel::indigo2, "r4400sc", kNewport, "xl24",
+        {"indy", "Indy (IP24)", "Indy", Board::Indy, &CpuModel::indy, "r4400sc", kIndy, "xl24", true},
+        {"indigo2", "Indigo2, teal (IP22)", "Indigo2", Board::Indigo2, &CpuModel::indigo2, "r4400sc", kTeal, "xl24",
          true},
         {"indigo2-impact", "Indigo2 IMPACT, purple (IP22)", "Indigo2 IMPACT", Board::Indigo2, &CpuModel::impact,
          "r4400sc-2mb", kImpact, "max-impact", false},
@@ -234,13 +239,7 @@ std::vector<std::string> configuration_notes(const Settings& s) {
     }
     if (s.graphics && s.graphics_board == "solid-impact")
         notes.push_back("Solid IMPACT has no texture memory: IRIX draws textured OpenGL on the processor, slowly.");
-    if (is_impact(platform.usual_graphics)) {
-        // (every IMPACT board is there)
-    } else if (platform.board == ip22::Board::Indy) {
-        notes.push_back("Also sold with 8-bit XL and with XZ graphics, not emulated yet.");
-    } else {
-        notes.push_back("Also sold with XZ and Extreme graphics, not emulated yet. The EISA slots are empty.");
-    }
+    if (platform.board == ip22::Board::Indigo2 && platform.headless) notes.push_back("The EISA slots are empty.");
     if (cpu && cpu->core == mips::Core::R4600 && cpu->scache_bytes)
         notes.push_back("NetBSD does not use the R4600SC's secondary cache (IRIX does).");
     if (cpu) {
