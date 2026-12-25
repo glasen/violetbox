@@ -18,7 +18,8 @@ struct PromImage {
     std::string part;     // SGI part number, when the image is a known dump
     std::string version;  // the version string inside it, e.g. "5.3 Rev B10"
     int rank = 0;         // newer releases rank higher
-    bool r4600 = false, r5000 = false;  // Indy: the processors beyond the R4000/R4400 it supports
+    bool r4600 = false, r5000 = false;  // the processors beyond the R4000/R4400 it supports
+    bool impact = false;  // Indigo2: it can start IMPACT graphics
     bool headless = true;               // starts without a graphics board
     bool byte_swapped = false;          // dumped with each pair of bytes swapped; read_prom() puts them right
 };

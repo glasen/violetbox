@@ -89,7 +89,7 @@ SiliconGhost is under active development. What works today:
 - **Networking:** the Ethernet port works (DHCP, ping, DNS, telnet, ssh,
   file transfers in both directions), through user-mode NAT on the host (no
   privileges needed) or a Linux TAP interface.
-- **Indigo² (IP22 "Full House"):** with `--machine indigo2` and the Indigo²
+- **Indigo² (IP22 "Full House"):** with `--machine indigo2` (the teal one) and the Indigo²
   PROM (5.1), IRIX 5.3 and 6.5 boot from the same disks as on the Indy, to
   the graphical desktop on a Newport (XL) board; IRIX finds the EISA bus and
   both SCSI controllers. Up to 384 MiB of memory in three banks.
@@ -131,7 +131,7 @@ See [Known limitations](#known-limitations) and the [Roadmap](#roadmap).
 | SCSI | WD33C93 with disk and CD-ROM targets (a second controller on the Indigo²) | working |
 | EISA (Indigo²) | the bus, with no cards fitted | working |
 | Graphics | Newport XL24 (REX3, VC2, XMAP9, CMAP, RAMDAC) | working |
-| Graphics (Indigo²) | Maximum IMPACT with 4 MB texture memory (HQ3, two GE11s and RE4s, PP1, TE1, VC3, XMAP, CMAP, RAMDAC) | complete |
+| Graphics (Indigo²) | Solid, High and Maximum IMPACT with up to 4 MB texture memory (HQ3, one or two GE11s and RE4s, PP1, TE1, VC3, XMAP, CMAP, RAMDAC) | complete |
 | Keyboard / mouse | 8042-compatible PS/2 | working |
 | Ethernet | Seeq 80C03 | working |
 | Audio | HAL2 | working (playback and recording) |
@@ -246,20 +246,37 @@ build/siliconghost --nvram indy.nvram --no-graphics --headless
 build/siliconghost --nvram indy.nvram --disk irix.img --cdrom irix53.img --cpu-mhz 175
 ```
 
+The machines and what each can be fitted with:
+
+| Machine | Processors (MHz) | Graphics |
+|---|---|---|
+| Indy | R4000PC 100, R4000SC 100, R4400SC 100/150/175/200, R4600PC 100/133, R4600SC 133, R5000PC 150, R5000SC 150/180 | XL 24-bit |
+| Indigo² (teal) | R4000SC 100, R4400SC with 1 MB of secondary cache 150/175/200, with 2 MB 200/250, R4600SC 133 | XL 24-bit |
+| Indigo² IMPACT (purple) | R4400SC with 1 MB of secondary cache 175, with 2 MB 200/250 | Solid, High or Maximum IMPACT |
+| Indigo² IMPACT 10000 (purple) | R10000 175/195 | Solid, High or Maximum IMPACT |
+
+High and Maximum IMPACT come with 1 or 4 MB of texture memory, High IMPACT AA (a second geometry
+engine) with 1 MB; Solid IMPACT has
+none, and IRIX draws its textures on the processor. SGI also sold the Indy with
+8-bit XL and XZ graphics and the teal Indigo² with XZ and Extreme; these boards
+are not emulated. The Indy and the teal Indigo² without graphics (sold as the
+Challenge S and Challenge M servers) are on the command line only.
+`r4400sc-2mb` is the R4400SC with 2 MB of secondary cache.
+
 Main options (`siliconghost --help` lists them all):
 
 | Option | Meaning |
 |---|---|
 | `--prom-dir DIR` | folder of boot PROM dumps, from which the one the machine needs is chosen (default `./roms`, else `roms` in the SiliconGhost folder) |
-| `--machine indy\|indigo2\|indigo2-r10000` | the system board (default Indy); each Indigo² needs its own PROM; the IP22 Indigo² takes R4000/R4400 modules, the IP28 an R10000 at 175 or 195 MHz. Impossible combinations of platform, processor, clock and memory are refused with the choices that would fit |
+| `--machine indy\|indigo2\|indigo2-impact\|indigo2-r10000` | the machine (default Indy): `indigo2` is the teal Indigo² (IP22), `indigo2-impact` the purple Indigo² IMPACT with an R4400 (IP22; needs the 5.3 PROM), `indigo2-r10000` the Indigo² IMPACT 10000 (IP28, with its own PROM). Combinations of machine, processor, clock, graphics and memory that SGI never sold are refused with the choices that would fit: see the table below |
 | `--nvram FILE` | NVRAM (the DS1386, and on the Indigo² the serial EEPROM), loaded at start and saved whenever the guest changes it |
 | `--disk FILE` / `--cdrom FILE` | SCSI disk (ID 1) / CD-ROM (ID 4) image; repeat `--cdrom` for a set of discs |
 | `--ram MB` | memory size: 16, 32, 48, 64, 80, 96, 128, 144, 160, 192 or 256 (one or two banks of 16, 32, 64 or 128; default 64); on the Indigo² up to three banks (384); on the IP28 up to three banks of 64, 128, 256 or 512 (512 in two at most; 1024 in all) |
-| `--cpu r4400sc\|r4400pc\|r4000sc\|r4000pc\|r4600sc\|r4600pc\|r5000sc\|r5000pc\|r10000` | processor module (default R4400SC; R10000 on the IP28, its only choice) |
+| `--cpu r4400sc\|r4400sc-2mb\|r4000sc\|r4000pc\|r4600sc\|r4600pc\|r5000sc\|r5000pc\|r10000` | processor module (default R4400SC; R10000 on the IP28, its only choice) |
 | `--cpu-mhz N` | CPU clock: one the module shipped at on that platform (default: the module's usual clock) |
 | `--any-clock` | allow a `--cpu-mhz` no such machine shipped with |
-| `--graphics xl24\|max-impact\|none` | the 24-bit Newport (default), Maximum IMPACT with 4 MB of texture memory (Indigo²; the only graphics on the IP28, and its default), or no board (the console is then on the first serial port) |
-| `--graphics-gpu` | draw Maximum IMPACT's OpenGL on this computer's graphics card (Vulkan 1.2) instead of the processor; off by default. A colour may differ by a step here and there; without a suitable card the processor draws |
+| `--graphics xl24\|solid-impact\|high-impact\|high-impact-aa\|max-impact\|none` | the machine's own board is the default: the 24-bit Newport in the Indy and the teal Indigo², Maximum IMPACT with 4 MB of texture memory in the two IMPACT models. `high-impact-1mb` and `max-impact-1mb` have 1 MB of texture memory. The Indy and the teal Indigo² also run with no board (the console is then on the first serial port) |
+| `--graphics-gpu` | draw the IMPACT boards' OpenGL on this computer's graphics card (Vulkan 1.2) instead of the processor; off by default. A colour may differ by a step here and there; without a suitable card the processor draws |
 | `--console graphics\|serial` | write the PROM's console setting to the NVRAM at power-on: the screen and keyboard, or serial port 1 (default: leave it as the NVRAM has it) |
 | `--graphics-rev N` | the board revision the Newport reports, 0-7 (default 0); drivers pick timings and cursor offsets by it |
 | `--headless` | no window: both serial ports use the terminal |

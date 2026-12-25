@@ -16,9 +16,12 @@
 
 namespace sg::app {
 
+struct Platform;
+struct Settings;
+
 // The processor modules the emulator can present: the implementation, what
 // the PROM and IRIX see in PRId and Config, the secondary cache, and the
-// clocks each platform shipped the module at (none: not offered there).
+// clocks each machine shipped the module at (none: not offered there).
 struct CpuModel {
     const char* id;     // settings file / --cpu name
     const char* label;  // for menus
@@ -26,36 +29,58 @@ struct CpuModel {
     u32 prid;
     u32 config;
     u32 scache_bytes;
-    std::vector<double> indy_mhz, indigo2_mhz, ip28_mhz;  // the first is the default
-    const std::vector<double>& mhz(ip22::Board board) const {
-        return board == ip22::Board::Indigo2         ? indigo2_mhz
-               : board == ip22::Board::Indigo2R10000 ? ip28_mhz
-                                                     : indy_mhz;
-    }
-    bool fits(ip22::Board board) const { return !mhz(board).empty(); }
+    std::vector<double> indy, indigo2, impact, impact10000;  // MHz; the first is the default
+    const std::vector<double>& mhz(const Platform& p) const;
+    std::vector<double> clocks(const Platform& p) const;  // the same, slowest first, for menus
+    bool sold_at(const Platform& p, double clock) const;
+    bool fits(const Platform& p) const { return !mhz(p).empty(); }
 };
 const std::vector<CpuModel>& cpu_models();
 const CpuModel* find_cpu_model(const std::string& id);
 
-// The hardware platforms (settings file / --machine name, and menu label).
+// The graphics boards.
+struct GraphicsModel {
+    const char* id;     // settings file / --graphics name
+    const char* label;  // for menus
+    ip22::IndyConfig::GraphicsBoard board;
+};
+const std::vector<GraphicsModel>& graphics_models();
+const GraphicsModel* find_graphics_model(const std::string& id);
+bool is_impact(const std::string& graphics_board);
+
+// The machines (settings file / --machine name, menu label, name in
+// messages), each with what SGI sold it with: its processors' clocks and the
+// graphics boards, of those emulated. The IP22 Indigo2 came as two models:
+// the teal one, and the later purple one with IMPACT graphics. The command
+// line can leave out the board of the Indy and the teal Indigo2, which SGI
+// sold so as the Challenge S and Challenge M servers; the windows do not
+// offer that.
 struct Platform {
     const char* id;
     const char* label;
+    const char* name;
     ip22::Board board;
+    std::vector<double> CpuModel::*clocks;
+    const char* cpu;             // the usual module
+    std::vector<const char*> graphics;  // GraphicsModel ids, for menus
+    const char* usual_graphics;
+    bool headless;               // also sold without graphics
+    bool takes(const std::string& graphics_board) const;
 };
 const std::vector<Platform>& platforms();
 const Platform* find_platform(const std::string& id);
+const Platform& platform_of(const Settings& s);
 
 struct Settings {
     std::string prom_dir;  // folder of PROM images; empty: see prom_folder()
     std::string nvram, disk;
     std::vector<std::string> cdroms;
-    std::string machine = "indy";  // indy | indigo2 | indigo2-r10000
+    std::string machine = "indy";  // indy | indigo2 | indigo2-impact | indigo2-r10000
     std::string cpu = "r4400sc";
     double cpu_mhz = 150.0;
     unsigned ram_mb = 64;
     bool graphics = true;  // a graphics board fitted
-    std::string graphics_board = "xl24";  // xl24, or max-impact (Indigo2)
+    std::string graphics_board = "xl24";  // a GraphicsModel id
     int graphics_rev = -1;  // its board revision, 0-7; -1 for the usual one
     bool graphics_gpu = false;  // IMPACT's GL drawing on the host's graphics card
     // Where the PROM puts its console, written to NVRAM at power-on (see
@@ -99,13 +124,19 @@ ip22::Board board_of(const Settings& s);
 // The memory sizes (MiB) the platform and processor allow, smallest first.
 // (No IP22 processor module limits memory; the platform's banks do.)
 std::vector<unsigned> ram_sizes(ip22::Board board, const CpuModel* cpu);
-// After the platform or processor changed: a processor the platform takes,
-// a clock that module shipped at and a memory size that fits, each kept if
-// it already was valid (the clock also if it is not a shipped one but the
-// processor is unchanged, so a deliberately faster clock survives).
-void make_consistent(Settings& s, bool cpu_changed);
+// Puts right what the machine was never sold with: a processor it takes, a
+// clock that module shipped at, a memory size that fits and the machine's
+// graphics board, each kept if it already was valid. `changed`: the machine
+// or processor was just chosen; otherwise a clock that never shipped is kept
+// too, so one chosen with --any-clock survives.
+void make_consistent(Settings& s, bool changed);
+// An Indigo2 described with IMPACT graphics is the Indigo2 IMPACT: older
+// settings files and command lines did not tell the two apart. Nor did they
+// tell the two sizes of the R4400SC's secondary cache apart: at a clock only
+// the module with 2 MiB had, it is that one.
+void update_names(Settings& s);
 // Whether the platform takes the processor, the processor its clock and the
-// platform the memory size; false with a message saying what would fit. A
+// platform the memory size and graphics board; false with a message saying what would fit. A
 // clock no such machine shipped with is refused unless `any_clock`.
 bool check_hardware(const Settings& s, bool any_clock, std::string& error);
 // What the chosen hardware means for the guest: needs and known limits.

@@ -3,6 +3,7 @@
 #include "machine/ip22/impact_te.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 
 #include "machine/ip22/impact_sampler.h"
@@ -29,45 +30,35 @@ unsigned depth_nibbles(u32 field) {
     }
 }
 
-// Nibbles a texel cell takes: four components, rounded up to a power of two.
-unsigned cell_nibbles(unsigned d) { return d == 1 ? 4 : d == 2 ? 8 : 16; }
+}  // namespace
 
-// Nibble offset in its cell of component `c` of an `nc`-component texture
-// in select slot `sel`: one-component textures have four slots, two
-// two-component ones; wider textures fill the cell.
-unsigned comp_offset(unsigned sel, unsigned nc, unsigned c, unsigned d) {
-    const unsigned slot = nc == 1 ? sel & 3 : nc == 2 ? (sel & 1) * 2 : 0;
+unsigned ImpactTram::cell_nibbles(unsigned d, unsigned nc) const { return std::bit_ceil(d * (whole_cells_ ? 4 : nc)); }
+
+// One-component textures have four slots, two-component ones two; wider
+// textures fill the cell.
+unsigned ImpactTram::comp_offset(unsigned sel, unsigned nc, unsigned c, unsigned d) const {
+    const unsigned slot = !whole_cells_ ? 0 : nc == 1 ? sel & 3 : nc == 2 ? (sel & 1) * 2 : 0;
     return std::min(slot + c, 3u) * d;
 }
 
-// Texel offset of a small level (larger side `n` <= 16) in its shared page.
-std::size_t small_offset(unsigned n) {
-    std::size_t off = 0;
-    for (unsigned k = 16; k > n; k /= 2) off += std::size_t{k} * k;
-    return off;
+std::size_t ImpactTram::level_base(u32 page, unsigned w, unsigned h, unsigned cell) const {
+    const std::size_t side = std::max(w, h), off = side * side * cell;
+    return (page * page_nibbles_ + (2 * off <= page_nibbles_ / 2 ? off : 0)) % kNibbles;
 }
 
-std::size_t small_border_offset(unsigned n) {
-    std::size_t off = 0;
-    for (unsigned k = 16; k > n; k /= 2) off += 4 * k + 4;
-    return off;
+// Its texels: the bottom row and the top row (w + 2 each), then the columns.
+std::size_t ImpactTram::border_base(u32 page, unsigned w, unsigned h, unsigned cell) const {
+    const std::size_t half = page_nibbles_ / 2, off = std::size_t{8} * std::max(w, h) * cell;
+    const std::size_t at = (std::size_t{2} * (w + 2) + 2 * h) * cell > half ? 0 : half + (2 * off <= half ? off : 0);
+    return (page * page_nibbles_ + at) % kNibbles;
 }
 
-std::size_t texel_addr(u32 page, unsigned w, unsigned h, unsigned s, unsigned t, unsigned tn) {
-    const unsigned side = std::max(w, h);
-    const std::size_t off = side <= 16 ? small_offset(side) : 0;
-    return (page * ImpactTram::kPageNibbles + (off + std::size_t{t} * w + s) * tn) % ImpactTram::kNibbles;
-}
+namespace {
 
-// Border texel (s, t), s in -1..w, t in -1..h, in the upper half of the
-// border page: bottom row, top row (w + 2 each), left column, right column.
-std::size_t border_addr(u32 page, unsigned w, unsigned h, long s, long t, unsigned tn) {
+// Border texel (s, t), s in -1..w, t in -1..h, counted from the first.
+std::size_t border_index(unsigned w, unsigned h, long s, long t) {
     const long wi = w, hi = h;
-    const long idx = t < 0 ? s + 1 : t >= hi ? wi + 2 + s + 1 : s < 0 ? 2 * (wi + 2) + t : 2 * (wi + 2) + hi + t;
-    const unsigned side = std::max(w, h);
-    const std::size_t off = side <= 16 ? small_border_offset(side) : 0;
-    return (page * ImpactTram::kPageNibbles + ImpactTram::kPageNibbles / 2 + (off + static_cast<std::size_t>(idx)) * tn) %
-           ImpactTram::kNibbles;
+    return static_cast<std::size_t>(t < 0 ? s + 1 : t >= hi ? wi + 2 + s + 1 : s < 0 ? 2 * (wi + 2) + t : 2 * (wi + 2) + hi + t);
 }
 
 float field12(u32 v) { return static_cast<float>(v & 0xFFF) / 4095.0f; }
@@ -85,13 +76,14 @@ void ImpactTram::load_line(const GeTexLoad& l, unsigned line, const u8* texels, 
     const unsigned w = 1u << ((l.spec >> 4) & 0xF), h = 1u << ((l.spec >> 8) & 0xF);
     const long t = static_cast<long>(l.t0) + line, wi = w, hi = h;
     if (t < -1 || t > hi) return;  // a border row at most
-    const unsigned tn = cell_nibbles(d);
+    const unsigned tn = cell_nibbles(d, nc);
+    const std::size_t base = level_base(l.page, w, h, tn), border = border_base(l.border_page, w, h, tn);
     for (unsigned k = 0; k < n; ++k) {
         const long s = static_cast<long>(l.s0) + k;
         if (s < -1 || s > wi) continue;
         const bool inside = s >= 0 && s < wi && t >= 0 && t < hi;
-        const std::size_t a = inside ? texel_addr(l.page, w, h, static_cast<unsigned>(s), static_cast<unsigned>(t), tn)
-                                     : border_addr(l.border_page, w, h, s, t, tn);
+        const std::size_t a = inside ? base + (static_cast<std::size_t>(t) * w + static_cast<std::size_t>(s)) * tn
+                                     : border + border_index(w, h, s, t) * tn;
         for (unsigned c = 0; c < nc; ++c) {
             const u32 v = texels[4 * k + c];
             const u32 stored = d == 1 ? v >> 4 : d == 3 ? (v << 4 | v >> 4) : v;
@@ -111,7 +103,7 @@ std::array<float, 4> ImpactTram::texel(const GeTexture& t, unsigned level, long 
     };
     const long s = axis(i, w, t.mode2 & kClampS), tt = axis(j, h, t.mode2 & kClampT);
     const unsigned m1 = t.mode1, nc = ((m1 >> 3) & 3) + 1, sel = (m1 >> 7) & 3, d = depth_nibbles(t.mode2 >> 2);
-    const unsigned tn = cell_nibbles(d);
+    const unsigned tn = cell_nibbles(d, nc);
     std::size_t a;
     if (s < 0 || tt < 0 || s >= static_cast<long>(w) || tt >= static_cast<long>(h)) {
         if (t.mode2 & kNoBorder) {
@@ -124,9 +116,9 @@ std::array<float, 4> ImpactTram::texel(const GeTexture& t, unsigned level, long 
                 default: return {r, g, b, al};
             }
         }
-        a = border_addr(t.border_pages[level & 15], w, h, s, tt, tn);
+        a = border_base(t.border_pages[level & 15], w, h, tn) + border_index(w, h, s, tt) * tn;
     } else {
-        a = texel_addr(t.pages[level & 15], w, h, static_cast<unsigned>(s), static_cast<unsigned>(tt), tn);
+        a = level_base(t.pages[level & 15], w, h, tn) + (static_cast<std::size_t>(tt) * w + static_cast<std::size_t>(s)) * tn;
     }
     std::array<float, 4> c{};
     const float full = static_cast<float>((1u << (4 * d)) - 1);
@@ -245,9 +237,9 @@ ImpactSampler::ImpactSampler(const ImpactTram& tram, const GeTexture& t) : from_
     static constexpr std::array<u8, 8> kNone{};
     const u32 m1 = t.mode1, m2 = t.mode2, nc = ((m1 >> 3) & 3) + 1, sel = (m1 >> 7) & 3, d = depth_nibbles(m2 >> 2);
     tram_ = tram.data();
-    cell_ = cell_nibbles(d);
+    cell_ = tram.cell_nibbles(d, nc);
     value_ = values.v.data() + (d == 1 ? 0 : d == 2 ? 16 : 16 + 256);
-    for (unsigned k = 0; k < nc; ++k) shift_[k] = 4 * comp_offset(sel, nc, k, d), value_mask_[k] = (1u << (4 * d)) - 1;
+    for (unsigned k = 0; k < nc; ++k) shift_[k] = 4 * tram.comp_offset(sel, nc, k, d), value_mask_[k] = (1u << (4 * d)) - 1;
     bytes_ = d == 2 && !tram.empty() && shift_[0] == 0 && (nc < 2 || shift_[1] == 8);
     byte_mask_ = static_cast<s32>(value_mask_[0] | value_mask_[1] << 8 | value_mask_[2] << 16 | value_mask_[3] << 24);
     clamp_s_ = m2 & kClampS, clamp_t_ = m2 & kClampT;
@@ -261,7 +253,7 @@ ImpactSampler::ImpactSampler(const ImpactTram& tram, const GeTexture& t) : from_
         const unsigned lw = ls > lv ? ls - lv : 0, lh = lt > lv ? lt - lv : 0;
         l.s_shift = lw, l.s_mask = (1L << lw) - 1, l.t_mask = (1L << lh) - 1;
         l.w = static_cast<float>(1u << lw), l.h = static_cast<float>(1u << lh);
-        l.base = texel_addr(t.pages[lv], 1u << lw, 1u << lh, 0, 0, cell_);
+        l.base = tram.level_base(t.pages[lv], 1u << lw, 1u << lh, cell_);
     }
     if (tram.empty()) {  // nothing loaded yet: every texel reads 0
         tram_ = kNone.data();
@@ -285,9 +277,21 @@ ImpactSampler::ImpactSampler(const ImpactTram& tram, const GeTexture& t) : from_
     env_a_ = field12(t.env_b >> 12);
 }
 
+// Four components of 4 bits in a 16-bit unit (format 8, type 8).
+static bool packed4(u32 xfrmode) { return (xfrmode & 0xFF) == 0x88; }
+
 unsigned ImpactTram::read_texel_bytes(u32 xfrmode) {
     const u32 f = (xfrmode >> 4) & 0xF, n = f == 9 ? 1 : f == 0xA ? 2 : f == 7 ? 3 : 4;
-    return n * ((xfrmode & 0xF) == 1 ? 2 : 1);
+    return packed4(xfrmode) ? 2 : n * ((xfrmode & 0xF) == 1 ? 2 : 1);
+}
+
+void ImpactTram::raw_texel(u32 xfrmode, const u8* p, u8* out) {
+    if (packed4(xfrmode)) {
+        const u8 v[4] = {static_cast<u8>(p[1] & 0xF), static_cast<u8>(p[1] >> 4), static_cast<u8>(p[0] & 0xF), static_cast<u8>(p[0] >> 4)};
+        for (unsigned c = 0; c < 4; ++c) out[c] = static_cast<u8>(v[c] * 0x11);
+    } else {
+        std::copy_n(p, std::min(read_texel_bytes(xfrmode), 4u), out);
+    }
 }
 
 namespace {
@@ -302,6 +306,11 @@ void put_component(std::vector<u8>& out, u32 v, bool wide) {
     } else {
         out.push_back(static_cast<u8>(v >> 4));
     }
+}
+
+void put_packed4(std::vector<u8>& out, const std::array<u32, 4>& v) {
+    out.push_back(static_cast<u8>((v[3] >> 8) << 4 | v[2] >> 8));
+    out.push_back(static_cast<u8>((v[1] >> 8) << 4 | v[0] >> 8));
 }
 
 }  // namespace
@@ -323,6 +332,10 @@ std::vector<u8> ImpactTram::read_line(const GeTexture& t, u32 xfrmode, unsigned 
             case 3: rgba = {c[0], 0, 0, 0xFFF}; break;
             default: rgba = {c[0], c[1], c[2], nc == 4 ? c[3] : 0xFFF}; break;
         }
+        if (packed4(xfrmode)) {
+            put_packed4(out, rgba);
+            continue;
+        }
         // Two 8-bit components travel as one 16-bit unit, alpha first.
         const std::array<u32, 4> comps = n == 4 ? rgba : n == 2 && !wide ? std::array<u32, 4>{c[1], c[0], 0, 0} : c;
         for (unsigned i = 0; i < n; ++i) put_component(out, comps[i], wide);
@@ -333,21 +346,25 @@ std::vector<u8> ImpactTram::read_line(const GeTexture& t, u32 xfrmode, unsigned 
 std::vector<u8> ImpactTram::read_raw(const GeTexture& t, u32 xfrmode, unsigned line, unsigned w) const {
     const unsigned nc = ((t.mode1 >> 3) & 3) + 1, sel = (t.mode1 >> 7) & 3, d = depth_nibbles(t.mode2 >> 2);
     const bool wide = (xfrmode & 0xF) == 1;
-    const unsigned n = read_texel_bytes(xfrmode) / (wide ? 2 : 1), tn = cell_nibbles(d);
+    const bool packed = packed4(xfrmode);
+    const unsigned n = packed ? 4 : read_texel_bytes(xfrmode) / (wide ? 2 : 1), tn = cell_nibbles(d, nc);
+    const std::size_t base = level_base(t.pages[0], w, 1u << 13, tn) + std::size_t{line} * w * tn;
     std::vector<u8> out;
     out.reserve(std::size_t{w} * n * 2);
     for (unsigned s = 0; s < w; ++s) {
-        const std::size_t a = texel_addr(t.pages[0], w, 1u << 13, s, line, tn);
+        std::array<u32, 4> v12{};
         for (unsigned c = 0; c < n; ++c) {
             u32 v = 0;
             if (c < nc) {
-                const std::size_t at = a + comp_offset(sel, nc, c, d);
+                const std::size_t at = base + std::size_t{s} * tn + comp_offset(sel, nc, c, d);
                 for (unsigned i = 0; i < d; ++i) v |= nibble((at + i) % kNibbles) << (4 * i);
             }
             const u32 v16 = d == 1 ? v * 0x1111 : d == 2 ? v * 0x101 : (v << 4 | v >> 8);
-            if (wide) out.push_back(static_cast<u8>(v16 >> 8)), out.push_back(static_cast<u8>(v16));
+            if (packed) v12[c] = v16 >> 4;
+            else if (wide) out.push_back(static_cast<u8>(v16 >> 8)), out.push_back(static_cast<u8>(v16));
             else out.push_back(static_cast<u8>(v16 >> 8));
         }
+        if (packed) put_packed4(out, v12);
     }
     return out;
 }

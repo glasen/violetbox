@@ -20,25 +20,44 @@ namespace sg::app {
 
 const std::vector<CpuModel>& cpu_models() {
     // R4000 and R4400 share the pipeline; the R4000 has 8 KiB primary caches.
-    // The Indigo2 shipped with R4000SC and R4400SC modules only.
+    // The clocks follow SGI's owner's guide for the Indigo2 (007-9096-050),
+    // its Indigo2 IMPACT product guide and its Indy technical report, and for
+    // the later Indy modules and the cache sizes the lists collectors keep.
     using mips::Core;
     using mips::R4000;
     static const std::vector<CpuModel> models = {
+        // id, label, core, PRId, Config, secondary cache, Indy, Indigo2, Indigo2 IMPACT, Indigo2 IMPACT 10000
         {"r4400sc", "R4400SC (1 MiB secondary cache)", Core::R4000, 0x0450, R4000::kDefaultConfig, 1u << 20,
-         {150, 175, 200}, {150, 175, 200, 250}, {}},
-        {"r4400pc", "R4400PC (no secondary cache)", Core::R4000, 0x0450, R4000::kDefaultConfig, 0, {100}, {}, {}},
-        {"r4000sc", "R4000SC (1 MiB secondary cache)", Core::R4000, 0x0430, 0x10C08263u, 1u << 20, {100}, {100}, {}},
-        {"r4000pc", "R4000PC (no secondary cache)", Core::R4000, 0x0430, 0x10C08263u, 0, {100}, {}, {}},
-        {"r4600pc", "R4600PC (no secondary cache)", Core::R4600, 0x2020, R4000::kR4600Config, 0, {100, 133}, {}, {}},
-        {"r4600sc", "R4600SC (512 KiB secondary cache)", Core::R4600, 0x2020, R4000::kR4600Config, 512u << 10, {133},
-         {}, {}},
-        {"r5000pc", "R5000PC (no secondary cache)", Core::R5000, 0x2321, R4000::kR5000Config, 0, {150}, {}, {}},
+         {150, 100, 175, 200}, {150, 175, 200}, {175}, {}},
+        {"r4400sc-2mb", "R4400SC (2 MiB secondary cache)", Core::R4000, 0x0450, R4000::kDefaultConfig, 2u << 20,
+         {}, {250, 200}, {250, 200}, {}},
+        {"r4000sc", "R4000SC (1 MiB secondary cache)", Core::R4000, 0x0430, 0x10C08263u, 1u << 20,
+         {100}, {100}, {}, {}},
+        {"r4000pc", "R4000PC (no secondary cache)", Core::R4000, 0x0430, 0x10C08263u, 0, {100}, {}, {}, {}},
+        {"r4600pc", "R4600PC (no secondary cache)", Core::R4600, 0x2020, R4000::kR4600Config, 0,
+         {100, 133}, {}, {}, {}},
+        {"r4600sc", "R4600SC (512 KiB secondary cache)", Core::R4600, 0x2020, R4000::kR4600Config, 512u << 10,
+         {133}, {133}, {}, {}},
+        {"r5000pc", "R5000PC (no secondary cache)", Core::R5000, 0x2321, R4000::kR5000Config, 0, {150}, {}, {}, {}},
         {"r5000sc", "R5000SC (512 KiB secondary cache)", Core::R5000, 0x2321, R4000::kR5000Config, 512u << 10,
-         {180, 150}, {}, {}},
-        {"r10000", "R10000 (1 MiB secondary cache)", Core::R10000, 0x0926, R4000::kR10000Config, 1u << 20, {}, {},
-         {175, 195}},
+         {180, 150}, {}, {}, {}},
+        {"r10000", "R10000 (1 MiB secondary cache)", Core::R10000, 0x0926, R4000::kR10000Config, 1u << 20,
+         {}, {}, {}, {175, 195}},
     };
     return models;
+}
+
+const std::vector<double>& CpuModel::mhz(const Platform& p) const { return this->*p.clocks; }
+
+bool CpuModel::sold_at(const Platform& p, double clock) const {
+    const std::vector<double>& c = mhz(p);
+    return std::find(c.begin(), c.end(), clock) != c.end();
+}
+
+std::vector<double> CpuModel::clocks(const Platform& p) const {
+    std::vector<double> sorted = mhz(p);
+    std::sort(sorted.begin(), sorted.end());
+    return sorted;
 }
 
 const CpuModel* find_cpu_model(const std::string& id) {
@@ -47,11 +66,48 @@ const CpuModel* find_cpu_model(const std::string& id) {
     return nullptr;
 }
 
+const std::vector<GraphicsModel>& graphics_models() {
+    using G = ip22::IndyConfig::GraphicsBoard;
+    static const std::vector<GraphicsModel> models = {
+        {"xl24", "Newport XL24 (24-bit)", G::Xl24},
+        {"solid-impact", "Solid IMPACT (no texture memory)", G::SolidImpact},
+        {"high-impact-1mb", "High IMPACT, 1 MB texture memory", G::HighImpact1},
+        {"high-impact", "High IMPACT, 4 MB texture memory", G::HighImpact4},
+        {"high-impact-aa", "High IMPACT AA, 1 MB texture memory", G::HighImpactAa},
+        {"max-impact-1mb", "Maximum IMPACT, 1 MB texture memory", G::MaxImpact1},
+        {"max-impact", "Maximum IMPACT, 4 MB texture memory", G::MaxImpact4},
+    };
+    return models;
+}
+
+const GraphicsModel* find_graphics_model(const std::string& id) {
+    for (const auto& m : graphics_models())
+        if (id == m.id) return &m;
+    return nullptr;
+}
+
+bool is_impact(const std::string& graphics_board) {
+    const GraphicsModel* m = find_graphics_model(graphics_board);
+    return m && m->board != ip22::IndyConfig::GraphicsBoard::Xl24;
+}
+
+bool Platform::takes(const std::string& graphics_board) const {
+    return std::find(graphics.begin(), graphics.end(), graphics_board) != graphics.end();
+}
+
 const std::vector<Platform>& platforms() {
+    using ip22::Board;
+    static const std::vector<const char*> kNewport = {"xl24"};
+    static const std::vector<const char*> kImpact = {"solid-impact", "high-impact-1mb", "high-impact", "high-impact-aa",
+                                                     "max-impact-1mb", "max-impact"};
     static const std::vector<Platform> list = {
-        {"indy", "Indy (IP24)", ip22::Board::Indy},
-        {"indigo2", "Indigo2 (IP22)", ip22::Board::Indigo2},
-        {"indigo2-r10000", "Indigo2 R10000 (IP28)", ip22::Board::Indigo2R10000},
+        {"indy", "Indy (IP24)", "Indy", Board::Indy, &CpuModel::indy, "r4400sc", kNewport, "xl24", true},
+        {"indigo2", "Indigo2, teal (IP22)", "Indigo2", Board::Indigo2, &CpuModel::indigo2, "r4400sc", kNewport, "xl24",
+         true},
+        {"indigo2-impact", "Indigo2 IMPACT, purple (IP22)", "Indigo2 IMPACT", Board::Indigo2, &CpuModel::impact,
+         "r4400sc-2mb", kImpact, "max-impact", false},
+        {"indigo2-r10000", "Indigo2 IMPACT 10000, purple (IP28)", "Indigo2 IMPACT 10000", Board::Indigo2R10000,
+         &CpuModel::impact10000, "r10000", kImpact, "max-impact", false},
     };
     return list;
 }
@@ -62,10 +118,12 @@ const Platform* find_platform(const std::string& id) {
     return nullptr;
 }
 
-ip22::Board board_of(const Settings& s) {
+const Platform& platform_of(const Settings& s) {
     const Platform* p = find_platform(s.machine);
-    return p ? p->board : ip22::Board::Indy;
+    return p ? *p : platforms().front();
 }
+
+ip22::Board board_of(const Settings& s) { return platform_of(s).board; }
 
 std::vector<unsigned> ram_sizes(ip22::Board board, const CpuModel* cpu) {
     (void)cpu;
@@ -75,25 +133,32 @@ std::vector<unsigned> ram_sizes(ip22::Board board, const CpuModel* cpu) {
     return sizes;
 }
 
-void make_consistent(Settings& s, bool cpu_changed) {
-    const ip22::Board board = board_of(s);
+void make_consistent(Settings& s, bool changed) {
+    const Platform& platform = platform_of(s);
     const CpuModel* cpu = find_cpu_model(s.cpu);
-    if (!cpu || !cpu->fits(board)) {
-        cpu = find_cpu_model(board == ip22::Board::Indigo2R10000 ? "r10000" : "r4400sc");
+    if (!cpu || !cpu->fits(platform)) {
+        cpu = find_cpu_model(platform.cpu);
         s.cpu = cpu->id;
-        cpu_changed = true;
+        changed = true;
     }
-    const auto& speeds = cpu->mhz(board);
-    if (cpu_changed && std::find(speeds.begin(), speeds.end(), s.cpu_mhz) == speeds.end()) s.cpu_mhz = speeds.front();
-    const std::vector<unsigned> sizes = ram_sizes(board, cpu);
+    const auto& speeds = cpu->mhz(platform);
+    if (changed && std::find(speeds.begin(), speeds.end(), s.cpu_mhz) == speeds.end()) s.cpu_mhz = speeds.front();
+    const std::vector<unsigned> sizes = ram_sizes(platform.board, cpu);
     if (std::find(sizes.begin(), sizes.end(), s.ram_mb) == sizes.end()) {
         unsigned best = sizes.front();
         for (unsigned mb : sizes)
             if (mb <= s.ram_mb) best = mb;
         s.ram_mb = best;
     }
-    // The R10000 Indigo2 takes IMPACT graphics only.
-    if (board == ip22::Board::Indigo2R10000 && s.graphics_board == "xl24") s.graphics_board = "max-impact";
+    if (!platform.takes(s.graphics_board)) s.graphics_board = platform.usual_graphics;
+    s.graphics = true;
+}
+
+void update_names(Settings& s) {
+    if (s.machine == "indigo2" && s.graphics && is_impact(s.graphics_board)) s.machine = "indigo2-impact";
+    const Platform& platform = platform_of(s);
+    auto sold = [&](const char* cpu) { return find_cpu_model(cpu)->sold_at(platform, s.cpu_mhz); };
+    if (s.cpu == "r4400sc" && !sold("r4400sc") && sold("r4400sc-2mb")) s.cpu = "r4400sc-2mb";
 }
 
 bool check_hardware(const Settings& s, bool any_clock, std::string& error) {
@@ -103,9 +168,7 @@ bool check_hardware(const Settings& s, bool any_clock, std::string& error) {
         error = "unknown platform or processor";
         return false;
     }
-    const char* name = platform->board == ip22::Board::Indigo2         ? "Indigo2"
-                       : platform->board == ip22::Board::Indigo2R10000 ? "R10000 Indigo2"
-                                                                       : "Indy";
+    const char* name = platform->name;
     auto list = [](const auto& items, const char* unit) {
         std::string text;
         for (const auto& i : items) {
@@ -116,14 +179,14 @@ bool check_hardware(const Settings& s, bool any_clock, std::string& error) {
         }
         return text;
     };
-    if (!cpu->fits(platform->board)) {
+    if (!cpu->fits(*platform)) {
         std::string fits;
         for (const auto& m : cpu_models())
-            if (m.fits(platform->board)) fits += std::string(fits.empty() ? "" : ", ") + m.id;
+            if (m.fits(*platform)) fits += std::string(fits.empty() ? "" : ", ") + m.id;
         error = std::string("the ") + name + " does not take the " + cpu->id + " module; it takes " + fits;
         return false;
     }
-    const auto& speeds = cpu->mhz(platform->board);
+    const std::vector<double> speeds = cpu->clocks(*platform);
     if (!any_clock && std::find(speeds.begin(), speeds.end(), s.cpu_mhz) == speeds.end()) {
         char buf[64];
         std::snprintf(buf, sizeof buf, "%g MHz", s.cpu_mhz);
@@ -140,12 +203,14 @@ bool check_hardware(const Settings& s, bool any_clock, std::string& error) {
                 ", the largest first); it takes " + list(sizes, "");
         return false;
     }
-    if (s.graphics && platform->board == ip22::Board::Indigo2R10000 && s.graphics_board == "xl24") {
-        error = "the R10000 Indigo2 takes IMPACT graphics (its PROM and IRIX have no Newport driver)";
+    if (s.graphics && !platform->takes(s.graphics_board)) {
+        error = std::string("no ") + name + " shipped with " + s.graphics_board + " graphics; it takes ";
+        for (const char* g : platform->graphics) error += std::string(g == platform->graphics.front() ? "" : ", ") + g;
+        if (is_impact(s.graphics_board)) error += " (IMPACT graphics are for indigo2-impact and indigo2-r10000)";
         return false;
     }
-    if (s.graphics && platform->board == ip22::Board::Indy && s.graphics_board != "xl24") {
-        error = "IMPACT graphics fit the Indigo2 only";
+    if (!s.graphics && !platform->headless) {
+        error = std::string("the ") + name + " always had an IMPACT graphics board; indy and indigo2 run without graphics";
         return false;
     }
     return true;
@@ -153,31 +218,42 @@ bool check_hardware(const Settings& s, bool any_clock, std::string& error) {
 
 std::vector<std::string> configuration_notes(const Settings& s) {
     std::vector<std::string> notes;
-    const ip22::Board board = board_of(s);
+    const Platform& platform = platform_of(s);
     const CpuModel* cpu = find_cpu_model(s.cpu);
     char text[160];
-    if (board == ip22::Board::Indigo2R10000) {
-        notes.push_back("Not finished: the R10000 and the IP28 board are being brought up (PROM first).");
-        notes.push_back("Graphics: IMPACT (not finished: no picture yet), or none.");
-    } else if (board == ip22::Board::Indigo2) {
+    if (platform.board == ip22::Board::Indigo2R10000) {
+        notes.push_back("IRIX 6.5 runs, up to 6.5.22, the last release for this machine; so does OpenBSD.");
+    } else if (platform.board == ip22::Board::Indigo2 && !platform.headless) {
+        notes.push_back("IRIX 6.5 runs. A disk installed on an Indy or a teal Indigo2 lacks the IMPACT driver.");
+    } else if (platform.board == ip22::Board::Indigo2) {
         notes.push_back("IRIX 5.3 and 6.5 run (disks installed on an Indy boot unchanged).");
         notes.push_back("NetBSD and OpenBSD do not start with the 5.1 Indigo2 PROM: it loads only ECOFF programs and "
                         "their boot loaders are ELF.");
-        notes.push_back("Graphics: Newport XL24, or IMPACT (not finished: no picture yet). The EISA slots are empty.");
     } else {
         notes.push_back("IRIX 5.3 and 6.5, NetBSD and OpenBSD run.");
+    }
+    if (s.graphics && s.graphics_board == "solid-impact")
+        notes.push_back("Solid IMPACT has no texture memory: IRIX draws textured OpenGL on the processor, slowly.");
+    if (is_impact(platform.usual_graphics)) {
+        // (every IMPACT board is there)
+    } else if (platform.board == ip22::Board::Indy) {
+        notes.push_back("Also sold with 8-bit XL and with XZ graphics, not emulated yet.");
+    } else {
+        notes.push_back("Also sold with XZ and Extreme graphics, not emulated yet. The EISA slots are empty.");
     }
     if (cpu && cpu->core == mips::Core::R4600 && cpu->scache_bytes)
         notes.push_back("NetBSD does not use the R4600SC's secondary cache (IRIX does).");
     if (cpu) {
-        const auto& speeds = cpu->mhz(board);
+        const auto& speeds = cpu->mhz(platform);
         if (std::find(speeds.begin(), speeds.end(), s.cpu_mhz) == speeds.end()) {
-            std::snprintf(text, sizeof text, "No %s shipped with this module at %.0f MHz.",
-                          ip22::full_house(board) ? "Indigo2" : "Indy", s.cpu_mhz);
+            std::snprintf(text, sizeof text, "No %s shipped with this module at %.0f MHz.", platform.name, s.cpu_mhz);
             notes.push_back(text);
         }
     }
-    if (!s.graphics) notes.push_back("Without a graphics board the console is the first serial port.");
+    if (!s.graphics)
+        notes.push_back(std::string("Without a graphics board (SGI sold it so as the ") +
+                        (platform.board == ip22::Board::Indy ? "Challenge S" : "Challenge M") +
+                        ") the console is the first serial port.");
     return notes;
 }
 
@@ -193,8 +269,7 @@ ip22::IndyConfig Settings::indy_config() const {
         c.scache_bytes = m->scache_bytes;
     }
     c.graphics = graphics;
-    using G = ip22::IndyConfig::GraphicsBoard;
-    c.graphics_board = graphics_board == "max-impact" ? G::MaxImpact : G::Xl24;
+    if (const GraphicsModel* g = find_graphics_model(graphics_board)) c.graphics_board = g->board;
     c.graphics_revision = graphics_rev;
     c.graphics_gpu = graphics_gpu;
     c.test_device = test_device;
@@ -306,7 +381,7 @@ bool set_option(Settings& s, const std::string& key, const std::string& v, std::
         // a board, or none (or 1 and 0)
         bool on = false;
         if (v == "none") s.graphics = false;
-        else if (v == "xl24" || v == "max-impact")
+        else if (find_graphics_model(v))
             s.graphics = true, s.graphics_board = v;
         else if (parse_bool(v, on)) s.graphics = on;
         else ok = false;
@@ -398,6 +473,7 @@ bool load_settings(const std::string& path, Settings& s, std::string& error) {
             SG_LOG(Warn, "settings", "%s:%u: %s", path.c_str(), number, why.empty() ? "not key=value" : why.c_str());
         }
     }
+    update_names(loaded);
     s = std::move(loaded);
     return true;
 }

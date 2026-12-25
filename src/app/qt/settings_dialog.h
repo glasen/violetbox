@@ -57,7 +57,7 @@ private:
 
     QTabWidget* tabs_;
     QComboBox *machine_, *cpu_, *clock_, *memory_, *graphics_, *console_;
-    QLabel *console_label_, *prom_, *notes_;
+    QLabel *prom_, *notes_;
     QLineEdit *prom_dir_, *nvram_, *disk_;
     QComboBox* disk_size_;
     QListWidget* discs_;

@@ -48,7 +48,7 @@ struct State {
     float env_c[3], env_a, fog_colour[3];
     int top;                    // the last mipmap level (0: none)
     uint log_w, log_h;
-    uint base[16], border[16];  // a level's nibble address, its border page
+    uint base[16], border[16];  // a level's nibble address, its border's
     uint cell, depth, comps, shift[4];  // nibbles a cell and a component take; each component's first
     float border_colour[4];
 };

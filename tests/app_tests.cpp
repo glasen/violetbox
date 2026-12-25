@@ -191,19 +191,43 @@ TEST(settings_older_prom_line_is_ignored) {
 
 TEST(settings_platform_limits_processor_clock_and_memory) {
     using ip22::Board;
-    // Only the modules each platform shipped with, at the clocks it shipped them.
-    CHECK(app::find_cpu_model("r5000sc")->fits(Board::Indy));
-    CHECK(!app::find_cpu_model("r5000sc")->fits(Board::Indigo2));
-    CHECK(!app::find_cpu_model("r4600pc")->fits(Board::Indigo2));
-    CHECK(app::find_cpu_model("r4400sc")->fits(Board::Indigo2));
-    CHECK_EQ(app::find_cpu_model("r4400sc")->mhz(Board::Indigo2).back(), 250.0);
-    CHECK_EQ(app::find_cpu_model("r4400sc")->mhz(Board::Indy).back(), 200.0);
+    // Only the modules each machine shipped with, at the clocks it shipped them.
+    const app::Platform &indy = *app::find_platform("indy"), &teal = *app::find_platform("indigo2"),
+                        &impact = *app::find_platform("indigo2-impact"), &r10k = *app::find_platform("indigo2-r10000");
+    auto offered = [](const app::Platform& p) {
+        std::string text;
+        for (const auto& m : app::cpu_models())
+            if (m.fits(p)) {
+                text += std::string(text.empty() ? "" : " ") + m.id;
+                for (double mhz : m.clocks(p)) text += " " + std::to_string(static_cast<int>(mhz));
+            }
+        return text;
+    };
+    CHECK_STR(offered(indy), std::string("r4400sc 100 150 175 200 r4000sc 100 r4000pc 100 r4600pc 100 133 r4600sc 133 "
+                                         "r5000pc 150 r5000sc 150 180"));
+    CHECK_STR(offered(teal), std::string("r4400sc 150 175 200 r4400sc-2mb 200 250 r4000sc 100 r4600sc 133"));
+    CHECK_STR(offered(impact), std::string("r4400sc 175 r4400sc-2mb 200 250"));
+    CHECK_STR(offered(r10k), std::string("r10000 175 195"));
+    // The graphics: Newport in the Indy and the teal Indigo2, the IMPACT
+    // boards in the other two, whose menus offer nothing else.
+    for (const app::Platform* p : {&indy, &teal}) {
+        CHECK_EQ(p->graphics.size(), 1u);
+        CHECK(p->takes("xl24"));
+        CHECK(p->headless);
+    }
+    for (const app::Platform* p : {&impact, &r10k}) {
+        CHECK_EQ(p->graphics.size(), 6u);
+        for (const char* g : {"solid-impact", "high-impact-1mb", "high-impact", "high-impact-aa", "max-impact-1mb", "max-impact"}) CHECK(p->takes(g));
+        CHECK(!p->takes("xl24"));
+        CHECK(!p->headless);
+    }
+    for (const app::Platform& p : app::platforms()) {
+        CHECK(p.takes(p.usual_graphics));
+        for (const char* g : p.graphics) CHECK(app::find_graphics_model(g) != nullptr);
+    }
+    for (const app::Platform& p : app::platforms()) CHECK(app::find_cpu_model(p.cpu)->fits(p));
     CHECK_EQ(app::ram_sizes(Board::Indy, nullptr).back(), 256u);
     CHECK_EQ(app::ram_sizes(Board::Indigo2, nullptr).back(), 384u);
-    // The R10000 Indigo2 takes the R10000 only, and the R10000 nothing else.
-    CHECK(app::find_cpu_model("r10000")->fits(Board::Indigo2R10000));
-    CHECK(!app::find_cpu_model("r10000")->fits(Board::Indigo2));
-    CHECK(!app::find_cpu_model("r4400sc")->fits(Board::Indigo2R10000));
     CHECK_EQ(app::ram_sizes(Board::Indigo2R10000, nullptr).front(), 64u);
     CHECK_EQ(app::ram_sizes(Board::Indigo2R10000, nullptr).back(), 1024u);
     {
@@ -218,6 +242,24 @@ TEST(settings_platform_limits_processor_clock_and_memory) {
         r.graphics_board = "xl24";
         CHECK(!app::check_hardware(r, false, error));
     }
+
+    // From any machine to any other, whatever was chosen: what comes out is
+    // one SGI sold.
+    for (const app::Platform& from : app::platforms())
+        for (const app::Platform& to : app::platforms())
+            for (const auto& m : app::cpu_models())
+                for (double mhz : m.mhz(from))
+                    for (bool graphics : {false, true}) {
+                        app::Settings t;
+                        t.machine = from.id, t.cpu = m.id, t.cpu_mhz = mhz, t.graphics = graphics;
+                        t.graphics_board = from.graphics.front();
+                        t.machine = to.id;
+                        app::make_consistent(t, true);
+                        CHECK(t.graphics);  // the windows offer no machine without
+                        CHECK(!to.takes(from.graphics.front()) || t.graphics_board == from.graphics.front());
+                        std::string error;
+                        CHECK(app::check_hardware(t, false, error));
+                    }
 
     // Indy R5000SC at 180 MHz with 256 MiB moved to the Indigo2: an R4400SC
     // at its first clock; the memory fits as it is.
@@ -253,16 +295,60 @@ TEST(settings_check_hardware_refuses_impossible_combinations) {
     CHECK(app::check_hardware(s, false, error));  // the defaults
     s.machine = "indigo2", s.cpu = "r5000sc";
     CHECK(!app::check_hardware(s, false, error));
-    CHECK(error.find("r4400sc, r4000sc") != std::string::npos);
-    s.cpu = "r4400sc", s.cpu_mhz = 250, s.ram_mb = 384;
+    CHECK(error.find("r4400sc, r4400sc-2mb, r4000sc, r4600sc") != std::string::npos);
+    s.cpu = "r4400sc-2mb", s.cpu_mhz = 250, s.ram_mb = 384;
     CHECK(app::check_hardware(s, false, error));
-    s.machine = "indy";
+    s.machine = "indy", s.cpu = "r4400sc";
     CHECK(!app::check_hardware(s, false, error));  // 250 MHz: not an Indy clock
     CHECK(error.find("150 MHz, 175 MHz, 200 MHz") != std::string::npos);
     CHECK(!app::check_hardware(s, true, error));  // and 384 MiB does not fit
     CHECK(error.find("384 MiB") != std::string::npos);
     s.ram_mb = 256;
     CHECK(app::check_hardware(s, true, error));
+    // Graphics: no IMPACT in the Indy or the teal Indigo2, always in the others.
+    s = {};
+    for (const char* machine : {"indy", "indigo2"}) {
+        s.machine = machine, s.graphics_board = "max-impact";
+        CHECK(!app::check_hardware(s, false, error));
+        CHECK(error.find("indigo2-impact") != std::string::npos);
+        s.graphics = false;
+        CHECK(app::check_hardware(s, false, error));
+        s.graphics = true;
+    }
+    s.machine = "indigo2-impact", s.cpu = "r4400sc-2mb", s.cpu_mhz = 200;
+    CHECK(app::check_hardware(s, false, error));
+    s.graphics_board = "xl24";
+    CHECK(!app::check_hardware(s, false, error));
+    s.graphics = false;
+    CHECK(!app::check_hardware(s, false, error));
+    CHECK(error.find("always had an IMPACT") != std::string::npos);
+}
+
+TEST(settings_from_before_the_indigo2_impact_still_load) {
+    const std::string path = temp_path("sg_impact_test.ini");
+    std::string error;
+    auto load = [&](const char* text) {
+        std::ofstream(path) << text;
+        app::Settings s;
+        CHECK(app::load_settings(path, s, error));
+        return s;
+    };
+    app::Settings s = load("machine=indigo2\ncpu=r4400sc\ncpu_mhz=250\nram_mb=256\ngraphics=max-impact\n");
+    CHECK_STR(s.machine, std::string("indigo2-impact"));
+    CHECK(app::check_hardware(s, false, error));
+    CHECK_STR(s.cpu, std::string("r4400sc-2mb"));  // (which 250 MHz always was)
+    CHECK_EQ(s.indy_config().scache_bytes, 2u << 20);
+    s = load("machine=indigo2\ncpu=r4400sc\ncpu_mhz=200\ngraphics=xl24\n");
+    CHECK_STR(s.cpu, std::string("r4400sc"));  // both sizes were sold
+    s = load("graphics=max-impact\nmachine=indigo2\n");  // in either order
+    CHECK_STR(s.machine, std::string("indigo2-impact"));
+    s = load("machine=indigo2-r10000\ngraphics=solid-impact\n");
+    CHECK(s.indy_config().graphics_board == ip22::IndyConfig::GraphicsBoard::SolidImpact);
+    CHECK(app::save_settings(path, s, error) && app::load_settings(path, s, error));
+    CHECK_STR(s.graphics_board, std::string("solid-impact"));
+    s = load("machine=indigo2\ngraphics=xl24\n");
+    CHECK_STR(s.machine, std::string("indigo2"));
+    std::filesystem::remove(path);
 }
 
 TEST(proms_are_identified_and_chosen_for_the_machine) {
@@ -294,6 +380,14 @@ TEST(proms_are_identified_and_chosen_for_the_machine) {
     s.machine = "indigo2";
     CHECK(app::select_prom(s, p, error));
     CHECK_STR(fs::path(p.path).filename().string(), std::string("c.bin"));
+    // The Indigo2 IMPACT and an R4600 need a PROM newer than that one.
+    s.machine = "indigo2-impact", s.graphics_board = "max-impact";
+    CHECK(!app::select_prom(s, p, error));
+    CHECK(error.find("predates IMPACT") != std::string::npos);
+    s.machine = "indigo2", s.graphics_board = "xl24", s.cpu = "r4600sc";
+    CHECK(!app::select_prom(s, p, error));
+    CHECK(error.find("070-1367-012") != std::string::npos);
+    s.cpu = "r4400sc";
     // An Indy with an R5000 and only the 5.0 PROM: refused, saying why.
     fs::remove(dir / "b.bin");
     s.machine = "indy", s.cpu = "r5000sc";

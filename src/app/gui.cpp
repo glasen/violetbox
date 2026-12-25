@@ -1088,7 +1088,7 @@ void Gui::draw_status_bar() {
     const Settings& s = session_.settings();
     const CpuModel* model = find_cpu_model(s.cpu);
     char right[96];
-    std::snprintf(right, sizeof right, "%s%s %.0f MHz, %u MiB", s.machine == "indigo2" ? "Indigo2, " : "",
+    std::snprintf(right, sizeof right, "%s%s%s %.0f MHz, %u MiB", s.machine == "indy" ? "" : platform_of(s).name, s.machine == "indy" ? "" : ", ",
                   model ? model->label : s.cpu.c_str(), s.cpu_mhz, s.ram_mb);
     // Only the model name, before any detail in parentheses.
     std::string text = right;
@@ -1210,15 +1210,14 @@ void Gui::draw_settings() {
         if (ImGui::BeginTabItem("Machine")) {
             // Each choice limits the next: the platform the processors, the
             // processor its clocks; the platform the memory sizes.
-            const ip22::Board board = board_of(edit_);
+            const Platform& platform = platform_of(edit_);
             label("Hardware platform");
             ImGui::SetNextItemWidth(-1);
-            const Platform* platform = find_platform(edit_.machine);
-            if (ImGui::BeginCombo("##machine", platform ? platform->label : edit_.machine.c_str())) {
+            if (ImGui::BeginCombo("##machine", platform.label)) {
                 for (const auto& p : platforms())
                     if (ImGui::Selectable(p.label, edit_.machine == p.id) && edit_.machine != p.id) {
                         edit_.machine = p.id;
-                        make_consistent(edit_, false);
+                        make_consistent(edit_, true);
                     }
                 ImGui::EndCombo();
             }
@@ -1227,7 +1226,7 @@ void Gui::draw_settings() {
             const CpuModel* current = find_cpu_model(edit_.cpu);
             if (ImGui::BeginCombo("##cpu", current ? current->label : edit_.cpu.c_str())) {
                 for (const auto& model : cpu_models())
-                    if (model.fits(board) && ImGui::Selectable(model.label, edit_.cpu == model.id) &&
+                    if (model.fits(platform) && ImGui::Selectable(model.label, edit_.cpu == model.id) &&
                         edit_.cpu != model.id) {
                         edit_.cpu = model.id;
                         make_consistent(edit_, true);
@@ -1241,7 +1240,7 @@ void Gui::draw_settings() {
             std::snprintf(clock, sizeof clock, "%.0f MHz", edit_.cpu_mhz);
             if (ImGui::BeginCombo("##mhz", clock)) {
                 if (current)
-                    for (double mhz : current->mhz(board)) {
+                    for (double mhz : current->clocks(platform)) {
                         std::snprintf(clock, sizeof clock, "%.0f MHz", mhz);
                         if (ImGui::Selectable(clock, edit_.cpu_mhz == mhz)) edit_.cpu_mhz = mhz;
                     }
@@ -1251,32 +1250,22 @@ void Gui::draw_settings() {
             ImGui::SetNextItemWidth(160 * scale_);
             const std::string ram = std::to_string(edit_.ram_mb) + " MiB";
             if (ImGui::BeginCombo("##ram", ram.c_str())) {
-                for (unsigned mb : ram_sizes(board, current))
+                for (unsigned mb : ram_sizes(platform.board, current))
                     if (ImGui::Selectable((std::to_string(mb) + " MiB").c_str(), edit_.ram_mb == mb)) edit_.ram_mb = mb;
                 ImGui::EndCombo();
             }
             label("Graphics");
             {
-                // The boards the machine takes, then none.
-                static const char* const kBoards[] = {"xl24", "max-impact"};
-                static const char* const kNames[] = {"Newport XL24 (24-bit)", "Maximum IMPACT, 4 MB texture (not finished)"};
-                // The Indy takes the Newport, the R10000 Indigo2 IMPACT, the Indigo2 either.
-                const int first = board == ip22::Board::Indigo2R10000 ? 1 : 0;
-                const int boards = ip22::full_house(board) ? 2 : 1;
-                int gfx = boards;
-                for (int i = first; i < boards; ++i)
-                    if (edit_.graphics && edit_.graphics_board == kBoards[i]) gfx = i;
-                if (gfx == boards && edit_.graphics) gfx = first;  // (a board this machine does not take)
+                const GraphicsModel* board = find_graphics_model(edit_.graphics_board);
                 ImGui::SetNextItemWidth(-1);
-                if (ImGui::BeginCombo("##gfx", gfx < boards ? kNames[gfx] : "None (serial console only)")) {
-                    for (int i = first; i <= boards; ++i)
-                        if (ImGui::Selectable(i < boards ? kNames[i] : "None (serial console only)", gfx == i)) gfx = i;
+                if (ImGui::BeginCombo("##gfx", board ? board->label : edit_.graphics_board.c_str())) {
+                    for (const char* id : platform.graphics)
+                        if (ImGui::Selectable(find_graphics_model(id)->label, edit_.graphics_board == id))
+                            edit_.graphics_board = id;
                     ImGui::EndCombo();
                 }
-                edit_.graphics = gfx < boards;
-                if (edit_.graphics) edit_.graphics_board = kBoards[gfx];
             }
-            if (edit_.graphics && edit_.graphics_board == "max-impact") {
+            if (is_impact(edit_.graphics_board)) {
                 label("");
                 ImGui::Checkbox("Draw OpenGL on this computer's graphics card", &edit_.graphics_gpu);
             }

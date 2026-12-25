@@ -4,14 +4,20 @@
 //
 // TRAM has no address/data port: texels arrive through the raster engine's
 // transfer path, placed by the texture loader registers (page, level size,
-// sub-image origin, components and depth). The driver hands out 16 KB
-// pages; a level starts at its page, and levels of 16x16 texels and smaller
-// share one page, packed largest first. A texel cell is four components of
-// the texture's depth (4, 8 or 12 bits), rounded up to a power of two, so a
-// page holds what it holds on the board whatever the component count;
-// textures of one or two components can share cells (select slots). A
-// level's border texels go to the upper half of its border page: the
-// bottom row, the top row, then the left and right columns.
+// sub-image origin, components and depth). The driver hands out 256 pages, of
+// 16 KB on a board with 4 MB and of 4 KB on one with 1 MB. A level starts at
+// its page; levels that take little of one (up to an eighth, as IRIX hands
+// them out) share a page. With 4 MB a texel cell is four components of the
+// texture's depth (4, 8 or 12 bits), rounded up to a power of two, whatever
+// the component count, and textures of one or two components can share cells
+// (select slots); with 1 MB it has the texture's own components. A level's
+// border texels go to the upper half of its border page (the whole of it if
+// they need more): the bottom row, the top row, then the left and right
+// columns.
+//
+// (Where in a shared page each level lies on the board is not known, and
+// nothing can tell: here at as many cells as it could have texels, so that
+// no two overlap.)
 //
 // Sampling takes texture coordinates (1.0 across the texture) and a level
 // of detail, wraps or clamps them, filters within a level (nearest or
@@ -34,6 +40,15 @@ public:
     static constexpr std::size_t kNibbles = kBytes * 2;
     static constexpr std::size_t kPageNibbles = 16384 * 2;
 
+    // The board has 1 MB instead of 4.
+    void set_1mb() { page_nibbles_ = kPageNibbles / 4, whole_cells_ = false; }
+    // Nibbles a texel takes, of `nc` components of `d` nibbles; the nibble
+    // address of a w x h level's texel (0, 0), and of its first border texel.
+    unsigned cell_nibbles(unsigned d, unsigned nc) const;
+    std::size_t level_base(u32 page, unsigned w, unsigned h, unsigned cell) const;
+    std::size_t border_base(u32 page, unsigned w, unsigned h, unsigned cell) const;
+    // Component `c`'s nibble offset in its cell, in select slot `sel`.
+    unsigned comp_offset(unsigned sel, unsigned nc, unsigned c, unsigned d) const;
     // One row of a texture load, 4 bytes a texel.
     void load_line(const GeTexLoad& l, unsigned line, const u8* texels, unsigned n);
     // The filtered texel at (s, t) for level of detail `lambda` (log2 of
@@ -55,12 +70,16 @@ public:
     std::vector<u8> read_line(const GeTexture& t, u32 xfrmode, unsigned line, unsigned w) const;
     std::vector<u8> read_raw(const GeTexture& t, u32 xfrmode, unsigned line, unsigned w) const;
     // Bytes a texel takes in a readback (format 9 one component, 0xA two,
-    // 7 RGB, else RGBA; type 1 16-bit components).
+    // 7 RGB, else RGBA; type 1 16-bit components, type 8 four of 4 bits in
+    // two bytes, the first in the lowest).
     static unsigned read_texel_bytes(u32 xfrmode);
+    // Such a texel's first four bytes, or its 4-bit components as bytes: as
+    // load_line takes a saved page's texels.
+    static void raw_texel(u32 xfrmode, const u8* p, u8* out);
 
     bool empty() const { return tram_.empty(); }
     const u8* data() const { return tram_.data(); }  // two nibbles a byte, the low one first
-    // The pages (of kPageNibbles) loads have written since the last call.
+    // The parts (of kPageNibbles) loads have written since the last call.
     template <typename Each>
     void take_changed(Each each) {
         if (!std::exchange(any_changed_, false)) return;
@@ -76,6 +95,8 @@ private:
     std::vector<u8> tram_;  // made on first load
     std::array<bool, kNibbles / kPageNibbles> changed_{};
     bool any_changed_ = false;
+    std::size_t page_nibbles_ = kPageNibbles;
+    bool whole_cells_ = true;  // of four components
 };
 
 }  // namespace sg::ip22

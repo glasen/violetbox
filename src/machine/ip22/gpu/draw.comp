@@ -80,7 +80,7 @@ vec4 texel(uint lv, int i, int j) {
     if (on(kNoBorder)) return vec4(st[s].border_colour[0], st[s].border_colour[1], st[s].border_colour[2], st[s].border_colour[3]);
     int at = j < 0 ? i + 1 : j >= h ? w + 2 + i + 1 : i < 0 ? 2 * (w + 2) + j : 2 * (w + 2) + h + j;
     for (int k = 16; k > max(w, h); k /= 2) at += 4 * k + 4;  // small levels share a page
-    return cell_at(st[s].border[lv] * 32768u + 16384u + uint(at) * st[s].cell);
+    return cell_at(st[s].border[lv] + uint(at) * st[s].cell);
 }
 
 vec4 level(uint lv, float ss, float tt, bool linear) {

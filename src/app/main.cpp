@@ -93,19 +93,24 @@ void usage(const char* argv0) {
                    "                   the guest cannot change what is in the shared folder\n",
                    stderr);
     std::fprintf(stderr,
-                 "  --machine BOARD  indy (default), indigo2, or indigo2-r10000 (IP28; not finished)\n"
+                 "  --machine BOARD  indy (default), indigo2 (the teal one), indigo2-impact (the purple one,\n"
+                 "                   R4400) or indigo2-r10000 (Indigo2 IMPACT 10000, IP28)\n"
                  "  --ram MB         memory size: 16, 32, 48, 64, 80, 96, 128, 144, 160, 192 or 256\n"
                  "                   (one or two banks of 16, 32, 64 or 128; default 64); on the\n"
-                 "                   indigo2 up to three banks, to 384; on the indigo2-r10000 up to\n"
+                 "                   IP22 Indigo2s up to three banks, to 384; on the indigo2-r10000 up to\n"
                  "                   three banks of 64, 128, 256 or 512 (512 in two at most), to 1024\n"
-                 "  --cpu MODEL      r4400sc (default), r4400pc, r4000sc, r4000pc, r4600sc, r4600pc,\n"
-                 "                   r5000sc or r5000pc; r10000 on the indigo2-r10000\n"
+                 "  --cpu MODEL      indy: r4400sc (default), r4000sc, r4000pc, r4600sc, r4600pc, r5000sc or\n"
+                 "                   r5000pc; indigo2: r4400sc, r4400sc-2mb (2 MB secondary cache),\n"
+                 "                   r4000sc or r4600sc; indigo2-impact: r4400sc-2mb or r4400sc;\n"
+                 "                   indigo2-r10000: r10000\n"
                  "  --cpu-mhz N      pipeline clock: one the module shipped at (default 150)\n"
                  "  --any-clock      allow a clock no such machine shipped with\n"
-                 "  --graphics BOARD xl24 (the 24-bit Newport, the default), max-impact (Maximum IMPACT\n"
-                 "                   with 4 MB of texture memory; Indigo2s; not finished), or none\n"
+                 "  --graphics BOARD the machine's own is the default: xl24 (the 24-bit Newport) on indy and\n"
+                 "                   indigo2; on indigo2-impact and indigo2-r10000 max-impact (Maximum\n"
+                 "                   IMPACT), or high-impact (either also with -1mb: 1 MB of texture memory\n"
+                 "                   instead of 4), high-impact-aa or solid-impact; none on indy and indigo2 only\n"
                  "  --graphics-rev N the board revision it reports, 0-7 (default 0)\n"
-                 "  --graphics-gpu   draw max-impact's OpenGL on this computer's graphics card (Vulkan;\n"
+                 "  --graphics-gpu   draw IMPACT's OpenGL on this computer's graphics card (Vulkan;\n"
                  "                   default: on the processor)\n"
                  "  --no-graphics    leave the GFX slot empty (serial console only), as --graphics none\n"
                  "  --console WHERE  graphics or serial: set the PROM's console in NVRAM at power-on\n"
@@ -366,22 +371,25 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
-    // A platform chosen here without a processor or graphics board gets the
-    // ones it takes (the R10000 Indigo2 takes only the R10000, and IMPACT).
-    const sg::ip22::Board board = sg::app::board_of(settings);
+    // An Indigo2 given IMPACT graphics is the Indigo2 IMPACT, an R4400SC at a
+    // clock only the module with 2 MiB of cache had is that one. A machine
+    // chosen here without a processor or graphics board gets its own.
+    if (graphics_given || mhz_given) sg::app::update_names(settings);
+    const sg::app::Platform& platform = sg::app::platform_of(settings);
     if (!cpu_given)
-        if (const sg::app::CpuModel* m = sg::app::find_cpu_model(settings.cpu); !m || !m->fits(board)) {
-            settings.cpu = board == sg::ip22::Board::Indigo2R10000 ? "r10000" : "r4400sc";
+        if (const sg::app::CpuModel* m = sg::app::find_cpu_model(settings.cpu);
+            !m || !m->fits(platform) || (!mhz_given && !any_clock && !m->sold_at(platform, settings.cpu_mhz))) {
+            settings.cpu = platform.cpu;
             cpu_given = true;
         }
-    if (!graphics_given && board == sg::ip22::Board::Indigo2R10000 && settings.graphics_board == "xl24")
-        settings.graphics_board = "max-impact";
-    // A module chosen here without a clock runs at the one it shipped with.
-    if (cpu_given && !mhz_given)
+    if (!graphics_given) {
+        if (!platform.takes(settings.graphics_board)) settings.graphics_board = platform.usual_graphics;
+        if (!platform.headless) settings.graphics = true;
+    }
+    // Without a clock given here, the module runs at one it shipped with.
+    if (!mhz_given && !any_clock)
         if (const sg::app::CpuModel* m = sg::app::find_cpu_model(settings.cpu))
-            if (const auto& mhz = m->mhz(sg::app::board_of(settings)); !mhz.empty() &&
-                std::find(mhz.begin(), mhz.end(), settings.cpu_mhz) == mhz.end())
-                settings.cpu_mhz = mhz.front();
+            if (m->fits(platform) && !m->sold_at(platform, settings.cpu_mhz)) settings.cpu_mhz = m->mhz(platform).front();
     {
         std::string error;
         if (!sg::app::check_hardware(settings, any_clock, error)) {

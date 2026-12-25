@@ -17,7 +17,7 @@ int half(u32 v) { return static_cast<s16>(v & 0xFFFF); }
 float field12(u32 v) { return static_cast<float>(v & 0xFFF) / 4095.0f; }
 
 // The texture's part of the state, as ImpactSampler works it out.
-void set_texture(gpu::State& o, const GeTexture& t) {
+void set_texture(gpu::State& o, const GeTexture& t, const ImpactTram& tram) {
     using namespace gpu;
     const u32 m1 = t.mode1, m2 = t.mode2;
     auto on = [&](bool set, u32 flag) {
@@ -35,16 +35,13 @@ void set_texture(gpu::State& o, const GeTexture& t) {
     const u32 nc = ((m1 >> 3) & 3) + 1, sel = (m1 >> 7) & 3, size = (m2 >> 2) & 3;
     o.comps = nc;
     o.depth = size == 0 ? 1 : size == 2 ? 3 : 2;
-    o.cell = size == 0 ? 4 : size == 2 ? 16 : 8;
-    const u32 slot = nc == 1 ? sel : nc == 2 ? (sel & 1) * 2 : 0;
-    for (u32 k = 0; k < nc; ++k) o.shift[k] = std::min(slot + k, 3u) * o.depth;
+    o.cell = tram.cell_nibbles(o.depth, nc);
+    for (u32 k = 0; k < nc; ++k) o.shift[k] = tram.comp_offset(sel, nc, k, o.depth);
     o.log_w = t.size & 0xF, o.log_h = (t.size >> 4) & 0xF;
     for (u32 lv = 0; lv < 16; ++lv) {
-        const u32 side = std::max(1u << (o.log_w > lv ? o.log_w - lv : 0), 1u << (o.log_h > lv ? o.log_h - lv : 0));
-        u32 texels = 0;  // of the larger ones of the small levels sharing the page
-        for (u32 k = 16; k > side; k /= 2) texels += k * k;
-        o.base[lv] = static_cast<u32>((t.pages[lv] * ImpactTram::kPageNibbles + texels * o.cell) % ImpactTram::kNibbles);
-        o.border[lv] = t.border_pages[lv];
+        const u32 w = 1u << (o.log_w > lv ? o.log_w - lv : 0), h = 1u << (o.log_h > lv ? o.log_h - lv : 0);
+        o.base[lv] = static_cast<u32>(tram.level_base(t.pages[lv], w, h, o.cell));
+        o.border[lv] = static_cast<u32>(tram.border_base(t.border_pages[lv], w, h, o.cell));
     }
 
     // The environment, by texel class.
@@ -139,7 +136,7 @@ bool Impact::gpu_add(const GeDraw& d, gpu::Item& item, int xa, int xb, int ya, i
                 q[0] = half(d.masks[n][0] >> 16), q[1] = half(d.masks[n][0]);
                 q[2] = half(d.masks[n][1] >> 16), q[3] = half(d.masks[n][1]);
             }
-            if (d.tex.on) set_texture(o, d.tex);
+            if (d.tex.on) set_texture(o, d.tex, tram_);
         }
     }
     item.ox = half(d.origin), item.oy = half(d.origin >> 16);

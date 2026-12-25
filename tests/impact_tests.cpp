@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Andy Taylor
 // IMPACT graphics tests, driven through the board's register window as a
 // console driver does.
+#include <bit>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -38,7 +39,8 @@ struct Rig {
     Scheduler sched;
     Impact board;
     std::vector<std::pair<unsigned, bool>> irqs;
-    Rig() : board((sched.set_clock([this] { return now; }), sched), 150.0e6) {
+    explicit Rig(Impact::Model model = Impact::kMaximum4)
+        : board((sched.set_clock([this] { return now; }), sched), 150.0e6, model) {
         board.set_irq_callback([this](unsigned line, bool level) { irqs.emplace_back(line, level); });
     }
     void w(u32 off, u32 v) { CHECK(board.write(off, 4, v)); }
@@ -93,6 +95,24 @@ TEST(impact_identifies_itself) {
     CHECK_EQ(t.r(dcb(9, 0, 1)) >> 24, 0x0Au);  // board version: second raster board, 4 TRAMs on each
     CHECK_EQ(t.r(dcb(9, 1, 1)) >> 24, 0x02u);  // two geometry engines
     CHECK_EQ(t.r(0x200000), 0u);               // outside the 1 MB window: nothing, no fault
+}
+
+// The PROM's and IRIX's way to tell the boards apart (see Impact::reset).
+TEST(impact_boards_say_which_they_are) {
+    struct Want {
+        Impact::Model model;
+        unsigned ges, rasters, tram_mb;
+    };
+    for (const Want& want : {Want{Impact::kSolid, 1, 1, 0}, Want{Impact::kHigh1, 1, 1, 1}, Want{Impact::kHigh4, 1, 1, 4},
+                             Want{Impact::kHighAa, 2, 1, 1}, Want{Impact::kMaximum1, 2, 2, 1}, Want{Impact::kMaximum4, 2, 2, 4}}) {
+        Rig t(want.model);
+        const u32 v0 = t.r(dcb(9, 0, 1)) >> 24, v1 = t.r(dcb(9, 1, 1)) >> 24;
+        const bool solid = ((v1 >> 5) & 3) == 1;
+        CHECK_EQ(v1 & 3, want.ges);
+        CHECK_EQ(solid || ((v0 >> 4) & 7) == 7 ? 1u : 2u, want.rasters);
+        CHECK_EQ(solid ? 0u : 1u << (v0 & 3), want.tram_mb);
+        if (want.rasters == 2) CHECK_EQ((v0 >> 2) & 3, v0 & 3);
+    }
 }
 
 TEST(impact_reports_idle_and_ready) {
@@ -1384,46 +1404,126 @@ TEST(impact_tram_levels_borders_and_filtering) {
     CHECK_EQ(o[3], 0.3f);
 }
 
+// Mipmap levels in the pages IRIX gives them, on boards with 4 MB (16 KB
+// pages) and 1 MB (4 KB): none may overwrite another, in a shared page or
+// the next one. A saved page comes back as it was.
+TEST(impact_tram_levels_keep_apart_as_irix_places_them) {
+    struct Level {
+        unsigned w, h, page, border_page;
+    };
+    struct Chain {
+        bool small;
+        u32 load, mode1, mode2;  // TL_MODE; TEXMODE1's and 2's components and depth
+        std::vector<Level> levels;
+    };
+    const u32 rgba4 = 0x34E06, rgba8 = 0x34E26, one8 = 0x34E20;
+    const std::vector<Chain> chains = {
+        {false, rgba4, 0x819, 0, {{128, 128, 0, 2}, {64, 64, 3, 3}, {32, 32, 4, 4}, {16, 16, 4, 4}, {8, 8, 4, 4}, {4, 4, 4, 4}, {2, 2, 4, 4}, {1, 1, 4, 4}}},
+        {false, rgba4, 0x819, 0, {{256, 64, 0, 2}, {128, 32, 3, 4}, {64, 16, 5, 5}, {32, 8, 6, 6}, {16, 4, 6, 6}, {8, 2, 6, 6}, {4, 1, 6, 6}}},
+        {false, rgba8, 0x819, 4, {{128, 128, 0, 4}, {64, 64, 5, 6}, {32, 32, 7, 7}, {16, 16, 8, 8}, {8, 8, 8, 8}, {4, 4, 8, 8}, {2, 2, 8, 8}, {1, 1, 8, 8}}},
+        {true, rgba4, 0x819, 0, {{256, 256, 0, 32}, {128, 128, 33, 41}, {64, 64, 42, 44}, {32, 32, 45, 45}, {16, 16, 46, 46}, {8, 8, 46, 46}, {4, 4, 46, 46}, {2, 2, 46, 46}, {1, 1, 46, 46}}},
+        {true, rgba4, 0x819, 0, {{128, 64, 0, 4}, {64, 32, 5, 6}, {32, 16, 7, 7}, {16, 8, 8, 8}, {8, 4, 8, 8}, {4, 2, 8, 8}, {2, 1, 8, 8}, {1, 1, 8, 8}}},
+        {true, one8, 0x401, 4, {{128, 128, 0, 4}, {64, 64, 5, 6}, {32, 32, 7, 7}, {16, 16, 8, 8}, {8, 8, 8, 8}, {4, 4, 8, 8}, {2, 2, 8, 8}, {1, 1, 8, 8}}},
+    };
+    for (const Chain& chain : chains) {
+        ImpactTram tram;
+        if (chain.small) tram.set_1mb();
+        auto value = [](unsigned level, bool border) { return static_cast<u8>((level * 2 + border + 1) % 16 * 0x11); };
+        for (unsigned v = 0; v < chain.levels.size(); ++v) {
+            const Level& at = chain.levels[v];
+            GeTexLoad l;
+            l.mode = chain.load;
+            l.spec = static_cast<u32>(std::countr_zero(at.h)) << 8 | static_cast<u32>(std::countr_zero(at.w)) << 4;
+            l.page = at.page, l.border_page = at.border_page, l.s0 = l.t0 = -1;
+            for (unsigned r = 0; r < at.h + 2; ++r) {
+                std::vector<u8> row(4 * std::size_t{at.w + 2}, value(v, true));
+                if (r > 0 && r <= at.h) std::fill(row.begin() + 4, row.end() - 4, value(v, false));
+                tram.load_line(l, r, row.data(), at.w + 2);
+            }
+        }
+        auto check = [&] {
+            bool good = true;
+            for (unsigned v = 0; v < chain.levels.size(); ++v) {
+                const Level& at = chain.levels[v];
+                GeTexture tx;
+                tx.mode1 = chain.mode1, tx.mode2 = chain.mode2 | 1u << 11 | 1u << 12;  // clamp to border
+                tx.size = static_cast<u32>(std::countr_zero(at.h)) << 4 | static_cast<u32>(std::countr_zero(at.w));
+                tx.pages[0] = at.page, tx.border_pages[0] = at.border_page;
+                for (long t = -1; t <= static_cast<long>(at.h); ++t)
+                    for (long s = -1; s <= static_cast<long>(at.w); ++s) {
+                        const bool border = s < 0 || t < 0 || s == static_cast<long>(at.w) || t == static_cast<long>(at.h);
+                        good &= std::abs(tram.texel(tx, 0, s, t)[0] - value(v, border) / 255.0f) < 1e-4f;
+                    }
+            }
+            return good;
+        };
+        CHECK(check());
+        // IRIX saves and restores the pages of either board as 64-texel rows
+        // of RGBA: 8 bits each with 4 MB, 4 bits packed with 1 MB.
+        const u32 xfr = chain.small ? 0x400088 : 0x400080;
+        const unsigned rows = chain.small ? 32 : 64, pages = chain.levels.back().page + 1;
+        CHECK_EQ(ImpactTram::read_texel_bytes(xfr) * 64 * rows, chain.small ? 4096u : 16384u);
+        GeTexture view;
+        view.mode1 = 0x18, view.mode2 = chain.small ? 0x11800 : 0x11804;
+        GeTexLoad l;
+        l.mode = chain.small ? 0x4006 : 0x4026, l.spec = 0xD60;
+        std::vector<std::vector<u8>> saved;
+        for (unsigned r = 0; r < rows * pages; ++r) saved.push_back(tram.read_raw(view, xfr, r, 64));
+        const std::vector<u8> junk(256, 0x5A);
+        for (unsigned r = 0; r < rows * pages; ++r) tram.load_line(l, r, junk.data(), 64);
+        CHECK(!check());
+        for (unsigned r = 0; r < rows * pages; ++r) {
+            std::vector<u8> texels(256);
+            for (unsigned k = 0; k < 64; ++k) ImpactTram::raw_texel(xfr, &saved[r][k * ImpactTram::read_texel_bytes(xfr)], &texels[4 * k]);
+            tram.load_line(l, r, texels.data(), 64);
+        }
+        CHECK(check());
+    }
+}
+
 // The sampler prepared for a primitive gives what the reference does, to the
 // bit, whatever the texture's layout, filters, wrapping and environment.
 TEST(impact_sampler_matches_the_reference) {
     u32 seed = 12345;
     auto rnd = [&] { return seed = seed * 1664525u + 1013904223u, seed >> 8; };
     auto unit = [&](float lo, float hi) { return lo + (hi - lo) * static_cast<float>(rnd() & 0xFFFF) / 65535.0f; };
-    ImpactTram tram;
-    GeTexLoad l;
-    l.mode = 0x34E26;
-    l.spec = 0x660;  // noise, 64 texels a side
-    for (l.page = 0; l.page < 12; ++l.page)
-        for (unsigned r = 0; r < 64; ++r) {
-            std::vector<u8> row(4 * 64);
-            for (u8& b : row) b = static_cast<u8>(rnd());
-            tram.load_line(l, r, row.data(), 64);
+    for (const bool small : {false, true}) {
+        ImpactTram tram;
+        if (small) tram.set_1mb();
+        GeTexLoad l;
+        l.mode = 0x34E26;
+        l.spec = 0x660;  // noise, 64 texels a side
+        for (l.page = 0; l.page < 12; ++l.page)
+            for (unsigned r = 0; r < 64; ++r) {
+                std::vector<u8> row(4 * 64);
+                for (u8& b : row) b = static_cast<u8>(rnd());
+                tram.load_line(l, r, row.data(), 64);
+            }
+        unsigned wrong = 0;
+        for (unsigned n = 0; n < 4000; ++n) {
+            GeTexture tx;
+            tx.mode1 = rnd() & 0xFFE;
+            tx.mode2 = rnd() & 0x1FFFF;
+            tx.size = (rnd() % 7) | (rnd() % 7) << 4;
+            tx.lod = rnd() % 7;
+            for (unsigned k = 0; k < 7; ++k) tx.pages[k] = rnd() % 10;
+            tx.bcolour_rg = rnd() & 0xFFFFFF;
+            tx.env_rg = rnd() & 0xFFFFFF, tx.env_b = rnd() & 0xFFFFFF;
+            const ImpactSampler sampler(tram, tx);
+            for (unsigned k = 0; k < 16; ++k) {
+                const float s = unit(-3, 3), t = unit(-3, 3), rho = unit(0, 1) < 0.5f ? unit(0.1f, 1) : unit(1, 40);
+                const auto want = tram.sample(tx, s, t, std::log2(rho));
+                float got[4];
+                sampler.sample(got, s, t, rho);
+                const std::array<float, 4> f = {unit(0, 1), unit(0, 1), unit(0, 1), unit(0, 1)};
+                const auto env = ImpactTram::environment(tx, f, want);
+                std::array<float, 4> c = f;
+                sampler.environment(c.data(), got);
+                wrong += std::memcmp(got, want.data(), sizeof got) != 0 || std::memcmp(c.data(), env.data(), sizeof got) != 0;
+            }
         }
-    unsigned wrong = 0;
-    for (unsigned n = 0; n < 4000; ++n) {
-        GeTexture tx;
-        tx.mode1 = rnd() & 0xFFE;
-        tx.mode2 = rnd() & 0x1FFFF;
-        tx.size = (rnd() % 7) | (rnd() % 7) << 4;
-        tx.lod = rnd() % 7;
-        for (unsigned k = 0; k < 7; ++k) tx.pages[k] = rnd() % 10;
-        tx.bcolour_rg = rnd() & 0xFFFFFF;
-        tx.env_rg = rnd() & 0xFFFFFF, tx.env_b = rnd() & 0xFFFFFF;
-        const ImpactSampler sampler(tram, tx);
-        for (unsigned k = 0; k < 16; ++k) {
-            const float s = unit(-3, 3), t = unit(-3, 3), rho = unit(0, 1) < 0.5f ? unit(0.1f, 1) : unit(1, 40);
-            const auto want = tram.sample(tx, s, t, std::log2(rho));
-            float got[4];
-            sampler.sample(got, s, t, rho);
-            const std::array<float, 4> f = {unit(0, 1), unit(0, 1), unit(0, 1), unit(0, 1)};
-            const auto env = ImpactTram::environment(tx, f, want);
-            std::array<float, 4> c = f;
-            sampler.environment(c.data(), got);
-            wrong += std::memcmp(got, want.data(), sizeof got) != 0 || std::memcmp(c.data(), env.data(), sizeof got) != 0;
-        }
+        CHECK_EQ(wrong, 0u);
     }
-    CHECK_EQ(wrong, 0u);
 }
 
 // SET_DATA: a GE memory word libGLcore sets reads back through the state

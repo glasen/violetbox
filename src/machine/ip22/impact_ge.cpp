@@ -877,7 +877,7 @@ bool ImpactGe::run_token(u32 cmd, const u32* d, unsigned n) {
             break;
         case kTexBase:
             // The kernel's texture manager places each context in TRAM
-            // (MgrasPlaceBaseAddr: a run of 16 KB pages out of 256) and
+            // (MgrasPlaceBaseAddr: a run of the 256 pages) and
             // sends the first page here (_MgrasWriteTexBase); libGLcore's
             // pages are relative to it. 0 for contexts without textures.
             s.tex_base = w0 & 0xFF;
@@ -1951,6 +1951,7 @@ void ImpactGe::tex_load(const u32* words, unsigned n) {
     const unsigned comp = raw ? 1 : fl ? 4 : scale > 0 && scale < 1.0f / 1000 ? (scale < 1.0f / 100000 ? 4 : 2) : 1;
     const unsigned n_ext = std::clamp(bpt / comp, 1u, 4u);
     const unsigned nc = ((l.mode >> 1) & 3) + 1;
+    static constexpr std::array<u8, 8> zeros{};
     const bool alpha_class = !raw && ((te_reg(kTexMode1) >> 9) & 7) == 1;
     for (unsigned r = 0; r < h; ++r) {
         for (unsigned k = 0; k < w; ++k) {
@@ -1965,8 +1966,9 @@ void ImpactGe::tex_load(const u32* words, unsigned n) {
                 return at < bytes.size() ? bytes[at] : 0;
             };
             const u8 lum = src(0), alpha = n_ext == 2 || n_ext == 4 ? src(n_ext - 1) : 0xFF;
-            std::array<u8, 4> px;
-            if (raw || n_ext == nc) px = {src(0), src(1), src(2), src(3)};
+            std::array<u8, 4> px{};
+            if (raw) ImpactTram::raw_texel(s.xfrmode, i + bpt <= bytes.size() ? &bytes[i] : zeros.data(), px.data());
+            else if (n_ext == nc) px = {src(0), src(1), src(2), src(3)};
             else if (n_ext == 1 && nc == 1) px = {lum, 0, 0, 0};
             else if (alpha_class && nc == 1) px = {alpha, 0, 0, 0};
             else if (n_ext <= 2 && nc == 4) px = {lum, lum, lum, alpha};
@@ -2002,8 +2004,11 @@ void ImpactGe::tram_restore(const u32* words, unsigned n) {
         const unsigned col = static_cast<unsigned>(k % w), line = static_cast<unsigned>(k / w);
         const unsigned m = static_cast<unsigned>(std::min<std::size_t>(w - col, texels - k));
         std::fill(row.begin(), row.end(), u8{0});
-        for (unsigned j = 0; j < m; ++j)
-            for (unsigned b = 0; b < std::min(bpt, 4u); ++b) row[4 * j + b] = byte((k + j) * bpt + b);
+        for (unsigned j = 0; j < m; ++j) {
+            u8 in[8] = {};
+            for (unsigned b = 0; b < bpt; ++b) in[b] = byte((k + j) * bpt + b);
+            ImpactTram::raw_texel(s.xfrmode, in, &row[4 * std::size_t{j}]);
+        }
         l.s0 = s0 + static_cast<s32>(col);
         raster_.ge_tex_load(l, line, row.data(), m);
         k += m;

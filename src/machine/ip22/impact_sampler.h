@@ -97,24 +97,26 @@ private:
         return i - (static_cast<float>(i) > v);
     }
 
-    const u8* cell(const Level& l, std::size_t s, std::size_t t) const {
-        return tram_ + ((l.base + ((t << l.s_shift) + s) * cell_) & (ImpactTram::kNibbles - 1)) / 2;
+    std::size_t address(const Level& l, std::size_t s, std::size_t t) const {
+        return (l.base + ((t << l.s_shift) + s) * cell_) & (ImpactTram::kNibbles - 1);
     }
 
 #if defined(SG_IMPACT_SSE2)
     // A texel of 8-bit components, all four at once.
     __m128 fetch_bytes(const Level& l, long s, long t) const {
         s32 v;
-        std::memcpy(&v, cell(l, static_cast<std::size_t>(s), static_cast<std::size_t>(t)), 4);
+        std::memcpy(&v, tram_ + std::min(address(l, static_cast<std::size_t>(s), static_cast<std::size_t>(t)) / 2, ImpactTram::kBytes - 4), 4);
         const __m128i zero = _mm_setzero_si128(), b = _mm_cvtsi32_si128(v & byte_mask_);
         return _mm_div_ps(_mm_cvtepi32_ps(_mm_unpacklo_epi16(_mm_unpacklo_epi8(b, zero), zero)), _mm_set1_ps(255.0f));
     }
 #endif
 
     void fetch(float* c, const Level& l, std::size_t s, std::size_t t) const {
-        const u8* p = cell(l, s, t);
+        const std::size_t a = address(l, s, t);
+        const u8* p = tram_ + a / 2;
         u64 v = 0;
-        for (unsigned k = 0; k < cell_ / 2; ++k) v |= u64{p[k]} << (8 * k);
+        for (unsigned k = 0; k < (cell_ + 1) / 2; ++k) v |= u64{p[k]} << (8 * k);
+        v >>= 4 * (a & 1);  // (a cell of one nibble)
         for (unsigned k = 0; k < 4; ++k) c[k] = value_[(v >> shift_[k]) & value_mask_[k]];
     }
 

@@ -57,8 +57,8 @@ bool ram_size_fits(unsigned mb, Board board) {
 namespace {
 
 u64 checked_ram_bytes(const IndyConfig& c) {
-    if (c.board == Board::Indigo2 && c.cpu_core != mips::Core::R4000)
-        throw std::invalid_argument("the Indigo2 takes R4000 and R4400 processor modules");
+    if (c.board == Board::Indigo2 && c.cpu_core == mips::Core::R5000)
+        throw std::invalid_argument("the Indigo2 takes R4000, R4400 and R4600 processor modules");
     if ((c.board == Board::Indigo2R10000) != (c.cpu_core == mips::Core::R10000))
         throw std::invalid_argument("the R10000 fits the R10000 Indigo2 (IP28) only, and that takes nothing else");
     if (!ram_size_fits(c.ram_mb, c.board)) {
@@ -116,7 +116,14 @@ Indy::Indy(const IndyConfig& config)
             gfx_ = std::make_unique<Newport>(scheduler_, config.cpu_hz, Newport::Options{0xA, config.graphics_revision});
         } else {
             if (!full_house(config_.board)) throw std::invalid_argument("IMPACT graphics fit the Indigo2 only");
-            auto impact = std::make_unique<Impact>(scheduler_, config.cpu_hz);
+            const G b = config_.graphics_board;
+            const Impact::Model model = b == G::SolidImpact   ? Impact::kSolid
+                                        : b == G::HighImpact1 ? Impact::kHigh1
+                                        : b == G::HighImpact4 ? Impact::kHigh4
+                                        : b == G::HighImpactAa ? Impact::kHighAa
+                                        : b == G::MaxImpact1  ? Impact::kMaximum1
+                                                              : Impact::kMaximum4;
+            auto impact = std::make_unique<Impact>(scheduler_, config.cpu_hz, model);
             impact->set_bus(&bus_);  // its DMA engine is a GIO bus master
             if (std::string error; config.graphics_gpu && !impact->use_gpu(error))
                 SG_LOG(Warn, "impact", "drawing on the processor: %s", error.c_str());

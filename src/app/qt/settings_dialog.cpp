@@ -112,7 +112,7 @@ QWidget* SettingsDialog::machine_page() {
     console_->setToolTip("Where the PROM and the system show their console, written to the NVRAM at power-on.\n"
                          "A new NVRAM takes it from the second power-on, once the PROM has set it up.");
     select(console_, str(edit_.console));
-    form->addRow(console_label_ = new QLabel("Console"), console_);
+    form->addRow("Console", console_);
     prom_ = new QLabel;
     prom_->setWordWrap(true);
     notes_ = hint({});
@@ -121,7 +121,7 @@ QWidget* SettingsDialog::machine_page() {
 
     connect(machine_, &QComboBox::activated, this, [this] {
         edit_.machine = machine_->currentData().toString().toStdString();
-        make_consistent(edit_, false);
+        make_consistent(edit_, true);
         fill_machine();
     });
     connect(cpu_, &QComboBox::activated, this, [this] {
@@ -138,9 +138,7 @@ QWidget* SettingsDialog::machine_page() {
         fill_machine();
     });
     connect(graphics_, &QComboBox::activated, this, [this] {
-        const std::string board = graphics_->currentData().toString().toStdString();
-        edit_.graphics = !board.empty();
-        if (edit_.graphics) edit_.graphics_board = board;
+        edit_.graphics_board = graphics_->currentData().toString().toStdString();
         fill_machine();
     });
     return page;
@@ -149,33 +147,26 @@ QWidget* SettingsDialog::machine_page() {
 // Each choice limits the next: the machine the processors, memory sizes and
 // graphics boards, the processor its clocks.
 void SettingsDialog::fill_machine() {
-    const ip22::Board board = board_of(edit_);
+    const Platform& platform = platform_of(edit_);
     select(machine_, str(edit_.machine));
     cpu_->clear();
     for (const auto& m : cpu_models())
-        if (m.fits(board)) cpu_->addItem(m.label, QString(m.id));
+        if (m.fits(platform)) cpu_->addItem(m.label, QString(m.id));
     select(cpu_, str(edit_.cpu));
     const CpuModel* model = find_cpu_model(edit_.cpu);
     clock_->clear();
     if (model)
-        for (double mhz : model->mhz(board)) clock_->addItem(QString("%1 MHz").arg(mhz, 0, 'f', 0), mhz);
+        for (double mhz : model->clocks(platform)) clock_->addItem(QString("%1 MHz").arg(mhz, 0, 'f', 0), mhz);
     if (clock_->findData(edit_.cpu_mhz) < 0) clock_->addItem(QString("%1 MHz").arg(edit_.cpu_mhz, 0, 'f', 0), edit_.cpu_mhz);
     select(clock_, edit_.cpu_mhz);
     memory_->clear();
-    for (unsigned mb : ram_sizes(board, model)) memory_->addItem(QString("%1 MB").arg(mb), mb);
+    for (unsigned mb : ram_sizes(platform.board, model)) memory_->addItem(QString("%1 MB").arg(mb), mb);
     select(memory_, edit_.ram_mb);
 
     graphics_->clear();
-    // The Indy takes the Newport, the R10000 Indigo2 IMPACT, the Indigo2 either.
-    if (board != ip22::Board::Indigo2R10000) graphics_->addItem("Newport XL24 (24-bit)", "xl24");
-    if (ip22::full_house(board)) graphics_->addItem("Maximum IMPACT, 4 MB texture memory", "max-impact");
-    graphics_->addItem("None (serial console only)", "");
-    if (edit_.graphics && graphics_->findData(str(edit_.graphics_board)) < 0)
-        edit_.graphics_board = graphics_->itemData(0).toString().toStdString();
-    select(graphics_, edit_.graphics ? str(edit_.graphics_board) : QString(""));
-    graphics_gpu_->setVisible(edit_.graphics && edit_.graphics_board == "max-impact");
-    console_->setVisible(edit_.graphics);
-    console_label_->setVisible(edit_.graphics);
+    for (const char* id : platform.graphics) graphics_->addItem(find_graphics_model(id)->label, QString(id));
+    select(graphics_, str(edit_.graphics_board));
+    graphics_gpu_->setVisible(is_impact(edit_.graphics_board));
     show_prom();
 }
 

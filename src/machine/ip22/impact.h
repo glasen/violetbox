@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Andy Taylor
 // IMPACT graphics in the Indigo2's graphics slot: Maximum IMPACT (two
-// geometry engines, two raster engines on alternate scanlines, 4 MB of
+// geometry engines, two raster engines on alternate scanlines, 1 or 4 MB of
+// texture memory), High IMPACT (one of each engine, 1 or 4 MB; its AA
+// version two geometry engines, 1 MB) and Solid IMPACT (one of each, no
 // texture memory).
 //
 // The board decodes a 1 MB window at the slot base:
@@ -53,7 +55,12 @@ public:
     // The board's three GIO interrupt lines (set_irq_callback's line numbers).
     enum Irq : unsigned { kIrqFifo = 0, kIrqGraphics = 1, kIrqRetrace = 2 };
 
-    Impact(Scheduler& scheduler, double cpu_hz);
+    struct Model {
+        unsigned geometry_engines, raster_engines, tram_mb;
+    };
+    static constexpr Model kSolid{1, 1, 0}, kHigh1{1, 1, 1}, kHigh4{1, 1, 4}, kHighAa{2, 1, 1}, kMaximum1{2, 2, 1}, kMaximum4{2, 2, 4};
+
+    Impact(Scheduler& scheduler, double cpu_hz, Model model = kMaximum4);
     ~Impact() override;
     void reset() override;
     // The board is a GIO bus master: its DMA engine reads and writes system
@@ -354,6 +361,7 @@ private:
 
     Scheduler& scheduler_;
     double cpu_hz_;
+    const Model model_;
     std::array<bool, 3> line_{};
 
     std::vector<u32> ucode_;              // HQ3 microcode RAM

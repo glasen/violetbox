@@ -68,13 +68,15 @@ bool pixel_type_ci(u32 pp1) { return ((pp1 >> 8) & 7) >= 4; }  // PP1FILLMODE pi
 
 }  // namespace
 
-Impact::Impact(Scheduler& scheduler, double cpu_hz)
+Impact::Impact(Scheduler& scheduler, double cpu_hz, Model model)
     : scheduler_(scheduler),
       cpu_hz_(cpu_hz),
+      model_(model),
       ucode_(kUcodeWords),
       priv_(kPrivSize / 4),
       retrace_timer_(scheduler, [this] { retrace(); }),
       retrace_end_timer_(scheduler, [this] { set_line(kIrqRetrace, false); }) {
+    if (model_.tram_mb == 1) tram_.set_1mb();
     for (unsigned e = 0; e < 2; ++e) {
         pixels_own_[e].assign(std::size_t{kPages} * kTileWidth * kTileRows, 0);
         pixmem_[e] = pixels_own_[e];
@@ -135,12 +137,19 @@ void Impact::reset() {
     vc3_.index = 0;
     vc3_.regs.fill(0);
     std::fill(vc3_.sram.begin(), vc3_.sram.end(), 0);
-    // Board version (DCB device 9): the second raster board at revision 0,
-    // four TRAMs (4 MB) on each raster board; two GEs.
-    board_version_[0] = 0x0A, board_version_[1] = 0x02;
+    // Board version (DCB device 9), as the PROM reads it. CRS 0: log2 of the
+    // texture memory in MB on the first raster board (bits 1:0) and on the
+    // second (3:2), the second's revision (6:4; 7: not fitted). CRS 1: the
+    // GEs (1:0), and the kind of board (6:5; 1: Solid IMPACT, which has one
+    // raster engine and no texture memory whatever CRS 0 says).
+    {
+        const unsigned tram = model_.tram_mb == 0 ? 3 : model_.tram_mb == 4 ? 2 : 0;
+        board_version_[0] = static_cast<u8>(tram | (model_.raster_engines == 2 ? tram << 2 : 0x7C));
+        board_version_[1] = static_cast<u8>(model_.geometry_engines | (model_.tram_mb == 0 ? 1u << 5 : 0));
+    }
     board_version_written_ = 0;
     rss_.fill(0);
-    rss_[kDrbSize] = 0x31E | 1u << 6;  // the PROM's 1280x1024 layout, two engines
+    rss_[kDrbSize] = 0x31E | (model_.raster_engines - 1) << 6;  // the PROM's 1280x1024 layout
     rss_[kDrbPointers] = 0xC8240;
     stipple_ = Stipple{};
     for (auto& m : pixmem_) std::fill(m.begin(), m.end(), 0);
@@ -778,7 +787,7 @@ void Impact::eram_pass_through(u32 cmd, const u32* data, unsigned words) {
         case 0x0FD: eram_in_.emplace(); return;
         case 0x0FB: {
             if (!eram_write_ge_) {
-                const unsigned ge = eram_write_ge0_ == a0;
+                const unsigned ge = model_.geometry_engines == 2 && eram_write_ge0_ == a0;
                 if (ge == 0) eram_write_ge0_ = a0;
                 else eram_write_ge0_.reset();
                 eram_write_ge_ = ge;
@@ -795,7 +804,7 @@ void Impact::eram_pass_through(u32 cmd, const u32* data, unsigned words) {
             eram_write_ge_.reset();
             return;
         default: {  // 0x0FC: read
-            const unsigned ge = eram_read_ge0_ == std::pair<u32, u32>{a0 + 1, a1};
+            const unsigned ge = model_.geometry_engines == 2 && eram_read_ge0_ == std::pair<u32, u32>{a0 + 1, a1};
             if (ge == 0) eram_read_ge0_ = std::pair<u32, u32>{a0, a1};
             else eram_read_ge0_.reset();
             const u32 addr = std::min(a0 + ge, kEramWords), n = std::min(a1, kEramWords - addr);
@@ -1702,7 +1711,7 @@ void Impact::te_load_bytes(const std::vector<u8>& bytes) {
         const unsigned n = static_cast<unsigned>(std::min<std::size_t>(w - col, (in.size() - at) / bpt));
         row.assign(std::size_t{n} * 4, 0);
         for (unsigned k = 0; k < n; ++k)
-            std::copy_n(in.begin() + static_cast<std::ptrdiff_t>(at + std::size_t{k} * bpt), std::min(bpt, 4u), row.begin() + 4 * k);
+            ImpactTram::raw_texel(rss_[kXfrMode], &in[at + std::size_t{k} * bpt], &row[4 * std::size_t{k}]);
         l.s0 = s0 + static_cast<s32>(col);
         load_texels(l, line, row.data(), n);
         at += std::size_t{n} * bpt;

@@ -33,7 +33,7 @@ constexpr KnownProm kKnown[] = {
     {0xBFE2AA8Bu, 524288, "ip20", "070-8116-004", "4.0.5D Rev A", 1, false, false, true},
     {0x695355EFu, 524288, "ip20", "070-8116-005", "4.0.5G Rev B", 2, false, false, true},
     {0xAE5ECD08u, 524288, "ip22", "070-1367-002", "5.1 Rev B", 1, false, false, true},
-    {0x54460C16u, 524288, "ip22", "070-1367-012", "5.3 Rev E", 2, false, false, true},
+    {0x54460C16u, 524288, "ip22", "070-1367-012", "5.3 Rev E", 2, true, false, true},
     {0xF5E41008u, 524288, "ip24", "070-9101-005", "5.1.2 Rev B4", 1, false, false, false},
     {0x70D8D1B1u, 524288, "ip24", "070-9101-007", "5.0 Rev B6", 2, true, false, false},
     {0xEE0B55C4u, 524288, "ip24", "070-9101-008", "5.3 Rev B7", 3, true, false, true},
@@ -122,6 +122,7 @@ PromImage identify_prom(const std::string& path) {
             p.system = k.system, p.part = k.part, p.version = k.version;
             p.rank = 100 + k.rank;  // a known dump ranks above an unknown one of its release
             p.r4600 = k.r4600, p.r5000 = k.r5000, p.headless = k.headless;
+            p.impact = p.system == "ip28" || (p.system == "ip22" && k.r4600);
             p.byte_swapped = swapped;
             return p;
         }
@@ -132,7 +133,10 @@ PromImage identify_prom(const std::string& path) {
         if (!version_string(swapped ? swap_pairs(data) : data, p.version, p.system, r5000)) continue;
         p.rank = rank_of(p.version);
         p.r5000 = r5000;
-        p.r4600 = r5000 || p.rank >= 50;  // R4600 support arrived with 5.0 Rev B6
+        // R4600 support arrived with 5.0 Rev B6 on the Indy; on the Indigo2 it
+        // came after 5.1 Rev B (1993), as IMPACT graphics did.
+        p.r4600 = r5000 || p.rank >= (p.system == "ip22" ? 53 : 50);
+        p.impact = p.system == "ip28" || (p.system == "ip22" && p.rank >= 53);
         p.headless = p.system != "ip24" || p.rank >= 53;
         p.byte_swapped = swapped;
         break;
@@ -188,7 +192,12 @@ bool prom_fits(const PromImage& p, const Settings& s, std::string& why) {
         return false;
     }
     if (cpu && cpu->core == mips::Core::R4600 && !p.r4600) {
-        why = name + " (" + p.version + ") predates the R4600: it needs 5.0 Rev B6 (070-9101-007) or later";
+        why = name + " (" + p.version + ") predates the R4600: it needs " +
+              (board == ip22::Board::Indy ? "5.0 Rev B6 (070-9101-007)" : "5.3 Rev E (070-1367-012)") + " or later";
+        return false;
+    }
+    if (s.graphics && is_impact(s.graphics_board) && !p.impact) {
+        why = name + " (" + p.version + ") predates IMPACT graphics: it needs 5.3 Rev E (070-1367-012) or later";
         return false;
     }
     if (!s.graphics && !p.headless) {
@@ -227,7 +236,7 @@ bool select_prom(const Settings& s, PromImage& out, std::string& error) {
     const std::string system = prom_system(board_of(s));
     error = std::string("no ") + system_name(system) + " boot PROM for this configuration in " + folder +
             ": put a dump there, such as " +
-            (system == "ip22"   ? "ip22prom.070-1367-002.bin"
+            (system == "ip22"   ? "ip22prom.070-1367-012.bin"
              : system == "ip28" ? "ip28prom.070-1477-002.bin"
                                 : "ip24prom.070-9101-011.bin");
     for (const std::string& u : unsuitable) error += "\n  (" + u + ")";
