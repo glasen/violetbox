@@ -51,6 +51,7 @@ public:
     enum Irq : unsigned { kIrqFifo = 0, kIrqGraphics = 1, kIrqRetrace = 2 };
 
     Impact(Scheduler& scheduler, double cpu_hz);
+    ~Impact() override;
     void reset() override;
     // The board is a GIO bus master: its DMA engine reads and writes system
     // memory through `bus`.
@@ -225,17 +226,26 @@ private:
     struct Triangle;
     u64 triangle_rows(const Triangle& tri, int ya, int yb);
     // Triangles are collected and drawn many at a time, their rows shared
-    // out among threads: a small one is not worth waking them for. Whatever
-    // looks at or changes pixel memory, depth, clip IDs, texture memory or
-    // the buffers' layout calls settle() first, so that nothing can tell.
+    // out among threads: a small one is not worth waking them for. Batches
+    // and clears are drawn in order by a thread of their own while the
+    // machine runs on. Whatever looks at or changes pixel memory, depth,
+    // clip IDs, texture memory or the buffers' layout calls settle() first,
+    // which waits for all of it, so that nothing can tell. The drawing
+    // thread itself never may.
     bool rows_apart(int fx, int fy) const;
     struct Batch;
-    struct BatchDelete {
-        void operator()(Batch* b) const;
+    struct Drawer;
+    struct DrawerDelete {
+        void operator()(Drawer* d) const;
     };
-    void draw_batch();
+    Drawer& drawer();
+    void submit();  // hands the batch over to be drawn
+    void draw(const Batch& b, u64& drawn);
+    u64 clear_colour(const GeDraw& d, u32 colour);
+    void clear_zst(const GeDraw& d, u32 v, u32 m);
+    void finish_drawing();
     void settle() {
-        if (batched_) draw_batch();
+        if (unsettled_) finish_drawing();
     }
     void settle() const { const_cast<Impact*>(this)->settle(); }
     bool gl_clear_rect(const GeDraw& d, int& x0, int& x1, int& y0, int& y1) const;
@@ -443,8 +453,8 @@ private:
     static constexpr unsigned kFbSize = 2048;
     std::vector<u8> cid_ = std::vector<u8>(kFbSize * kFbSize);
     ImpactTram tram_;
-    std::unique_ptr<Batch, BatchDelete> batch_;
-    unsigned batched_ = 0;  // triangles in it, not drawn yet
+    std::unique_ptr<Drawer, DrawerDelete> drawer_;
+    bool unsettled_ = false;  // there may be drawing not done yet
     std::vector<u32> zst_;  // depth (23:0) and stencil (31:24) a framebuffer pixel, made on first use
     std::optional<std::array<u32, 0x400>> gl_saved_rss_;  // the X server's raster registers during a GL pixel operation
     unsigned gl_read_zst_ = 0;  // a GL read of the depth (1) or stencil (2) buffer is armed

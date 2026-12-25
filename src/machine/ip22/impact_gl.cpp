@@ -10,7 +10,10 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <condition_variable>
+#include <mutex>
 #include <optional>
+#include <thread>
 #include <utility>
 
 #include "core/worker_pool.h"
@@ -214,6 +217,10 @@ void share_rows(int y0, int y1, int width, bool apart, Rows rows) {
 constexpr double kSharedWork = 4000, kTriangleWork = 60;
 // A batch is drawn when it holds this many triangles or drawing states.
 constexpr unsigned kBatchTriangles = 1024, kBatchStates = 64;
+// Batches that may wait or be drawn at once, the one being filled included,
+// and the work that is handed over early when the drawing thread has none.
+constexpr unsigned kBatches = 6;
+constexpr double kEarlyWork = 16000;
 
 }  // namespace
 
@@ -531,8 +538,11 @@ u64 Impact::triangle_rows(const Triangle& tri, int ya, int yb) {
 }
 
 // The triangles waiting to be drawn, in order, and the states they are drawn
-// with: consecutive ones mostly share theirs, worked out once.
+// with: consecutive ones mostly share theirs, worked out once. Or a clear.
 struct Impact::Batch {
+    enum class Kind { Triangles, ClearColour, ClearZst } kind = Kind::Triangles;
+    GeDraw clear;  // the state of a clear, its value and (depth, stencil) mask
+    u32 value = 0, mask = 0;
     struct State {
         GeDraw d;
         StorePlan plan;
@@ -550,9 +560,25 @@ struct Impact::Batch {
     std::vector<State> states = std::vector<State>(kBatchStates);
     std::vector<Item> items = std::vector<Item>(kBatchTriangles);
     std::vector<Rows> rows = std::vector<Rows>(kBatchTriangles);
-    unsigned state_count = 0;
+    unsigned count = 0, state_count = 0;
     int first = 0, last = 0;  // framebuffer rows of all of them
     double work = 0;
+    void restart() { kind = Kind::Triangles, count = state_count = 0, work = 0; }
+};
+
+// The drawing thread and its queue: a ring of batches, of which it draws
+// [done, queued) in order and the machine's thread fills the one at `queued`.
+struct Impact::Drawer {
+    std::array<Batch, kBatches> ring;
+    std::mutex mutex;
+    std::condition_variable work, finished;
+    u64 queued = 0;             // written by the machine's thread, with the mutex held
+    std::atomic<u64> done{0};   // by the drawing thread, likewise
+    std::atomic<u64> drawn{0};  // pixels, not in pixels_drawn_ yet
+    bool quit = false;
+    std::thread thread;  // none on a host with a single processor
+    Batch& filling() { return ring[queued % kBatches]; }
+    bool idle() const { return done.load(std::memory_order_acquire) == queued; }
 };
 
 // Whether framebuffer rows up to `fy`, as far as column `fx`, are in different
@@ -564,34 +590,98 @@ bool Impact::rows_apart(int fx, int fy) const {
     return static_cast<unsigned>(fx) < tiles * kTileWidth && (static_cast<unsigned>(fy) >> two) / kTileRows * tiles + tiles <= kPages;
 }
 
-void Impact::BatchDelete::operator()(Batch* b) const { delete b; }
+Impact::~Impact() { drawer_.reset(); }  // while what it draws into is still there
 
-void Impact::draw_batch() {
-    Batch& b = *batch_;
-    const unsigned n = std::exchange(batched_, 0);
+void Impact::DrawerDelete::operator()(Drawer* d) const {
+    if (d->thread.joinable()) {
+        {
+            std::lock_guard<std::mutex> lock(d->mutex);
+            d->quit = true;
+        }
+        d->work.notify_one();
+        d->thread.join();
+    }
+    delete d;
+}
+
+Impact::Drawer& Impact::drawer() {
+    if (drawer_) return *drawer_;
+    drawer_.reset(new Drawer);
+    if (std::thread::hardware_concurrency() == 1) return *drawer_;
+    drawer_->thread = std::thread([this, &q = *drawer_] {
+        std::unique_lock<std::mutex> lock(q.mutex);
+        for (;;) {
+            q.work.wait(lock, [&] { return q.quit || q.done != q.queued; });
+            if (q.quit) return;
+            const Batch& b = q.ring[q.done % kBatches];
+            lock.unlock();
+            u64 drawn = 0;
+            draw(b, drawn);
+            q.drawn += drawn;
+            lock.lock();
+            q.done.store(q.done + 1, std::memory_order_release);
+            q.finished.notify_one();
+        }
+    });
+    return *drawer_;
+}
+
+void Impact::draw(const Batch& b, u64& drawn) {
+    if (b.kind == Batch::Kind::ClearColour) drawn += clear_colour(b.clear, b.value);
+    else if (b.kind == Batch::Kind::ClearZst) clear_zst(b.clear, b.value, b.mask);
+    if (b.kind != Batch::Kind::Triangles || !b.count) return;
     // The framebuffer rows [ya, yb] of every triangle, in order.
-    auto draw = [&](int ya, int yb) {
-        u64 drawn = 0;
-        for (unsigned i = 0; i < n; ++i) {
+    auto rows = [&](int ya, int yb) {
+        u64 n = 0;
+        for (unsigned i = 0; i < b.count; ++i) {
             if (b.rows[i].first > yb || b.rows[i].last < ya) continue;
             const Triangle& t = *b.items[i].tri;
-            drawn += triangle_rows(t, std::max(b.items[i].ya, ya - t.oy), std::min(b.items[i].yb, yb - t.oy));
+            n += triangle_rows(t, std::max(b.items[i].ya, ya - t.oy), std::min(b.items[i].yb, yb - t.oy));
         }
-        return drawn;
+        return n;
     };
     if (b.work < kSharedWork) {
-        pixels_drawn_ += draw(b.first, b.last);
-    } else {
-        std::atomic<u64> drawn{0};
-        WorkerPool::shared().run(static_cast<unsigned>(b.last - b.first + 1), [&](unsigned first, unsigned last) {
-            drawn += draw(b.first + static_cast<int>(first), b.first + static_cast<int>(last) - 1);
-        });
-        pixels_drawn_ += drawn;
+        drawn += rows(b.first, b.last);
+        return;
     }
-    b.work = 0;
-    // The last state may go on into the next batch, but texture memory is
-    // free to change: its sampler is made again.
-    b.state_count = 0;
+    std::atomic<u64> total{0};
+    WorkerPool::shared().run(static_cast<unsigned>(b.last - b.first + 1), [&](unsigned first, unsigned last) {
+        total += rows(b.first + static_cast<int>(first), b.first + static_cast<int>(last) - 1);
+    });
+    drawn += total;
+}
+
+void Impact::submit() {
+    Drawer& q = *drawer_;
+    unsettled_ = true;
+    if (!q.thread.joinable()) {
+        draw(q.filling(), pixels_drawn_);
+        q.filling().restart();
+        return;
+    }
+    {
+        std::unique_lock<std::mutex> lock(q.mutex);
+        ++q.queued;
+        q.work.notify_one();
+        q.finished.wait(lock, [&] { return q.queued - q.done < kBatches; });
+    }
+    q.filling().restart();
+    pixels_drawn_ += q.drawn.exchange(0);
+}
+
+void Impact::finish_drawing() {
+    Drawer& q = *drawer_;
+    unsettled_ = false;
+    if (!q.idle()) {
+        if (q.filling().count) submit();
+        std::unique_lock<std::mutex> lock(q.mutex);
+        q.finished.wait(lock, [&] { return q.done == q.queued; });
+        unsettled_ = false;
+    } else if (q.filling().count) {  // nothing to wait for: drawn here
+        draw(q.filling(), pixels_drawn_);
+    }
+    q.filling().restart();
+    pixels_drawn_ += q.drawn.exchange(0);
 }
 
 // Triangles: pixel centres inside, edges shared by two triangles drawn once
@@ -621,15 +711,19 @@ void Impact::ge_triangle(const GeDraw& d, const GeVertex& a, const GeVertex& b, 
     }
     if (ya > yb || xa > xb) return;
 
-    if (!batch_) batch_.reset(new Batch);
-    Batch& q = *batch_;
-    if (batched_ == kBatchTriangles) settle();
+    Drawer& queue = drawer();
     const auto same = [&d](const GeDraw& last) { return d.serial && last.serial ? d.serial == last.serial : d == last; };
-    if (!q.state_count || !same(q.states[q.state_count - 1].d)) {
-        const StorePlan plan = store_plan(gl_target(d));
+    if (queue.filling().count == kBatchTriangles) submit();
+    const bool same_state = queue.filling().state_count && same(queue.filling().states[queue.filling().state_count - 1].d);
+    StorePlan plan;
+    if (!same_state) {
+        plan = store_plan(gl_target(d));
         // Buffers at different pages may overlay one another's rows.
-        if (q.state_count == kBatchStates || (batched_ && (plan.puts != 1 || plan.page[0] != q.states[0].plan.page[0]))) settle();
-        if (!batched_) q.state_count = 0;
+        const Batch& last = queue.filling();
+        if (last.state_count == kBatchStates || (last.count && (plan.puts != 1 || plan.page[0] != last.states[0].plan.page[0]))) submit();
+    }
+    Batch& q = queue.filling();
+    if (!same_state) {
         Batch::State& s = q.states[q.state_count++];
         s.d = d;
         s.plan = plan;
@@ -639,9 +733,9 @@ void Impact::ge_triangle(const GeDraw& d, const GeVertex& a, const GeVertex& b, 
     }
     Batch::State& s = q.states[q.state_count - 1];
     const bool apart = s.shareable && rows_apart(xb + ox, yb + oy);
-    if (!apart) settle();
+    if (!apart) settle();  // (a batch with something in it may be another now, but this one's state is still there)
     if ((d.stencil || d.depth_test) && zst_.empty()) zst_at(0, 0);  // made here, not by the rows
-    Batch::Item& item = q.items[batched_];
+    Batch::Item& item = q.items[apart ? q.count : 0];
     item.v = {a, b, c};
     if (area < 0) std::swap(item.v[1], item.v[2]);
     item.ya = ya, item.yb = yb;
@@ -658,15 +752,17 @@ void Impact::ge_triangle(const GeDraw& d, const GeVertex& a, const GeVertex& b, 
     }
     if (!apart) {  // on its own, here
         pixels_drawn_ += triangle_rows(tri, ya, yb);
-        q.state_count = 0;
+        q.restart();
         return;
     }
     const double box = static_cast<double>(xb - xa + 1) * (yb - ya + 1);
-    q.rows[batched_] = {ya + oy, yb + oy};
-    q.first = batched_ ? std::min(q.first, ya + oy) : ya + oy;
-    q.last = batched_ ? std::max(q.last, yb + oy) : yb + oy;
+    q.rows[q.count] = {ya + oy, yb + oy};
+    q.first = q.count ? std::min(q.first, ya + oy) : ya + oy;
+    q.last = q.count ? std::max(q.last, yb + oy) : yb + oy;
     q.work += kTriangleWork + std::min(static_cast<double>(tri.A) / 2, box) * (d.tex.on ? 4 : 1);
-    ++batched_;
+    ++q.count;
+    unsettled_ = true;
+    if (q.work >= kEarlyWork && queue.idle()) submit();
 }
 
 // Lines: along the major axis, the pixels whose centres lie in [start, end)
@@ -889,12 +985,12 @@ bool Impact::gl_clear_rect(const GeDraw& d, int& x0, int& x1, int& y0, int& y1) 
 }
 
 void Impact::ge_clear_colour(const GeDraw& d, u32 colour) {
-    settle();
     int x0, x1, y0, y1;
     if (!gl_clear_rect(d, x0, x1, y0, y1)) return;
     const StorePlan plan = store_plan(gl_target(d));
     ++display_version_;
     if (plan.overlay || plan.unhandled) {
+        settle();
         for (int fy = y0; fy <= y1; ++fy) {
             int a = x0, b = x1;
             if (!mask_span(d, fy, a, b)) continue;
@@ -904,6 +1000,19 @@ void Impact::ge_clear_colour(const GeDraw& d, u32 colour) {
         }
         return;
     }
+    if (drawer().filling().count) submit();
+    Batch& b = drawer_->filling();
+    b.kind = Batch::Kind::ClearColour;
+    b.clear = d;
+    b.value = colour;
+    submit();
+}
+
+// The clears themselves, on the drawing thread; the pixels written.
+u64 Impact::clear_colour(const GeDraw& d, u32 colour) {
+    int x0, x1, y0, y1;
+    gl_clear_rect(d, x0, x1, y0, y1);
+    const StorePlan plan = store_plan(gl_target(d));
     std::atomic<u64> drawn{0};
     share_rows(y0, y1, x1 - x0 + 1, plan.puts == 1 && rows_apart(x1, y1), [&](int first, int last) {
         u64 count = 0;
@@ -941,16 +1050,26 @@ void Impact::ge_clear_colour(const GeDraw& d, u32 colour) {
         }
         drawn += count;
     });
-    pixels_drawn_ += drawn;
+    return drawn;
 }
 
 void Impact::ge_clear_zst(const GeDraw& d, bool depth, u32 value, u32 mask) {
-    settle();
     int x0, x1, y0, y1;
     if (!gl_clear_rect(d, x0, x1, y0, y1)) return;
-    const u32 m = depth ? mask & 0xFFFFFF : (mask & 0xFF) << 24;
-    const u32 v = depth ? value & 0xFFFFFF : (value & 0xFF) << 24;
-    zst_at(0, 0);  // made here, not by the rows
+    if (zst_.empty()) zst_at(0, 0);  // made here, not by the drawing thread
+    if (drawer().filling().count) submit();
+    Batch& b = drawer_->filling();
+    b.kind = Batch::Kind::ClearZst;
+    b.clear = d;
+    b.mask = depth ? mask & 0xFFFFFF : (mask & 0xFF) << 24;
+    b.value = depth ? value & 0xFFFFFF : (value & 0xFF) << 24;
+    submit();
+}
+
+// `v` where `m` has bits set, in the buffer's own layout.
+void Impact::clear_zst(const GeDraw& d, u32 v, u32 m) {
+    int x0, x1, y0, y1;
+    gl_clear_rect(d, x0, x1, y0, y1);
     share_rows(y0, y1, x1 - x0 + 1, true, [&](int first, int last) {
         for (int fy = first; fy <= last; ++fy) {
             int a = x0, b = x1;
