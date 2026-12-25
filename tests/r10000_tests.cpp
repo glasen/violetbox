@@ -146,6 +146,89 @@ TEST(r10000_duplicate_tlb_entries_are_invalidated_and_set_ts) {
     CHECK(!(t.cpu.cp0_read(cop0::Status) & sr::TS));
 }
 
+// Random TLB writes (page sizes, address spaces, global, invalid, clean and
+// overlapping entries) between fetches, loads and stores in kernel,
+// supervisor and user mode: each must go where a plain walk over the TLB's
+// entries says, whatever translations the soft TLB still holds.
+TEST(tlb_random_replacement_never_leaves_a_stale_translation) {
+    for (const bool r10k : {false, true}) {
+        Rig t(r10k ? r10000() : R4000::Options{}, 0);
+        constexpr u32 kPage = 0x1000, kFirstFrame = 0x100000;
+        for (u32 pa = kFirstFrame; pa < t.ram.size(); pa += kPage) {
+            store_be<u32>(&t.ram[pa], pa);
+            store_be<u32>(&t.ram[pa + 0x100], LW(t1, 0, t0));
+            store_be<u32>(&t.ram[pa + 0x104], SW(t2, 0, t0));
+        }
+        t.load({TLBWI}, 0x3000);
+        u32 seed = r10k ? 77 : 33;
+        auto random = [&seed](u32 n) {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            return seed % n;
+        };
+        // Few enough pages for hits and overlaps; the high bit shares soft-TLB slots.
+        auto address = [&] { return random(0x80) * kPage + (random(6) ? 0 : 0x1000000) + (random(12) ? 0 : 0x40000000); };
+        // What the access does: 0 and `pa`, or the exception (and whether a refill).
+        struct Result {
+            unsigned exc = 0;
+            bool refill = false;
+            u32 pa = 0;
+        };
+        auto walk = [&](u32 va, u32 asid, bool store) {
+            for (unsigned i = 0; i < t.cpu.tlb_entries(); ++i) {
+                const TlbEntry& e = t.cpu.tlb_entry(i);
+                if (!e.present || ((va ^ e.hi) & ~e.mask & 0xFFFFE000u) || (!e.global && (e.hi & 0xFF) != asid)) continue;
+                const u32 page = static_cast<u32>(((e.mask | 0x1FFF) + 1) >> 1);
+                const u64 lo = e.lo[va & page ? 1 : 0];
+                if (!(lo & 2)) return Result{static_cast<unsigned>(store ? Exc::TLBS : Exc::TLBL), false, 0};
+                if (store && !(lo & 4)) return Result{static_cast<unsigned>(Exc::Mod), false, 0};
+                return Result{0, false, (static_cast<u32>((lo >> 6) << 12) & ~(page - 1)) | (va & (page - 1))};
+            }
+            return Result{static_cast<unsigned>(store ? Exc::TLBS : Exc::TLBL), true, 0};
+        };
+        unsigned wrong = 0, done = 0, faults = 0;
+        for (unsigned n = 0; n < 60000; ++n) {
+            if (random(4) == 0) {
+                t.cpu.cp0_write(cop0::Status, 0);
+                t.cpu.cp0_write(cop0::Index, random(t.cpu.tlb_entries()));
+                t.cpu.cp0_write(cop0::PageMask, ((u32{1} << (2 * random(4))) - 1) << 13);
+                t.cpu.cp0_write(cop0::EntryHi, (address() & ~0x1FFFu) | random(3));
+                const u32 global = random(4) == 0;
+                for (const unsigned reg : {cop0::EntryLo0, cop0::EntryLo1}) {
+                    const u32 frame = kFirstFrame / kPage + random(static_cast<u32>(t.ram.size()) / kPage - kFirstFrame / kPage);
+                    t.cpu.cp0_write(reg, (frame << 6) | (3u << 3) | (random(6) ? 4u : 0u) | (random(8) ? 2u : 0u) | global);
+                }
+                t.cpu.set_pc(0xFFFFFFFF80003000ull);
+                t.steps(1);
+                continue;
+            }
+            const u32 asid = random(3), mode = random(3), va = address(), code = address() + 0x100;
+            const bool store = random(2);
+            t.cpu.cp0_write(cop0::EntryHi, asid);
+            t.cpu.cp0_write(cop0::Status, mode << 3);
+            t.cpu.gpr[t0] = va;
+            t.cpu.gpr[t2] = 0x80000000u + n;
+            t.cpu.set_pc(code + (store ? 4 : 0));
+            Result want = walk(code, asid, false);
+            if (!want.exc) want = walk(va, asid, store);
+            const u32 loaded = want.exc || store ? 0 : load_be<u32>(&t.ram[want.pa]);
+            t.steps(1);
+            bool ok;
+            if (want.exc)
+                ok = t.exc_code() == want.exc && t.cpu.pc == (want.refill ? 0xFFFFFFFF80000000ull : kGeneralVector);
+            else
+                ok = t.cpu.pc == code + (store ? 8 : 4) &&
+                     (store ? load_be<u32>(&t.ram[want.pa]) == 0x80000000u + n : static_cast<u32>(t.cpu.gpr[t1]) == loaded);
+            wrong += !ok;
+            ++done;
+            faults += want.exc != 0;
+        }
+        CHECK_EQ(wrong, 0u);
+        CHECK(faults > done / 10 && faults < done * 9 / 10);  // both kinds of outcome are exercised
+    }
+}
+
 TEST(r10000_xkphys_takes_40_bit_addresses_and_the_uncached_attribute) {
     Rig t;
     store_be<u32>(&t.ram[0x1800], 0x5A5A5A5Au);

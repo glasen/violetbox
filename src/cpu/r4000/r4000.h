@@ -124,6 +124,7 @@ struct TlbEntry {
     u64 lo[2] = {0, 0};
     bool global = false;
     bool present = true;  // false: matches nothing (beyond the TLB's size, or invalidated by an R10000 TLB write)
+    u16 cached = 0;       // soft-TLB tables that may hold translations made from it (bit mode * 3 + access)
 };
 
 class R4000 {
@@ -516,7 +517,7 @@ private:
     template <Access A>
     bool lookup(u64 vaddr, u8*& host, u64& paddr);
     void flush_fast_tlb();
-    void flush_fast_tlb_entry(const TlbEntry& e);
+    void flush_fast_tlb_entry(TlbEntry& e);
     void narrow_addressing(u32 cleared);
     void update_mode();
     bool ops64_enabled() const;
@@ -762,6 +763,12 @@ private:
     bool llbit_ = false;
     u64 random_base_ = 0;
     std::array<TlbEntry, kTlbEntries> tlb_{};
+    // R10000, where no two entries match the same address: the entry that
+    // last matched in each 8 KiB pair of pages (hashed), tried first.
+    static constexpr unsigned kTlbHints = 1024;
+    std::array<u8, kTlbHints> tlb_hint_{};
+    static unsigned tlb_hint_slot(u64 vaddr) { return static_cast<unsigned>(vaddr >> 13) & (kTlbHints - 1); }
+    TlbEntry* tlb_match_ = nullptr;  // the entry the last successful tlb_lookup used; null: unmapped space
 
     // Cache tag arrays (no data is cached; tags exist for CACHE-instruction
     // diagnostics and size probing).

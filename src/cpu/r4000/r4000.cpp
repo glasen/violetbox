@@ -1138,11 +1138,16 @@ void R4000::narrow_addressing(u32 cleared) {
     }
 }
 
-// Drops the soft-TLB slots a TLB entry's pages can occupy (in every mode).
+// Drops the soft-TLB slots a TLB entry's pages can occupy, in the tables
+// that got translations from it (IRIX replaces entries 100000 times a
+// second and more, so going through all twelve tables shows).
 // Slots are indexed by the low bits of the 4 KiB page number, which the
 // entry determines whatever the upper address bits are; anything else
 // sharing those slots is merely re-translated.
-void R4000::flush_fast_tlb_entry(const TlbEntry& e) {
+void R4000::flush_fast_tlb_entry(TlbEntry& e) {
+    const unsigned cached = e.cached;
+    e.cached = 0;
+    if (!cached) return;
     const u64 span = (e.mask | 0x1FFF) + 1;  // both pages of the pair
     const u64 pages = span >> 12;
     if (pages >= kFastEntries) {
@@ -1150,10 +1155,10 @@ void R4000::flush_fast_tlb_entry(const TlbEntry& e) {
         return;
     }
     const u64 first = (e.hi >> 12) & ~(pages - 1);
-    for (u64 p = 0; p < pages; ++p) {
-        const unsigned slot = static_cast<unsigned>((first + p) & (kFastEntries - 1));
-        for (auto& mode : fast_)
-            for (auto& table : mode) table[slot] = FastEntry{};
+    for (unsigned t = 0; t < kNumModes * 3; ++t) {
+        if (!(cached & (1u << t))) continue;
+        auto& table = fast_[t / 3][t % 3];
+        for (u64 p = 0; p < pages; ++p) table[(first + p) & (kFastEntries - 1)] = FastEntry{};
     }
 }
 
@@ -1241,10 +1246,16 @@ bool R4000::translate(u64 vaddr, Access acc, u64& paddr) {
 template <bool kRaise>
 bool R4000::tlb_lookup(u64 vaddr, Access acc, bool xtlb, u64& paddr) {
     const u64 asid = entryhi_ & 0xFF;
-    for (const TlbEntry& e : tlb_) {
-        if (((vaddr ^ e.hi) & vpn2_mask_ & ~e.mask) != 0 || !e.present) continue;
-        if (!e.global && (e.hi & 0xFF) != asid) continue;
-
+    auto matches = [&](const TlbEntry& e) {
+        return ((vaddr ^ e.hi) & vpn2_mask_ & ~e.mask) == 0 && e.present && (e.global || (e.hi & 0xFF) == asid);
+    };
+    u8& hint = tlb_hint_[tlb_hint_slot(vaddr)];
+    unsigned i = hint;
+    if (!r10k_ || !matches(tlb_[i]))
+        for (i = 0; i < tlb_entries_ && !matches(tlb_[i]);) ++i;
+    if (i < tlb_entries_) {
+        TlbEntry& e = tlb_[i];
+        if constexpr (kRaise) hint = static_cast<u8>(i);
         const u64 offset_mask = (e.mask >> 1) | 0xFFF;
         const u64 entry_lo = e.lo[(vaddr & (offset_mask + 1)) ? 1 : 0];
         if (!(entry_lo & 2)) {  // V
@@ -1257,6 +1268,7 @@ bool R4000::tlb_lookup(u64 vaddr, Access acc, bool xtlb, u64& paddr) {
             return false;
         }
         paddr = ((((entry_lo >> 6) & pfn_mask_) << 12) & ~offset_mask) | (vaddr & offset_mask);
+        if constexpr (kRaise) tlb_match_ = &e;
         return true;
     }
     if constexpr (kRaise) tlb_exception(acc == Access::Store ? Exc::TLBS : Exc::TLBL, vaddr, true, xtlb);
@@ -1294,6 +1306,7 @@ void R4000::watch_update() {
 }
 
 bool R4000::lookup_slow(u64 vaddr, Access acc, u8*& host, u64& paddr) {
+    tlb_match_ = nullptr;
     if (!translate<true>(vaddr, acc, paddr)) return false;
     bool watched_page = false;
     if (SG_UNLIKELY(watch_) && acc != Access::Fetch && (paddr & ~u64{0xFFF}) == (watch_addr_ & ~u64{0xFFF})) {
@@ -1334,6 +1347,7 @@ bool R4000::lookup_slow(u64 vaddr, Access acc, u8*& host, u64& paddr) {
     }
     FastEntry& e = fast_[mode_][static_cast<unsigned>(acc)][(vaddr >> 12) & (kFastEntries - 1)];
     if (vaddr >= 0x80000000ull && vaddr < k32BitCompatBase) wide_cached_ |= 1u << mode_;
+    if (tlb_match_) tlb_match_->cached |= static_cast<u16>(1u << (mode_ * 3 + static_cast<unsigned>(acc)));
     e.tag = (vaddr >> 12) | asid_tag_;
     e.host = host;
     e.ppage = ppage;
@@ -2511,23 +2525,24 @@ void R4000::tlb_write(unsigned index) {
     e.lo[1] = entrylo1_ & ~u64{1} & frame;
     e.global = (entrylo0_ & entrylo1_ & 1) != 0;
     e.present = true;
-    if (r10k_) {
-        // An entry that would match the same addresses as others: those are
-        // invalidated (even wired ones) and Status.TS is set; TS is cleared
-        // by a write that finds none.
-        bool shadowed = false;
-        for (unsigned i = 0; i < tlb_entries_; ++i) {
-            TlbEntry& o = tlb_[i];
-            if (i == index || !o.present) continue;
-            if (((o.hi ^ e.hi) & vpn2_mask_ & ~(o.mask | e.mask)) != 0) continue;
-            if (!o.global && !e.global && ((o.hi ^ e.hi) & 0xFF) != 0) continue;
-            flush_fast_tlb_entry(o);
-            o.present = false;
-            shadowed = true;
-        }
-        status_ = shadowed ? (status_ | sr::TS) : (status_ & ~sr::TS);
+    // Entries that match some of the same addresses lose their soft-TLB
+    // slots, as the new one may come before them. On the R10000 they are
+    // invalidated (even wired ones) and Status.TS is set; TS is cleared by
+    // a write that finds none.
+    bool shadowed = false;
+    for (unsigned i = 0; i < tlb_entries_; ++i) {
+        TlbEntry& o = tlb_[i];
+        if (((o.hi ^ e.hi) & vpn2_mask_ & ~(o.mask | e.mask)) != 0 || i == index || !o.present) continue;
+        if (!o.global && !e.global && ((o.hi ^ e.hi) & 0xFF) != 0) continue;
+        flush_fast_tlb_entry(o);
+        if (!r10k_) continue;
+        o.present = false;
+        shadowed = true;
     }
-    flush_fast_tlb_entry(e);  // and any slot the new one could shadow
+    if (r10k_) {
+        status_ = shadowed ? (status_ | sr::TS) : (status_ & ~sr::TS);
+        tlb_hint_[tlb_hint_slot(entryhi_)] = static_cast<u8>(index);  // the access that missed comes next
+    }
 }
 
 void R4000::tlb_read() {
