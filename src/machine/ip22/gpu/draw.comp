@@ -1,0 +1,490 @@
+#version 460
+// SPDX-License-Identifier: GPL-2.0-or-later
+// One workgroup draws one tile of 8 x 8 framebuffer pixels: each pixel goes
+// through the items in the tile's bin in their order, with the stages of
+// impact_gl.cpp, impact_te.cpp and impact_pp1.h, which this must follow.
+// Everything is computed as they do ("precise": in the order written), but a
+// card may round now and then in another direction.
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, binding = 3) buffer Pixels { uvec2 pixmem[]; };  // both raster engines, one after the other
+layout(std430, binding = 4) buffer Zst { uint zstmem[]; };
+layout(std430, binding = 5) readonly buffer ClipIds { uint cid[]; };
+layout(std430, binding = 6) readonly buffer Tram { uint tram[]; };
+
+const uint kPageWords = 3072u, kEngineWords = 1024u * kPageWords;
+
+uint s;   // the item's state, its flags, and the item
+uint fl;
+uint n;
+
+bool on(uint f) { return (fl & f) != 0; }
+
+bool compare(uint func, float a, float b) {
+    switch (func & 7) {
+        case 0: return false;
+        case 1: return a < b;
+        case 2: return a == b;
+        case 3: return a <= b;
+        case 4: return a > b;
+        case 5: return a != b;
+        case 6: return a >= b;
+    }
+    return true;
+}
+bool compare(uint func, uint a, uint b) {
+    switch (func & 7) {
+        case 0: return false;
+        case 1: return a < b;
+        case 2: return a == b;
+        case 3: return a <= b;
+        case 4: return a > b;
+        case 5: return a != b;
+        case 6: return a >= b;
+    }
+    return true;
+}
+
+bool finite(float v) { return !isinf(v) && !isnan(v); }
+
+// A quotient rounded as the processor rounds it: a card's own may be off in
+// the last place.
+float div(float a, float b) {
+    precise float q = a / b;
+    if (!finite(q) || q == 0) return q;
+    precise float r = fma(-b, q, a);
+    precise float v = fma(r, 1.0 / b, q);
+    return v;
+}
+
+// ---- texture ----
+
+vec4 cell_at(uint nibble) {
+    uint d = st[s].depth, full = (1u << (4 * d)) - 1;
+    vec4 c = vec4(0);
+    for (uint k = 0; k < st[s].comps; ++k) {
+        uint at = (nibble + st[s].shift[k]) & 0x7FFFFFu, w = at >> 3, b = (at & 7) * 4;
+        uint v = tram[w] >> b;
+        if (b + 4 * d > 32) v |= tram[(w + 1) & 0xFFFFFu] << (32 - b);
+        c[k] = div(float(v & full), float(full));
+    }
+    return c;
+}
+
+vec4 texel(uint lv, int i, int j) {
+    int lw = max(int(st[s].log_w) - int(lv), 0), lh = max(int(st[s].log_h) - int(lv), 0), w = 1 << lw, h = 1 << lh;
+    i = on(kClampS) ? clamp(i, -1, w) : i & (w - 1);
+    j = on(kClampT) ? clamp(j, -1, h) : j & (h - 1);
+    if (i >= 0 && j >= 0 && i < w && j < h) return cell_at(st[s].base[lv] + ((uint(j) << lw) + uint(i)) * st[s].cell);
+    if (on(kNoBorder)) return vec4(st[s].border_colour[0], st[s].border_colour[1], st[s].border_colour[2], st[s].border_colour[3]);
+    int at = j < 0 ? i + 1 : j >= h ? w + 2 + i + 1 : i < 0 ? 2 * (w + 2) + j : 2 * (w + 2) + h + j;
+    for (int k = 16; k > max(w, h); k /= 2) at += 4 * k + 4;  // small levels share a page
+    return cell_at(st[s].border[lv] * 32768u + 16384u + uint(at) * st[s].cell);
+}
+
+vec4 level(uint lv, float ss, float tt, bool linear) {
+    int lw = max(int(st[s].log_w) - int(lv), 0), lh = max(int(st[s].log_h) - int(lv), 0);
+    if (on(kGlClampS)) ss = clamp(ss, 0.0, 1.0);
+    if (on(kGlClampT)) tt = clamp(tt, 0.0, 1.0);
+    precise float u = clamp(ss * float(1 << lw), -1.0e6, 1.0e6), v = clamp(tt * float(1 << lh), -1.0e6, 1.0e6);
+    if (!linear) {
+        int i = int(floor(u)), j = int(floor(v));
+        if (on(kGlClampS)) i = min(i, (1 << lw) - 1);
+        if (on(kGlClampT)) j = min(j, (1 << lh) - 1);
+        return texel(lv, i, j);
+    }
+    precise float uu = u - 0.5, vv = v - 0.5;
+    float fi = floor(uu), fj = floor(vv);
+    precise float a = uu - fi, b = vv - fj;
+    int i = int(fi), j = int(fj);
+    precise vec4 c = texel(lv, i, j) * (1 - a) * (1 - b) + texel(lv, i + 1, j) * a * (1 - b) + texel(lv, i, j + 1) * (1 - a) * b +
+                     texel(lv, i + 1, j + 1) * a * b;
+    return c;
+}
+
+vec4 sample_texture(float ss, float tt, float rho) {
+    if (!finite(ss) || !finite(tt)) ss = tt = 0;
+    if (!(rho > 1)) return level(0, ss, tt, on(kMagLinear));
+    int top = st[s].top;
+    bool linear = on(kMinLinear);
+    if (top == 0) return level(0, ss, tt, linear);
+    float lambda = min(log2(rho), 32.0);
+    if (!on(kMipLinear)) return level(uint(clamp(int(ceil(lambda + 0.5)) - 1, 0, top)), ss, tt, linear);
+    int l0 = clamp(int(lambda), 0, top), l1 = min(l0 + 1, top);
+    float f = clamp(lambda - float(l0), 0.0, 1.0);
+    vec4 a = level(uint(l0), ss, tt, linear);
+    if (l1 == l0 || f == 0) return a;
+    precise vec4 c = a + (level(uint(l1), ss, tt, linear) - a) * f;
+    return c;
+}
+
+vec4 environment(vec4 f, vec4 x) {
+    vec3 ct = on(kTexRgb) ? x.rgb : x.rrr;
+    float at = st[s].alpha_from < 4 ? x[st[s].alpha_from] : 1;
+    precise vec4 o = f;
+    switch (st[s].env_mode) {
+        case 1:
+            if (on(kHasColour)) {
+                float a = on(kHasAlpha) ? at : 1;
+                o.rgb = f.rgb * (1 - a) + ct * a;
+            }
+            break;
+        case 2:
+            if (on(kHasColour)) o.rgb = f.rgb * (1 - ct) + vec3(st[s].env_c[0], st[s].env_c[1], st[s].env_c[2]) * ct;
+            if (on(kHasAlpha)) o.a = on(kIntensity) ? f.a * (1 - at) + st[s].env_a * at : f.a * at;
+            break;
+        case 3:
+            if (on(kHasAlpha)) o.a = f.a * at;
+            break;
+        default:
+            if (on(kHasColour)) o.rgb = f.rgb * ct;
+            if (on(kHasAlpha)) o.a = f.a * at;
+            break;
+    }
+    return o;
+}
+
+vec4 shade(vec4 c, vec2 t, float rho, float fog) {
+    c = environment(c, sample_texture(t.x, t.y, rho));
+    if (on(kFog)) {
+        fog = clamp(fog, 0.0, 1.0);
+        precise vec3 o = fog * c.rgb + (1 - fog) * vec3(st[s].fog_colour[0], st[s].fog_colour[1], st[s].fog_colour[2]);
+        c.rgb = o;
+    }
+    return c;
+}
+
+// ---- pixels ----
+
+uint pack(vec4 c) {
+    precise vec4 x = clamp(c, 0.0, 1.0) * 255.0;
+    uvec4 i = uvec4(x);
+    precise vec4 rest = x - vec4(i);
+    i += uvec4(greaterThanEqual(rest, vec4(0.5)));
+    return i.x | i.y << 8 | i.z << 16 | i.w << 24;
+}
+
+vec4 factor(uint f, vec4 c, vec4 d) {
+    vec4 k = vec4(st[s].blend_colour[0], st[s].blend_colour[1], st[s].blend_colour[2], st[s].blend_colour[3]);
+    switch (f) {
+        case 0: return vec4(0);
+        case 0x300: return c;
+        case 0x301: return 1 - c;
+        case 0x302: return c.aaaa;
+        case 0x303: return 1 - c.aaaa;
+        case 0x304: return d.aaaa;
+        case 0x305: return 1 - d.aaaa;
+        case 0x306: return d;
+        case 0x307: return 1 - d;
+        case 0x308: return vec4(vec3(min(c.a, 1 - d.a)), 1);
+        case 0x8001: return k;
+        case 0x8002: return 1 - k;
+        case 0x8003: return k.aaaa;
+        case 0x8004: return 1 - k.aaaa;
+    }
+    return vec4(1);
+}
+
+uint widen(uint v, uint bits) { return bits >= 8 ? v : bits == 1 ? v * 255 : ((v << (8 - bits)) | (v >> (2 * bits - 8))) & 0xFF; }
+
+// The colour in a word (word_colour()).
+uint word_colour(uvec2 w) {
+    uint type = st[s].type;
+    bool b = on(kPairB);
+    if (type <= 1) {
+        uint bits = type == 0 ? 4 : 5, c = b ? w.x >> (3 * bits) : w.x, rgb = 0;
+        for (uint k = 0; k < 3; ++k) rgb |= widen((c >> (bits * k)) & ((1u << bits) - 1), bits) << (8 * k);
+        uint at = type == 0 ? (b ? 28 : 24) : (b ? 31 : 30), wide = type == 0 ? 4 : 1;
+        return rgb | widen((w.x >> at) & ((1u << wide) - 1), wide) << 24;
+    }
+    if (type == 2) return w.x;
+    if (type == 3) return (w.x & 0xFFFFFF) | 0xFF000000u;
+    return (b ? w.x >> 12 : w.x) & 0xFFF;
+}
+
+uint fragment_colour(vec4 c, uvec2 word) {
+    if (on(kIndex)) {
+        precise float x = clamp(c.r, 0.0, 1.0) * 4095.0;
+        uint i = uint(x);
+        return (i + uint(x - float(i) >= 0.5)) & 0xFFF;
+    }
+    if (!on(kBlend)) return pack(c);
+    uint dst = word_colour(word);
+    vec4 d = vec4(div(float(dst & 0xFF), 255), div(float(dst >> 8 & 0xFF), 255), div(float(dst >> 16 & 0xFF), 255), div(float(dst >> 24), 255));
+    c = clamp(c, 0.0, 1.0);
+    vec4 a = factor(st[s].blend_src, c, d), b = factor(st[s].blend_dst, c, d);
+    precise vec4 o;
+    switch (st[s].blend_eq) {
+        case 0x8007: o = min(c, d); break;
+        case 0x8008: o = max(c, d); break;
+        case 0x800A: o = c * a - d * b; break;
+        case 0x800B: o = d * b - c * a; break;
+        default: o = c * a + d * b; break;
+    }
+    return pack(o);
+}
+
+const uint kBayer[16] = uint[](0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5);
+
+uvec2 format(ivec2 f, uint c) {
+    uint type = st[s].type, r = c & 0xFF, g = c >> 8 & 0xFF, b = c >> 16 & 0xFF, a = c >> 24;
+    if (type <= 1) {
+        uint bits = type == 0 ? 4 : 5, m = (1u << bits) - 1;
+        uvec3 q = uvec3(r, g, b);
+        if (on(kDither)) q = min((q * m * 16 + kBayer[(f.y & 3) * 4 + (f.x & 3)] * 255) / 4080, uvec3(m));
+        else q >>= 8 - bits;
+        uint v = q.r | q.g << bits | q.b << (2 * bits);
+        if (type == 0) return uvec2(v | v << 12 | (a >> 4) << 24 | (a >> 4) << 28, 0);
+        return uvec2(v | v << 15 | (a >> 7) << 30 | (a >> 7) << 31, 0);
+    }
+    if (type == 2) return uvec2(c, 0);
+    if (type == 3) {
+        uint low = on(kSize36) ? (r >> 4) | (g >> 4) << 4 | (b >> 4) << 8 : 0;
+        return uvec2((c & 0xFFFFFF) | low << 24, low >> 8);
+    }
+    return uvec2((c & 0xFFF) | (c & 0xFFF) << 12, 0);
+}
+
+uvec2 logic_op(uint op, uvec2 a, uvec2 d) {
+    switch (op & 15) {
+        case 0: return uvec2(0);
+        case 1: return a & d;
+        case 2: return a & ~d;
+        case 3: return a;
+        case 4: return ~a & d;
+        case 5: return d;
+        case 6: return a ^ d;
+        case 7: return a | d;
+        case 8: return ~(a | d);
+        case 9: return ~(a ^ d);
+        case 10: return ~d;
+        case 11: return a | ~d;
+        case 12: return ~a;
+        case 13: return ~a | d;
+        case 14: return ~(a & d);
+    }
+    return uvec2(~0u);
+}
+
+uvec2 store(uvec2 word, ivec2 f, uint colour) {
+    uvec2 v = format(f, colour), mask = uvec2(st[s].mask_lo, st[s].mask_hi);
+    if (on(kLogic)) v = logic_op(st[s].op, v, word);
+    return ((word & ~mask) | (v & mask)) & uvec2(~0u, 15);
+}
+
+bool zst_test(inout uint zst, float z) {
+    uint s_old = zst >> 24, zold = zst & 0xFFFFFF;
+    precise float zc = clamp(z, 0.0, 16777215.0);
+    uint zv = uint(zc);
+    precise float rest = zc - float(zv);
+    zv += uint(rest >= 0.5);
+    bool spass = !on(kStencil) || compare(st[s].st_func, st[s].st_ref & st[s].st_cmask, s_old & st[s].st_cmask);
+    bool zpass = spass && (!on(kDepthTest) || compare(st[s].depth_func, zv, zold));
+    if (on(kStencil)) {
+        uint op = !spass ? st[s].st_ops[0] : !zpass ? st[s].st_ops[1] : st[s].st_ops[2], v = s_old;
+        switch (op) {
+            case 1: v = 0; break;
+            case 2: v = st[s].st_ref; break;
+            case 3: v = min(s_old + 1, 0xFFu); break;
+            case 4: v = s_old != 0 ? s_old - 1 : 0; break;
+            case 5: v = ~s_old & 0xFF; break;
+        }
+        zst = (zst & 0xFFFFFF) | (((s_old & ~st[s].st_wmask) | (v & st[s].st_wmask)) & 0xFF) << 24;
+    }
+    if (zpass && on(kDepthTest) && on(kDepthWrite)) zst = (zst & 0xFF000000u) | zv;
+    return zpass;
+}
+
+// ---- the kinds of item: whether the pixel at window (q.x, q.y) is in it,
+// and the fragment there: the colour, its texture coordinates and footprint
+// where the state's texture is still to come, depth and fog ----
+
+struct Fragment {
+    vec4 c;
+    vec2 t;
+    float rho, z, fog;
+    bool textured;
+};
+
+vec3 edges(float px, float py) {
+    precise float a = item[n].ex[0] * (py - item[n].y[0]) - item[n].ey[0] * (px - item[n].x[0]);
+    precise float b = item[n].ex[1] * (py - item[n].y[1]) - item[n].ey[1] * (px - item[n].x[1]);
+    precise float c = item[n].ex[2] * (py - item[n].y[2]) - item[n].ey[2] * (px - item[n].x[2]);
+    return vec3(a, b, c);
+}
+vec3 weights(vec3 e) { return vec3(div(e.y, item[n].area), div(e.z, item[n].area), div(e.x, item[n].area)); }
+vec2 coordinates(vec3 l) {
+    precise float qs = l.x * item[n].tq[0] + l.y * item[n].tq[3] + l.z * item[n].tq[6];
+    precise float qt = l.x * item[n].tq[1] + l.y * item[n].tq[4] + l.z * item[n].tq[7];
+    precise float qq = l.x * item[n].tq[2] + l.y * item[n].tq[5] + l.z * item[n].tq[8];
+    if (qq == 0) qq = 1;
+    return vec2(div(qs, qq), div(qt, qq));
+}
+float footprint(vec2 d) {
+    precise vec2 v = d * vec2(float(1u << st[s].log_w), float(1u << st[s].log_h));
+    return sqrt(v.x * v.x + v.y * v.y);
+}
+
+bool triangle(ivec2 q, out vec3 e) {
+    e = edges(float(q.x) + 0.5, float(q.y) + 0.5);
+    for (int i = 0; i < 3; ++i)
+        if (!(e[i] > 0 || (e[i] == 0 && ((item[n].u[0] >> i) & 1) != 0))) return false;
+    return true;
+}
+Fragment triangle_fragment(ivec2 q, vec3 e) {
+    Fragment f;
+    vec3 l = weights(e);
+    precise float z = l.x * item[n].z[0] + l.y * item[n].z[1] + l.z * item[n].z[2];
+    precise float fog = l.x * item[n].fog[0] + l.y * item[n].fog[1] + l.z * item[n].fog[2];
+    precise vec4 c;
+    for (int k = 0; k < 4; ++k) c[k] = l.x * item[n].c[k] + l.y * item[n].c[4 + k] + l.z * item[n].c[8 + k];
+    f.z = z, f.fog = fog, f.c = c, f.rho = 0, f.t = vec2(0), f.textured = on(kTex);
+    if (f.textured) {
+        f.t = coordinates(l);
+        if (on(kFootprint)) {
+            float px = float(q.x) + 0.5, py = float(q.y) + 0.5;
+            float a = footprint(coordinates(weights(edges(px + 1, py))) - f.t), b = footprint(coordinates(weights(edges(px, py + 1))) - f.t);
+            f.rho = max(a, b);
+            if (!finite(f.rho)) f.rho = 0;
+        }
+    }
+    return f;
+}
+
+// Along a line, t = 0..1.
+vec2 line_coordinates(float t) {
+    precise vec3 v;
+    for (int k = 0; k < 3; ++k) v[k] = item[n].tq[k] + (item[n].tq[3 + k] - item[n].tq[k]) * t;
+    return v.z != 0 ? vec2(div(v.x, v.z), div(v.y, v.z)) : v.xy;
+}
+Fragment line_fragment(float t) {
+    Fragment f;
+    precise float z = item[n].z[0] + (item[n].z[1] - item[n].z[0]) * t;
+    precise float fog = item[n].fog[0] + (item[n].fog[1] - item[n].fog[0]) * t;
+    precise vec4 c;
+    for (int k = 0; k < 4; ++k) c[k] = item[n].c[k] + (item[n].c[4 + k] - item[n].c[k]) * t;
+    f.z = z, f.fog = fog, f.c = c, f.rho = 0, f.textured = on(kTex);
+    f.t = f.textured ? line_coordinates(t) : vec2(0);
+    return f;
+}
+bool stippled(uint position) {
+    uint pattern = item[n].u[1] & 0xFFFF, repeat = item[n].u[1] >> 16;
+    return ((pattern >> (15 - ((position / (repeat + 1)) & 15))) & 1) != 0;
+}
+bool line(ivec2 q, out float t) {
+    bool xmajor = item[n].u[3] != 0;
+    int i = xmajor ? q.x : q.y, k = xmajor ? q.y : q.x, i0 = int(item[n].ex[0]), i1 = int(item[n].ex[1]), w = int(item[n].u[2]);
+    if (item[n].ey[0] > 0 ? i < i0 || i >= i1 : i > i0 || i <= i1) return false;
+    precise float along = float(i) + 0.5 - item[n].ey[1];
+    precise float across = item[n].ey[2] + along * item[n].ex[2];
+    int j = int(floor(across));
+    if (k < j - (w - 1) / 2 || k > j + w / 2) return false;
+    t = div(along, item[n].ey[0]);
+    return stippled(item[n].u[0] + uint(abs(i - i0)));
+}
+
+// Coverage from 4 x 4 samples: 0..16.
+vec2 sample_at(ivec2 q, uint k) { return vec2(q) + (vec2(k % 4, k / 4) + 0.5) / 4; }
+bool smooth_line(ivec2 q, out float t, out uint cover) {
+    precise vec2 a = vec2(item[n].x[0], item[n].y[0]), u = vec2(item[n].ex[0], item[n].ex[1]);
+    float len = item[n].ex[2], hw = item[n].area;
+    cover = 0, t = 0;
+    for (uint k = 0; k < 16; ++k) {
+        precise vec2 r = sample_at(q, k) - a;
+        precise float along = r.x * u.x + r.y * u.y, across = r.x * u.y - r.y * u.x;
+        cover += uint(along >= 0 && along < len && abs(across) <= hw);
+    }
+    if (cover == 0 || (on(kIndex) && cover < 8)) return false;
+    precise vec2 c = vec2(q) + 0.5 - a;
+    precise float along = c.x * u.x + c.y * u.y;
+    t = clamp(div(along, len), 0.0, 1.0);
+    return stippled(item[n].u[0] + uint(abs(item[n].u[3] != 0 ? c.x : c.y)));
+}
+bool smooth_point(ivec2 q, out uint cover) {
+    cover = 0;
+    for (uint k = 0; k < 16; ++k) {
+        precise vec2 r = sample_at(q, k) - vec2(item[n].x[0], item[n].y[0]);
+        precise float d = r.x * r.x + r.y * r.y;
+        cover += uint(d <= item[n].area * item[n].area);
+    }
+    return cover != 0 && !(on(kIndex) && cover < 8);
+}
+
+bool visible(ivec2 f) {
+    uint at = uint(f.y) * 2048u + uint(f.x);
+    if (st[s].cid_match != 0 && ((st[s].cid_match >> ((cid[at >> 2] >> ((at & 3) * 8)) & 0xFF)) & 1) == 0) return false;
+    for (uint k = 0; k < st[s].outs; ++k)
+        if (f.x >= st[s].outside[4 * k] && f.x <= st[s].outside[4 * k + 1] && f.y >= st[s].outside[4 * k + 2] && f.y <= st[s].outside[4 * k + 3])
+            return false;
+    return true;
+}
+
+void draw_item(ivec2 f, inout uvec2 word, inout uint zst) {
+    ivec2 q = f - ivec2(item[n].ox, item[n].oy);
+    if (q.x < item[n].xa || q.x > item[n].xb || q.y < item[n].ya || q.y > item[n].yb) return;
+    uint kind = item[n].kind, cover = 16;
+    vec3 e;
+    float t;
+    if (kind == kTriangle && !triangle(q, e)) return;
+    s = item[n].state, fl = st[s].flags;
+    if (kind == kLine && !line(q, t)) return;
+    if (kind == kSmoothLine && !smooth_line(q, t, cover)) return;
+    if (kind == kSmoothPoint && !smooth_point(q, cover)) return;
+    if (!visible(f)) return;
+    if (kind == kClearColour) {
+        word = store(word, f, item[n].u[0]);
+        return;
+    }
+    if (kind == kClearZst) {
+        zst = (zst & ~item[n].u[1]) | (item[n].u[0] & item[n].u[1]);
+        return;
+    }
+    if (on(kStipple) && ((st[s].stipple[q.y & 31] >> (31 - (q.x & 31))) & 1) == 0) return;
+
+    Fragment g;
+    if (kind == kTriangle) g = triangle_fragment(q, e);
+    else if (kind == kLine || kind == kSmoothLine) {
+        g = line_fragment(t);
+        if (kind == kLine && g.textured && on(kFootprint)) {
+            precise float next = t + div(1, abs(item[n].ey[0]));
+            g.rho = footprint(line_coordinates(next) - g.t);
+            if (!finite(g.rho)) g.rho = 0;
+        }
+    } else {
+        g.c = vec4(item[n].c[0], item[n].c[1], item[n].c[2], item[n].c[3]);
+        g.z = item[n].z[0], g.fog = 1, g.rho = 0, g.t = vec2(0), g.textured = false;
+    }
+    // The texel has no say in the depth test unless its alpha can drop the
+    // fragment first.
+    bool tested = on(kDepthTest | kStencil), alpha_test = on(kAlphaTest) && !on(kIndex);
+    if (tested && !alpha_test && !zst_test(zst, g.z)) return;
+    if (g.textured) g.c = shade(g.c, g.t, g.rho, g.fog);
+    if (cover != 16 && !on(kIndex)) g.c.a *= float(cover) / 16;
+    if (alpha_test) {
+        if (!compare(st[s].alpha_func, g.c.a, st[s].alpha_ref)) return;
+        if (tested && !zst_test(zst, g.z)) return;
+    }
+    word = store(word, f, fragment_colour(g.c, word));
+}
+
+void main() {
+    ivec2 g = ivec2(gl_WorkGroupID.xy), f = (ivec2(batch.tx0, batch.ty0) + g) * 8 + ivec2(gl_LocalInvocationID.xy);
+    uint bin = uint(g.y * batch.ntx + g.x) * kBinWords, words = bins[bin];
+    if (words == 0 || f.x >= 2048 || f.y >= 2048) return;
+    // The pixel's place in memory (Impact::word_at()).
+    uint row = batch.two != 0 ? uint(f.y) >> 1 : uint(f.y), engine = batch.two != 0 ? uint(f.y) & 1 : 0;
+    uint page = (batch.page + row / 16 * batch.tiles + uint(f.x) / 192) & 1023;
+    uint at = engine * kEngineWords + page * kPageWords + row % 16 * 192 + uint(f.x) % 192, zat = uint(f.y) * 2048u + uint(f.x);
+    uvec2 word = pixmem[at], word0 = word;
+    uint zst = zstmem[zat], zst0 = zst;
+    for (; words != 0; words &= words - 1) {
+        uint w = uint(findLSB(words));
+        for (uint m = bins[bin + 1 + w]; m != 0; m &= m - 1) {
+            n = w * 32 + uint(findLSB(m));
+            draw_item(f, word, zst);
+        }
+    }
+    if (word != word0) pixmem[at] = word;
+    if (zst != zst0) zstmem[zat] = zst;
+}

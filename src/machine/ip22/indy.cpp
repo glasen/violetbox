@@ -118,6 +118,8 @@ Indy::Indy(const IndyConfig& config)
             if (!full_house(config_.board)) throw std::invalid_argument("IMPACT graphics fit the Indigo2 only");
             auto impact = std::make_unique<Impact>(scheduler_, config.cpu_hz);
             impact->set_bus(&bus_);  // its DMA engine is a GIO bus master
+            if (std::string error; config.graphics_gpu && !impact->use_gpu(error))
+                SG_LOG(Warn, "impact", "drawing on the processor: %s", error.c_str());
             gfx_ = std::move(impact);
         }
         bus_.map_device(kGioGfx, kGioGfxSize, &gfx_->slot_device());

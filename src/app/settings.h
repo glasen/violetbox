@@ -57,6 +57,7 @@ struct Settings {
     bool graphics = true;  // a graphics board fitted
     std::string graphics_board = "xl24";  // xl24, or max-impact (Indigo2)
     int graphics_rev = -1;  // its board revision, 0-7; -1 for the usual one
+    bool graphics_gpu = false;  // IMPACT's GL drawing on the host's graphics card
     // Where the PROM puts its console, written to NVRAM at power-on (see
     // IndyConfig::console): "graphics", "serial", or empty to leave it.
     std::string console;

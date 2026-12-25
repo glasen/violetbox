@@ -35,11 +35,13 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "core/scheduler.h"
 #include "machine/ip22/gfx_board.h"
 #include "machine/ip22/impact_ge.h"
+#include "machine/ip22/impact_gpu.h"
 #include "machine/ip22/impact_te.h"
 #include "mem/bus.h"
 
@@ -56,6 +58,10 @@ public:
     // The board is a GIO bus master: its DMA engine reads and writes system
     // memory through `bus`.
     void set_bus(Bus* bus) { bus_ = bus; }
+    // Has the host's graphics card do the GL drawing from here on (see
+    // impact_gpu.h); false, with the reason, if there is none that can.
+    bool use_gpu(std::string& error);
+    bool gpu_in_use() const { return gpu_ != nullptr; }
 
     const char* name() const override { return "impact"; }
     bool read(u32 offset, unsigned size, u64& value) override;
@@ -211,7 +217,11 @@ private:
     void ge_clear_zst(const GeDraw& d, bool depth, u32 value, u32 mask) override;
     void ge_tex_load(const GeTexLoad& l, unsigned line, const u8* texels, unsigned n) override {
         settle();
+        load_texels(l, line, texels, n);
+    }
+    void load_texels(const GeTexLoad& l, unsigned line, const u8* texels, unsigned n) {
         tram_.load_line(l, line, texels, n);
+        if (gpu_) tram_.take_changed([this](unsigned page) { gpu_->tram_changed(tram_.data(), page); });
     }
     void ge_tex_read(const GeTexture& t, u32 xfrmode, bool raw, unsigned rows, unsigned w) override;
     void gl_shade(const GeDraw& d, float* rgba, float s, float t, float q, float lambda, float fog) const;
@@ -232,6 +242,12 @@ private:
     // clip IDs, texture memory or the buffers' layout calls settle() first,
     // which waits for all of it, so that nothing can tell. The drawing
     // thread itself never may.
+    //
+    // With the host's graphics card drawing, settle() only sends off what is
+    // waiting, which then no longer needs clip IDs, texture memory and
+    // layout as they are; pixel memory and depth are fetched back by the page
+    // where they are touched (word_at() and the like), so that whatever looks
+    // at or changes only those calls settle_pixels().
     bool rows_apart(int fx, int fy) const;
     struct Batch;
     struct Drawer;
@@ -246,8 +262,39 @@ private:
     void finish_drawing();
     void settle() {
         if (unsettled_) finish_drawing();
+        if (gpu_) gpu_->flush();
     }
-    void settle() const { const_cast<Impact*>(this)->settle(); }
+    void settle_pixels() {
+        if (unsettled_) finish_drawing();
+    }
+    void settle_pixels() const { const_cast<Impact*>(this)->settle_pixels(); }
+
+    // ---- GL drawing on the host's graphics card (impact_gl_gpu.cpp) ----
+    // These take a primitive on, or return false: it is not for the card
+    // (the overlay, buffers that lie across one another), and drawn here.
+    ImpactGpu* gpu();  // null: not in use, or it has just failed
+    bool gpu_triangle(const GeDraw& d, const GeVertex& a, const GeVertex& b, const GeVertex& c, float area, int xa, int xb, int ya, int yb);
+    bool gpu_line(const GeDraw& d, const GeVertex& a, const GeVertex& b, float width, bool stipple, u32 pattern, u32 repeat, u32& pos);
+    bool gpu_point(const GeDraw& d, const GeVertex& v, float size);
+    bool gpu_fragment(const GeDraw& d, int x, int y, const std::array<float, 4>& colour, float z);
+    bool gpu_clear_colour(const GeDraw& d, u32 colour, int x0, int x1, int y0, int y1);
+    void gpu_clear_zst(const GeDraw& d, u32 value, u32 mask, int x0, int x1, int y0, int y1);
+    bool gpu_add(const GeDraw& d, gpu::Item& item, int xa, int xb, int ya, int yb, double work, bool clear_zst = false);
+    void host_area(const StorePlan& plan, int x0, int x1, int y0, int y1);  // the host is about to draw there
+    void fetch_shown() const;  // the pages on screen
+    // The state the last item was drawn with.
+    struct GpuState {
+        GeDraw d;
+        StorePlan plan;
+        bool known = false, usable = false;
+        gpu::State state;
+        u64 batch = 0;  // where it is already
+        u32 index = 0;
+    };
+    // The part of [xa, xb] x [ya, yb] (window coordinates) that can be drawn:
+    // in the framebuffer, the scissor box and the screen masks that keep
+    // their inside; false if there is none.
+    static bool gl_box(const GeDraw& d, int& xa, int& xb, int& ya, int& yb);
     bool gl_clear_rect(const GeDraw& d, int& x0, int& x1, int& y0, int& y1) const;
     u32& zst_at(int fx, int fy);
     // Whether a framebuffer pixel may be written: its clip ID matches and it
@@ -269,13 +316,16 @@ private:
     const u64* word_at(unsigned page, int fx, int fy) const {
         const bool two = engines() == 2 && !pixmem_[1].empty();
         const unsigned engine = two ? fy & 1 : 0;
-        return &pixmem_[engine][word_index(page, fx, two ? static_cast<unsigned>(fy) >> 1 : static_cast<unsigned>(fy))];
+        const std::size_t i = word_index(page, fx, two ? static_cast<unsigned>(fy) >> 1 : static_cast<unsigned>(fy));
+        if (gpu_) gpu_->host_page(static_cast<unsigned>(i / (kTileWidth * kTileRows)), false);
+        return &pixmem_[engine][i];
     }
     // The writable form notes the page row written for render().
     u64* word_at(unsigned page, int fx, int fy) {
         const bool two = engines() == 2 && !pixmem_[1].empty();
         const unsigned engine = two ? fy & 1 : 0;
         const std::size_t i = word_index(page, fx, two ? static_cast<unsigned>(fy) >> 1 : static_cast<unsigned>(fy));
+        if (gpu_) gpu_->host_page(static_cast<unsigned>(i / (kTileWidth * kTileRows)), true);
         row_written_[engine][i / kTileWidth] = 1;
         return &pixmem_[engine][i];
     }
@@ -455,6 +505,8 @@ private:
     ImpactTram tram_;
     std::unique_ptr<Drawer, DrawerDelete> drawer_;
     bool unsettled_ = false;  // there may be drawing not done yet
+    std::unique_ptr<ImpactGpu> gpu_;
+    GpuState gpu_state_;
     std::vector<u32> zst_;  // depth (23:0) and stencil (31:24) a framebuffer pixel, made on first use
     std::optional<std::array<u32, 0x400>> gl_saved_rss_;  // the X server's raster registers during a GL pixel operation
     unsigned gl_read_zst_ = 0;  // a GL read of the depth (1) or stencil (2) buffer is armed

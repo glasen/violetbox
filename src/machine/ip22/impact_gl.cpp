@@ -248,6 +248,7 @@ bool Impact::gl_to_framebuffer(const GeDraw& d, int x, int y, int& fx, int& fy) 
 
 u32& Impact::zst_at(int fx, int fy) {
     if (zst_.empty()) zst_.assign(std::size_t{kFbSize} * kFbSize, 0);
+    if (gpu_) gpu_->host_zst(fy, true);
     return zst_[std::size_t{static_cast<unsigned>(fy)} * kFbSize + static_cast<unsigned>(fx)];
 }
 
@@ -691,6 +692,23 @@ void Impact::finish_drawing() {
     pixels_drawn_ += q.drawn.exchange(0);
 }
 
+bool Impact::gl_box(const GeDraw& d, int& xa, int& xb, int& ya, int& yb) {
+    const int fb = static_cast<int>(kFbSize), ox = half(d.origin), oy = half(d.origin >> 16);
+    xa = std::max({-4096, xa, -ox}), xb = std::min({4096, xb, fb - 1 - ox});
+    ya = std::max({-4096, ya, -oy}), yb = std::min({4096, yb, fb - 1 - oy});
+    if (d.scissor) {
+        ya = std::max(ya, d.scissor_box[2]), yb = std::min(yb, d.scissor_box[3]);
+        xa = std::max(xa, d.scissor_box[0]), xb = std::min(xb, d.scissor_box[1]);
+    }
+    for (unsigned n = 0; n < 4; ++n) {
+        if ((d.winmode & (0x11u << n)) != (0x11u << n)) continue;
+        const u32 mx = d.masks[n][0], my = d.masks[n][1];
+        xa = std::max(xa, half(mx >> 16) - ox), xb = std::min(xb, half(mx) - ox);
+        ya = std::max(ya, half(my >> 16) - oy), yb = std::min(yb, half(my) - oy);
+    }
+    return ya <= yb && xa <= xb;
+}
+
 // Triangles: pixel centres inside, edges shared by two triangles drawn once
 // (left and bottom edges inclusive); colour and depth interpolated linearly
 // in window space, texture coordinates perspective correct (s/w, t/w, q/w
@@ -701,22 +719,11 @@ void Impact::ge_triangle(const GeDraw& d, const GeVertex& a, const GeVertex& b, 
     ++display_version_;
     // Only the rows and spans of the framebuffer, the scissor box and the
     // window are visited (what gl_fragment would turn away).
-    const int fb = static_cast<int>(kFbSize), ox = half(d.origin), oy = half(d.origin >> 16);
-    int xa = std::max({-4096, static_cast<int>(std::floor(std::min({a.x, b.x, c.x}))), -ox});
-    int xb = std::min({4096, static_cast<int>(std::ceil(std::max({a.x, b.x, c.x}))), fb - 1 - ox});
-    int ya = std::max({-4096, static_cast<int>(std::floor(std::min({a.y, b.y, c.y}))), -oy});
-    int yb = std::min({4096, static_cast<int>(std::ceil(std::max({a.y, b.y, c.y}))), fb - 1 - oy});
-    if (d.scissor) {
-        ya = std::max(ya, d.scissor_box[2]), yb = std::min(yb, d.scissor_box[3]);
-        xa = std::max(xa, d.scissor_box[0]), xb = std::min(xb, d.scissor_box[1]);
-    }
-    for (unsigned n = 0; n < 4; ++n) {  // the screen masks that keep their inside
-        if ((d.winmode & (0x11u << n)) != (0x11u << n)) continue;
-        const u32 mx = d.masks[n][0], my = d.masks[n][1];
-        xa = std::max(xa, half(mx >> 16) - ox), xb = std::min(xb, half(mx) - ox);
-        ya = std::max(ya, half(my >> 16) - oy), yb = std::min(yb, half(my) - oy);
-    }
-    if (ya > yb || xa > xb) return;
+    const int ox = half(d.origin), oy = half(d.origin >> 16);
+    int xa = static_cast<int>(std::floor(std::min({a.x, b.x, c.x}))), xb = static_cast<int>(std::ceil(std::max({a.x, b.x, c.x})));
+    int ya = static_cast<int>(std::floor(std::min({a.y, b.y, c.y}))), yb = static_cast<int>(std::ceil(std::max({a.y, b.y, c.y})));
+    if (!gl_box(d, xa, xb, ya, yb)) return;
+    if (gpu() && gpu_triangle(d, a, b, c, area, xa, xb, ya, yb)) return;
 
     Drawer& queue = drawer();
     const auto same = [&d](const GeDraw& last) { return d.serial && last.serial ? d.serial == last.serial : d == last; };
@@ -758,6 +765,7 @@ void Impact::ge_triangle(const GeDraw& d, const GeVertex& a, const GeVertex& b, 
         tri.tq[i][0] = p.t[0] * p.w, tri.tq[i][1] = p.t[1] * p.w, tri.tq[i][2] = p.t[3] * p.w;
     }
     if (!apart) {  // on its own, here
+        if (gpu_) host_area(tri.plan, xa + ox, xb + ox, ya + oy, yb + oy);
         pixels_drawn_ += triangle_rows(tri, ya, yb);
         q.restart();
         return;
@@ -776,7 +784,8 @@ void Impact::ge_triangle(const GeDraw& d, const GeVertex& a, const GeVertex& b, 
 // in the direction of travel; `width` pixels across the minor axis.
 void Impact::ge_line(const GeDraw& d, const GeVertex& a, const GeVertex& b, float width, bool stipple, u32 pattern, u32 repeat,
                      u32& pos) {
-    settle();
+    settle_pixels();
+    if (gpu() && gpu_line(d, a, b, width, stipple, pattern, repeat, pos)) return;
     const float dx = b.x - a.x, dy = b.y - a.y;
     const bool xmajor = std::abs(dx) >= std::abs(dy);
     const float da = xmajor ? dx : dy;
@@ -876,7 +885,7 @@ void Impact::smooth_line(const GeDraw& d, const GeVertex& a, const GeVertex& b, 
 }
 
 void Impact::ge_zst_put(const GeDraw& d, int x, int y, bool depth, u32 v) {
-    settle();
+    settle_pixels();
     if (d.scissor && (x < d.scissor_box[0] || x > d.scissor_box[1] || y < d.scissor_box[2] || y > d.scissor_box[3])) return;
     int fx, fy;
     if (!gl_to_framebuffer(d, x, y, fx, fy) || !gl_visible(d, fx, fy)) return;
@@ -886,7 +895,8 @@ void Impact::ge_zst_put(const GeDraw& d, int x, int y, bool depth, u32 v) {
 }
 
 void Impact::ge_fragment(const GeDraw& d, int x, int y, const std::array<float, 4>& colour, float z) {
-    settle();
+    settle_pixels();
+    if (gpu() && gpu_fragment(d, x, y, colour, z)) return;
     gl_fragment(d, store_plan(gl_target(d)), x, y, colour.data(), z);
     ++display_version_;
 }
@@ -895,7 +905,7 @@ void Impact::ge_fragment(const GeDraw& d, int x, int y, const std::array<float, 
 // window's loaded (origin, Y up, screen masks, clip-ID match, the buffer
 // and pixel mode); they come back when it ends.
 void Impact::ge_bracket(bool enter, const GeDraw* d) {
-    settle();
+    settle_pixels();
     if (!enter) {
         if (gl_saved_rss_) rss_ = *gl_saved_rss_;
         gl_saved_rss_.reset();
@@ -917,7 +927,7 @@ void Impact::ge_bracket(bool enter, const GeDraw* d) {
 // buffer the GE names; the host's transfer reads it out.
 void Impact::ge_read_pixels(const GeDraw& d, u32 block_start, u32 block_end, u32 xfrmode, bool pio, u32 drb, bool b_half,
                             unsigned zst) {
-    settle();
+    settle_pixels();
     (void)d;
     rss_[kDrbPointers] = drb;
     rss_[kPp1FillMode] = (rss_[kPp1FillMode] & ~(0x1Fu << 21)) | (b_half ? 1u << 21 : 0);
@@ -931,7 +941,7 @@ void Impact::ge_read_pixels(const GeDraw& d, u32 block_start, u32 block_end, u32
 
 // A texture readback: its rows go to the host's DMA reads.
 void Impact::ge_tex_read(const GeTexture& t, u32 xfrmode, bool raw, unsigned rows, unsigned w) {
-    settle();
+    settle_pixels();
     if (!w || w > 8192 || rows > 8192) return;
     te_out_.clear();
     for (unsigned r = 0; r < rows; ++r) {
@@ -946,7 +956,8 @@ void Impact::ge_tex_read(const GeTexture& t, u32 xfrmode, bool raw, unsigned row
 // rounded), each pixel drawn with its coverage multiplying alpha (at least
 // half covered in colour index); the GE11's own coverage is not known.
 void Impact::ge_point(const GeDraw& d, const GeVertex& v, float size) {
-    settle();
+    settle_pixels();
+    if (gpu() && gpu_point(d, v, size)) return;
     if (d.point_smooth) {
         const float r = std::max(size, 1.0f) / 2;
         std::array<float, 4> c = v.c;
@@ -996,8 +1007,9 @@ void Impact::ge_clear_colour(const GeDraw& d, u32 colour) {
     if (!gl_clear_rect(d, x0, x1, y0, y1)) return;
     const StorePlan plan = store_plan(gl_target(d));
     ++display_version_;
+    if (gpu() && gpu_clear_colour(d, colour, x0, x1, y0, y1)) return;
     if (plan.overlay || plan.unhandled) {
-        settle();
+        settle_pixels();
         for (int fy = y0; fy <= y1; ++fy) {
             int a = x0, b = x1;
             if (!mask_span(d, fy, a, b)) continue;
@@ -1005,6 +1017,10 @@ void Impact::ge_clear_colour(const GeDraw& d, u32 colour) {
             for (int fx = a; fx <= b; ++fx)
                 if (visible(fx)) store_planned(plan, fx, fy, colour);
         }
+        return;
+    }
+    if (gpu_) {  // (rows that are not apart: on one thread)
+        pixels_drawn_ += clear_colour(d, colour);
         return;
     }
     if (drawer().filling().count) submit();
@@ -1063,13 +1079,16 @@ u64 Impact::clear_colour(const GeDraw& d, u32 colour) {
 void Impact::ge_clear_zst(const GeDraw& d, bool depth, u32 value, u32 mask) {
     int x0, x1, y0, y1;
     if (!gl_clear_rect(d, x0, x1, y0, y1)) return;
+    mask = depth ? mask & 0xFFFFFF : (mask & 0xFF) << 24;
+    value = depth ? value & 0xFFFFFF : (value & 0xFF) << 24;
+    if (gpu()) return gpu_clear_zst(d, value, mask, x0, x1, y0, y1);
     if (zst_.empty()) zst_at(0, 0);  // made here, not by the drawing thread
     if (drawer().filling().count) submit();
     Batch& b = drawer_->filling();
     b.kind = Batch::Kind::ClearZst;
     b.clear = d;
-    b.mask = depth ? mask & 0xFFFFFF : (mask & 0xFF) << 24;
-    b.value = depth ? value & 0xFFFFFF : (value & 0xFF) << 24;
+    b.mask = mask;
+    b.value = value;
     submit();
 }
 

@@ -100,6 +100,8 @@ void usage(const char* argv0) {
                  "  --graphics BOARD xl24 (the 24-bit Newport, the default), max-impact (Maximum IMPACT\n"
                  "                   with 4 MB of texture memory; Indigo2s; not finished), or none\n"
                  "  --graphics-rev N the board revision it reports, 0-7 (default 0)\n"
+                 "  --graphics-gpu   draw max-impact's OpenGL on this computer's graphics card (Vulkan;\n"
+                 "                   default: on the processor)\n"
                  "  --no-graphics    leave the GFX slot empty (serial console only), as --graphics none\n"
                  "  --console WHERE  graphics or serial: set the PROM's console in NVRAM at power-on\n"
                  "                   (default: leave it as the NVRAM has it)\n"
@@ -293,7 +295,8 @@ int main(int argc, char** argv) {
             const char* flag;
             const char* key;
             const char* value;
-        } kSwitches[] = {{"--no-graphics", "graphics", "0"}, {"--no-idle-skip", "idle_skip", "0"},
+        } kSwitches[] = {{"--no-graphics", "graphics", "0"}, {"--graphics-gpu", "graphics_gpu", "1"},
+                         {"--no-idle-skip", "idle_skip", "0"},
                          {"--no-block-cache", "block_cache", "0"}, {"--no-jit", "jit", "0"},
                          {"--no-quick-scsi-scan", "quick_scsi_scan", "0"},
                          {"--no-audio", "audio", "0"},        {"--audio-in", "audio_in", "1"}};

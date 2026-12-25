@@ -20,6 +20,7 @@
 #pragma once
 
 #include <array>
+#include <utility>
 #include <vector>
 
 #include "core/types.h"
@@ -59,6 +60,13 @@ public:
 
     bool empty() const { return tram_.empty(); }
     const u8* data() const { return tram_.data(); }  // two nibbles a byte, the low one first
+    // The pages (of kPageNibbles) loads have written since the last call.
+    template <typename Each>
+    void take_changed(Each each) {
+        if (!std::exchange(any_changed_, false)) return;
+        for (unsigned p = 0; p < changed_.size(); ++p)
+            if (std::exchange(changed_[p], false)) each(p);
+    }
 
 private:
     u32 nibble(std::size_t a) const { return a / 2 < tram_.size() ? (tram_[a / 2] >> (4 * (a & 1))) & 0xF : 0; }
@@ -66,6 +74,8 @@ private:
     std::array<float, 4> level(const GeTexture& t, unsigned level, float s, float tc, bool linear) const;
 
     std::vector<u8> tram_;  // made on first load
+    std::array<bool, kNibbles / kPageNibbles> changed_{};
+    bool any_changed_ = false;
 };
 
 }  // namespace sg::ip22

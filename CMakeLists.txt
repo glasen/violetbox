@@ -66,6 +66,8 @@ add_library(sg_emu STATIC
   src/machine/ip22/impact.cpp
   src/machine/ip22/impact_ge.cpp
   src/machine/ip22/impact_gl.cpp
+  src/machine/ip22/impact_gl_gpu.cpp
+  src/machine/ip22/impact_gpu.cpp
   src/machine/ip22/impact_te.cpp
   src/machine/ip22/newport.cpp
   src/net/install_server.cpp
@@ -93,6 +95,33 @@ if(SG_WITH_SLIRP)
     endif()
   else()
     message(WARNING "libslirp not found: building without user-mode networking")
+  endif()
+endif()
+
+# IMPACT's GL drawing on the host's graphics card (optional): Vulkan, and
+# glslc to compile its shaders into the program
+option(SG_WITH_VULKAN "Build drawing on the host's graphics card with Vulkan" ON)
+if(SG_WITH_VULKAN)
+  find_package(Vulkan QUIET)
+  find_program(SG_GLSLC glslc)
+  if(Vulkan_FOUND AND SG_GLSLC)
+    set(SG_SHADER_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/machine/ip22/gpu)
+    set(SG_SHADER_OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/shaders)
+    file(MAKE_DIRECTORY ${SG_SHADER_OUTPUT})
+    foreach(shader small large draw)
+      add_custom_command(OUTPUT ${SG_SHADER_OUTPUT}/${shader}.spv.inc
+        COMMAND ${SG_GLSLC} -O --target-env=vulkan1.2 -mfmt=c -I${SG_SHADER_SOURCES}
+                ${SG_SHADER_SOURCES}/${shader}.comp -o ${SG_SHADER_OUTPUT}/${shader}.spv.inc
+        DEPENDS ${SG_SHADER_SOURCES}/${shader}.comp ${SG_SHADER_SOURCES}/common.glsl ${SG_SHADER_SOURCES}/layout.h
+        COMMENT "Compiling shader ${shader}.comp"
+        VERBATIM)
+      target_sources(sg_emu PRIVATE ${SG_SHADER_OUTPUT}/${shader}.spv.inc)
+    endforeach()
+    target_include_directories(sg_emu PRIVATE ${SG_SHADER_OUTPUT})
+    target_compile_definitions(sg_emu PRIVATE SG_HAVE_VULKAN=1)
+    target_link_libraries(sg_emu PUBLIC Vulkan::Vulkan)
+  else()
+    message(STATUS "Vulkan or glslc not found: building without drawing on the graphics card")
   endif()
 endif()
 

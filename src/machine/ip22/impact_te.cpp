@@ -97,6 +97,7 @@ void ImpactTram::load_line(const GeTexLoad& l, unsigned line, const u8* texels, 
             const u32 stored = d == 1 ? v >> 4 : d == 3 ? (v << 4 | v >> 4) : v;
             const std::size_t at = a + comp_offset(sel, nc, c, d);
             for (unsigned i = 0; i < d; ++i) set_nibble((at + i) % kNibbles, stored >> (4 * i));
+            changed_[at % kNibbles / kPageNibbles] = any_changed_ = true;  // (a cell lies within one page)
         }
     }
 }

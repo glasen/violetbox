@@ -116,7 +116,8 @@ void Impact::reset() {
     te_out_.clear();
     pixel_buf_.clear();
     gl_pixels_.clear();
-    zst_.clear();
+    if (gpu_) std::fill(zst_.begin(), zst_.end(), 0);
+    else zst_.clear();
     std::fill(cid_.begin(), cid_.end(), u8{0});
     dcb_timing_.fill(0);
     for (Cmap& c : cmap_) {
@@ -142,6 +143,7 @@ void Impact::reset() {
     rss_[kDrbPointers] = 0xC8240;
     stipple_ = Stipple{};
     for (auto& m : pixmem_) std::fill(m.begin(), m.end(), 0);
+    if (gpu_) gpu_->cleared();
     for (unsigned l = 0; l < line_.size(); ++l) set_line(l, false);
     retrace_end_timer_.cancel();
     last_retrace_ = scheduler_.now();
@@ -1389,9 +1391,10 @@ void Impact::pixel_to_host(u32 px, std::vector<u8>& out) const {
 // The read buffer's pixel (PP1FILLMODE bits 25:21: 0 A, 1 B, 4 the overlay)
 // in store_pixel's terms.
 u32 Impact::read_pixel(int fx, int fy) const {
-    settle();
+    settle_pixels();
     if (fx < 0 || fy < 0 || fx >= static_cast<int>(kFbSize) || fy >= static_cast<int>(kFbSize)) return 0;
     if (gl_read_zst_) {  // the depth word as it is, or the stencil index
+        if (gpu_) gpu_->host_zst(fy, false);
         const u32 z = zst_.empty() ? 0 : zst_[std::size_t{static_cast<unsigned>(fy)} * kFbSize + static_cast<unsigned>(fx)];
         return gl_read_zst_ == 2 ? z >> 24 : z;
     }
@@ -1700,7 +1703,7 @@ void Impact::te_load_bytes(const std::vector<u8>& bytes) {
         for (unsigned k = 0; k < n; ++k)
             std::copy_n(in.begin() + static_cast<std::ptrdiff_t>(at + std::size_t{k} * bpt), std::min(bpt, 4u), row.begin() + 4 * k);
         l.s0 = s0 + static_cast<s32>(col);
-        tram_.load_line(l, line, row.data(), n);
+        load_texels(l, line, row.data(), n);
         at += std::size_t{n} * bpt;
         te_load_n_ += n;
     }
@@ -1708,26 +1711,29 @@ void Impact::te_load_bytes(const std::vector<u8>& bytes) {
 }
 
 u64 Impact::pixel_word(unsigned page, int fx, int fy) const {
-    settle();
+    settle_pixels();
     return *word_at(page, fx, fy);
 }
 
 // The overlay: 768 x 16 pixel pages of 9-bit pixels, four to a word.
 const u64* Impact::overlay_word(unsigned page, int fx, int fy, unsigned& shift) const {
-    settle();
+    settle_pixels();
     const unsigned two = engines() == 2 && !pixmem_[1].empty();
     const unsigned engine = two ? fy & 1 : 0, row = two ? static_cast<unsigned>(fy) >> 1 : static_cast<unsigned>(fy);
     const unsigned tiles = std::max(1u, rss_[kDrbSize] & 3);
     const unsigned pg = (page + row / kTileRows * tiles + static_cast<unsigned>(fx) / kOverlayTileWidth) & (kPages - 1);
     const unsigned p = (row % kTileRows) * kOverlayTileWidth + fx % kOverlayTileWidth;
     shift = 9 * (p % 4);
+    if (gpu_) gpu_->host_page(pg, false);
     return &pixmem_[engine][std::size_t{pg} * kTileWidth * kTileRows + p / 4];
 }
 
 // The writable form notes the page row written for render().
 u64* Impact::overlay_word(unsigned page, int fx, int fy, unsigned& shift) {
     u64* p = const_cast<u64*>(static_cast<const Impact*>(this)->overlay_word(page, fx, fy, shift));
-    mark_written(engine_of(fy), p);  // an overlay page row is one main page row's words
+    const unsigned engine = engine_of(fy);
+    mark_written(engine, p);  // an overlay page row is one main page row's words
+    if (gpu_) gpu_->host_page(static_cast<unsigned>((p - pixmem_[engine].data()) / (kTileWidth * kTileRows)), true);
     return p;
 }
 
@@ -1772,9 +1778,11 @@ Impact::PixelTarget Impact::rss_target() const {
 }
 
 void Impact::store_pixel(int fx, int fy, u32 colour) {
-    settle();
+    settle_pixels();
     if (!pixel_visible(fx, fy)) return;
     if (((rss_[kPp1FillMode] >> 14) & 0x7F) == 0x50) {  // the clip-ID planes, under PP1WINMODE's write enables (11:10)
+        settle();
+        if (gpu_) gpu_->cid_changed(fy);
         u8& c = cid_[std::size_t{static_cast<unsigned>(fy)} * kFbSize + static_cast<unsigned>(fx)];
         const u8 m = static_cast<u8>((rss_[kPp1WinMode] >> 10) & 3);
         c = static_cast<u8>((c & ~m) | (colour & m));
@@ -1826,7 +1834,7 @@ Impact::StorePlan Impact::store_plan(const PixelTarget& t) const {
 }
 
 void Impact::store_planned(const StorePlan& p, int fx, int fy, u32 colour) {
-    settle();
+    settle_pixels();
     if (p.overlay) {
         store_overlay(p.t, fx, fy, colour & 0xFF);
         ++pixels_drawn_;
@@ -1904,7 +1912,8 @@ Impact::Shown Impact::shown() const {
 // As render_full(), but converting only the rows that show a page row
 // written since the last call, or that the cursor left or entered.
 bool Impact::render(std::vector<u32>& argb, unsigned& width, unsigned& height) {
-    settle();
+    settle_pixels();
+    if (gpu_) fetch_shown();
     const Shown now = shown();
     width = now.width, height = now.height;
     const std::size_t total = std::size_t{width} * height;
@@ -1957,12 +1966,52 @@ bool Impact::render(std::vector<u32>& argb, unsigned& width, unsigned& height) {
 }
 
 bool Impact::render_full(std::vector<u32>& argb, unsigned& width, unsigned& height) const {
-    settle();
+    settle_pixels();
+    if (gpu_) fetch_shown();
     display_size(width, height);
     argb.assign(std::size_t{width} * height, 0xFF000000u);
     if (!dac_.regs[4]) return true;  // pixel read mask 0: blank
     scan_out(argb, width, height, nullptr);
     return true;
+}
+
+// The pages scan_out() is going to look at that the card has drawn: those of
+// each window's own buffer.
+void Impact::fetch_shown() const {
+    unsigned width, height;
+    display_size(width, height);
+    const u32 table = vc3_.regs[kVc3MainDids];
+    const u32 dib = be_bytes(xmap_.dib.data(), 4), buf_select = be_bytes(xmap_.buf_select.data(), 4);
+    const unsigned page_a = dib & 0x3FF, page_b = (dib >> 10) & 0x3FF, overlay_page = (dib >> 20) & 0x3FF;
+    const unsigned tiles = std::max(1u, (rss_[kDrbSize] >> 2) & 15), otiles = std::max(1u, rss_[kDrbSize] & 3), two = engines() == 2;
+    std::vector<unsigned> pages;
+    std::array<bool, kPages> seen{};
+    auto show = [&](unsigned page) {
+        page %= kPages;
+        if (!std::exchange(seen[page], true) && gpu_->page_on_card(page)) pages.push_back(page);
+    };
+    std::vector<u8> dids(width, 0);
+    u32 last_line = ~0u;
+    unsigned last_pages = ~0u;
+    for (unsigned row = 0; row < height; ++row) {
+        const unsigned row_pages = ((height - 1 - row) >> two) / kTileRows;
+        const u32 line = table ? vc3_.sram[(table + row) & 0x7FFF] : 0;
+        if (row_pages == last_pages && line == last_line) continue;  // the same again
+        if (row_pages != last_pages)
+            for (unsigned x = 0; x < width; x += kOverlayTileWidth) show(overlay_page + row_pages * otiles + x / kOverlayTileWidth);
+        last_line = line, last_pages = row_pages;
+        if (table) did_row(table, row, width, dids);
+        for (unsigned x = 0; x < width;) {  // a window ID at a time (see scan_out())
+            const u8 did = dids[x];
+            unsigned end = x + 1;
+            while (end < width && dids[end] == did) ++end;
+            const u32 fmt = be_bytes(xmap_.main_mode.data() + 4 * did, 4) & 31;
+            const unsigned page = fmt != 5 && fmt != 7 && fmt >= 4 && ((buf_select >> did) & 1) ? page_b : page_a;
+            for (unsigned t = x / kTileWidth; t <= (end - 1) / kTileWidth; ++t) show(page + row_pages * tiles + t);
+            x = end;
+        }
+    }
+    if (!pages.empty()) gpu_->fetch(pages);
 }
 
 void Impact::scan_out(std::vector<u32>& argb, unsigned width, unsigned height, const u8* rows) const {

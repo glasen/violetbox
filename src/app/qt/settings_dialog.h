@@ -66,7 +66,7 @@ private:
     QWidget* forwards_box_;
     QListWidget* forwards_;
     QComboBox *timing_, *log_, *wheel_;
-    QCheckBox *idle_, *scsi_, *jit_, *cache_, *audio_, *audio_in_;
+    QCheckBox *idle_, *scsi_, *jit_, *cache_, *audio_, *audio_in_, *graphics_gpu_;
 };
 
 }  // namespace sg::app

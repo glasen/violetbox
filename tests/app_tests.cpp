@@ -120,6 +120,8 @@ TEST(settings_round_trip_and_validation) {
     CHECK(!app::set_option(s, "console", "d", error));
     CHECK(s.quick_scsi_scan);  // the default
     CHECK(app::set_option(s, "quick_scsi_scan", "0", error));
+    CHECK(!s.graphics_gpu);  // the default
+    CHECK(app::set_option(s, "graphics_gpu", "1", error));
     CHECK(!app::set_option(s, "ram_mb", "100", error));  // not a multiple of 16
     CHECK(!app::set_option(s, "cpu", "r12000", error));
     CHECK(!app::set_option(s, "hostfwd", "tcp:0:22", error));
@@ -143,6 +145,7 @@ TEST(settings_round_trip_and_validation) {
     CHECK_STR(loaded.wheel_keys, std::string("arrows"));
     CHECK_STR(loaded.console, std::string("serial"));
     CHECK(!loaded.quick_scsi_scan);
+    CHECK(loaded.graphics_gpu);
     const auto config = loaded.indy_config();
     CHECK_EQ(config.prid, 0x0430u);
     CHECK_EQ(config.cpu_hz, 175.0e6);

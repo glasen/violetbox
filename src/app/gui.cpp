@@ -1276,6 +1276,10 @@ void Gui::draw_settings() {
                 edit_.graphics = gfx < boards;
                 if (edit_.graphics) edit_.graphics_board = kBoards[gfx];
             }
+            if (edit_.graphics && edit_.graphics_board == "max-impact") {
+                label("");
+                ImGui::Checkbox("Draw OpenGL on this computer's graphics card", &edit_.graphics_gpu);
+            }
             if (edit_.graphics) {
                 label("Console");
                 ImGui::SetNextItemWidth(-1);

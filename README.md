@@ -148,6 +148,8 @@ You need:
 - **Qt 6** (6.4 or later, Widgets and OpenGLWidgets; optional, Linux only) for
   the Qt window. It needs SDL3 too, which plays the sound. Without it the
   Dear ImGui window is built alone; `-DSG_WITH_QT=OFF` leaves it out on purpose;
+- **Vulkan** (headers, loader and the `glslc` shader compiler; optional)
+  for `--graphics-gpu`
 - **libslirp** for user-mode networking (`--net user`). Without it only
   `--net tap:NAME` is available.
 
@@ -257,6 +259,7 @@ Main options (`siliconghost --help` lists them all):
 | `--cpu-mhz N` | CPU clock: one the module shipped at on that platform (default: the module's usual clock) |
 | `--any-clock` | allow a `--cpu-mhz` no such machine shipped with |
 | `--graphics xl24\|max-impact\|none` | the 24-bit Newport (default), Maximum IMPACT with 4 MB of texture memory (Indigo²; the only graphics on the IP28, and its default), or no board (the console is then on the first serial port) |
+| `--graphics-gpu` | draw Maximum IMPACT's OpenGL on this computer's graphics card (Vulkan 1.2) instead of the processor; off by default. A colour may differ by a step here and there; without a suitable card the processor draws |
 | `--console graphics\|serial` | write the PROM's console setting to the NVRAM at power-on: the screen and keyboard, or serial port 1 (default: leave it as the NVRAM has it) |
 | `--graphics-rev N` | the board revision the Newport reports, 0-7 (default 0); drivers pick timings and cursor offsets by it |
 | `--headless` | no window: both serial ports use the terminal |

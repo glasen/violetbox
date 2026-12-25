@@ -99,6 +99,12 @@ QWidget* SettingsDialog::machine_page() {
     form->addRow("Clock", clock_ = new QComboBox);
     form->addRow("Memory", memory_ = new QComboBox);
     form->addRow("Graphics", graphics_ = new QComboBox);
+    graphics_gpu_ = new QCheckBox("Draw OpenGL on this computer's graphics card");
+    graphics_gpu_->setToolTip("Maximum IMPACT only, with Vulkan. A colour may differ by a step here and there from what\n"
+                              "the processor draws. Without a suitable card the processor draws as before.");
+    graphics_gpu_->setChecked(edit_.graphics_gpu);
+    connect(graphics_gpu_, &QCheckBox::toggled, this, [this](bool on) { edit_.graphics_gpu = on; });
+    form->addRow(QString(), graphics_gpu_);
     console_ = new QComboBox;
     console_->addItem("As the NVRAM has it", "");
     console_->addItem("Graphics screen and keyboard", "graphics");
@@ -167,6 +173,7 @@ void SettingsDialog::fill_machine() {
     if (edit_.graphics && graphics_->findData(str(edit_.graphics_board)) < 0)
         edit_.graphics_board = graphics_->itemData(0).toString().toStdString();
     select(graphics_, edit_.graphics ? str(edit_.graphics_board) : QString(""));
+    graphics_gpu_->setVisible(edit_.graphics && edit_.graphics_board == "max-impact");
     console_->setVisible(edit_.graphics);
     console_label_->setVisible(edit_.graphics);
     show_prom();

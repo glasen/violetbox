@@ -51,6 +51,7 @@ struct IndyConfig {
     enum class GraphicsBoard { Xl24, MaxImpact };
     GraphicsBoard graphics_board = GraphicsBoard::Xl24;  // which (IMPACT: Indigo2 only)
     int graphics_revision = -1;  // the Newport's board revision, 0-7; -1 for the usual one
+    bool graphics_gpu = false;   // IMPACT: GL drawn by the host's graphics card, where there is one that can
     std::string disk_image;     // SCSI disk (ID 1), raw 512-byte blocks
     // SCSI CD-ROM (ID 4) discs, raw 512-byte blocks (IRIX media layout). The
     // first is in the drive at power-on; ejecting moves on to the next.

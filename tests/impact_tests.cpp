@@ -4,8 +4,11 @@
 // console driver does.
 #include <array>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <string>
 #include <vector>
 
 #include "core/endian.h"
@@ -834,6 +837,71 @@ TEST(impact_gl_greatest_depth_is_the_farthest) {
             for (int x = 0; x < 64; ++x) hidden += gl_pixel(t, x, y) != 0xFF0000u;
         CHECK_EQ(hidden, 0u);
     }
+}
+
+// The host's graphics card draws the picture the processor does (a card may
+// round a colour the other way now and then), with triangles, lines, points
+// and clears in one another's order, and the board's own drawing and reading
+// in between. Without a card that can there is nothing to test.
+TEST(impact_gl_on_the_graphics_card_is_the_same) {
+    constexpr int kSize = 256;
+    Rig cpu, card;
+    std::string error;
+    if (!card.board.use_gpu(error)) {
+        std::printf("  (skipped: %s)\n", error.c_str());
+        return;
+    }
+    auto draw = [&](Rig& t) {
+        t.console_setup();
+        t.fill(90, 600, 300, 300, 0x203040);  // where the window will be
+        gl_context(t, 0x1000, true, 100, 200, kSize, kSize);
+        gl_rgb24(t, kSize, kSize);
+        tok(t, 0x0BC, {0xFFFFFF});
+        tok(t, 0x04A);
+        tok(t, 0x03F, {0x302, 0x303});
+        u32 seed = 11;
+        auto unit = [&] { return seed = seed * 1664525u + 1013904223u, static_cast<float>(seed >> 16) / 65535.0f; };
+        for (int k = 0; k < 2500; ++k) {
+            if (k % 7 == 0) tok(t, 0x066, {k / 7 % 3 != 0});
+            if (k % 11 == 0) tok(t, 0x065, {k / 11 % 2 != 0});
+            if (k % 17 == 0) tok(t, 0x069, {k / 17 % 2 != 0}), tok(t, 0x06C, {k / 17 % 2 != 0});  // smooth lines, points
+            if (k % 19 == 0) tok(t, 0x045, {fbits(1 + 4 * unit())}), tok(t, 0x04D, {fbits(1 + 9 * unit())});
+            if (k % 1100 == 1099) tok(t, 0x04A);
+            if (k == 700) tok(t, 0x0BA, {fbits(0.2f), fbits(0.4f), fbits(0), fbits(1)}), tok(t, 0x015);
+            if (k % 600 == 599) gl_pixel(t, k % kSize, 100);  // looked at in between
+            const float x = unit() * 2 - 1, y = unit() * 2 - 1, size = k % 50 ? 0.12f : 1.2f;
+            const u32 kind = k % 5 == 1 ? 1 : k % 5 == 2 ? 0 : 4;  // a line, a point, triangles
+            tok(t, 0x016 + kind);
+            for (u32 i = 0; i < (kind == 4 ? 3 : kind + 1); ++i) {
+                tok(t, 0x002, {fbits(unit()), fbits(unit()), fbits(unit()), fbits(unit())});
+                vertex(t, x + (unit() - 0.5f) * size, y + (unit() - 0.5f) * size, unit() * 2 - 1);
+            }
+            tok(t, 0x020 + kind);
+        }
+        t.console_setup();
+        t.fill(200, 700, 50, 40, 0x00FFFF);  // the X server draws over it
+    };
+    draw(cpu), draw(card);
+    CHECK(card.board.gpu_in_use());
+    std::vector<u32> a, b;
+    unsigned width = 0, height = 0;
+    CHECK(cpu.board.render(a, width, height));
+    CHECK(card.board.render(b, width, height));
+    unsigned drawn = 0, differ = 0, far = 0;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        drawn += (a[i] & 0xFFFFFF) != 0;
+        if (a[i] == b[i]) continue;
+        ++differ;
+        for (int s = 0; s < 24; s += 8) far += std::abs(static_cast<int>(a[i] >> s & 0xFF) - static_cast<int>(b[i] >> s & 0xFF)) > 2;
+    }
+    CHECK(drawn > kSize * kSize);
+    CHECK(differ < 60);
+    CHECK(far < 20);
+    // Nothing drawn since: the same again, and so after a reset.
+    CHECK(card.board.render(b, width, height));
+    card.board.reset(), cpu.board.reset();
+    CHECK(card.board.render(b, width, height) && cpu.board.render(a, width, height));
+    CHECK(a == b);
 }
 
 // SCHEDULE_SWAP raises command-processor flag 0 (bit 10); a state readback
