@@ -30,6 +30,7 @@ public:
     static constexpr const char* kSettingsFilter = "Settings (*.ini *.conf *.cfg);;All files (*)";
     // Where a file chooser starts: beside `current`, else in that folder of
     // the user's SiliconGhost folder.
+    static QString share_help();  // how to use the shared folder in IRIX
     static QString start_folder(const QString& current, const char* folder);
 
 protected:
@@ -63,7 +64,9 @@ private:
     QComboBox* net_;
     QLineEdit *tap_, *mac_;
     QLabel *tap_label_, *net_help_;
-    QWidget* forwards_box_;
+    QWidget *forwards_box_, *share_box_;
+    QLineEdit* share_;
+    QCheckBox* share_read_only_;
     QListWidget* forwards_;
     QComboBox *timing_, *log_, *wheel_;
     QCheckBox *idle_, *scsi_, *jit_, *cache_, *audio_, *audio_in_, *graphics_gpu_;

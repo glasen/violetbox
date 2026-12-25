@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <deque>
 #include <mutex>
+#include <string>
 #include <vector>
 
 #include "core/types.h"
@@ -20,6 +21,13 @@ class NetBackend {
 public:
     virtual ~NetBackend() = default;
     virtual void send(const u8* frame, std::size_t length) = 0;
+    // Shares a folder of the host with the guest (see nfs_server.h), in place
+    // of any before; none if empty. For the emulation thread.
+    virtual bool share(const std::string& folder, bool read_only, std::string& error) {
+        (void)read_only;
+        if (!folder.empty()) error = "sharing a folder needs the network connection through this computer (user)";
+        return folder.empty();
+    }
     // Takes the oldest frame for the guest; false if there is none.
     bool receive(std::vector<u8>& frame);
     // Whether frames are waiting (cheap; any thread).

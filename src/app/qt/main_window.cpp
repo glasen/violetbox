@@ -131,6 +131,21 @@ void MainWindow::create_menus() {
     force_eject_ = media_->addAction("Force Eject", this, [this] { emulation_.eject(true); });
     force_eject_->setToolTip("Also when the system has locked the disc in");
     next_ = media_->addAction("Next Disc in Set\tCtrl+Alt+E", this, [this] { emulation_.next_disc(); });
+    media_->addSeparator();
+    share_ = media_->addMenu("Shared Folder");
+    share_->addAction("Choose Folder...", this, [this] {
+        const QString f = QFileDialog::getExistingDirectory(this, "Folder to Share with the Machine",
+                                                            settings_.share.empty() ? QDir::homePath() : str(settings_.share));
+        if (f.isEmpty()) return;
+        const bool first = settings_.share.empty();
+        share_folder(f.toStdString(), settings_.share_read_only);
+        if (first) show_share_help();
+    });
+    share_read_only_ = share_->addAction("Read-Only", this, [this](bool on) { share_folder(settings_.share, on); });
+    share_read_only_->setCheckable(true);
+    share_stop_ = share_->addAction("Stop Sharing", this, [this] { share_folder({}, settings_.share_read_only); });
+    share_->addSeparator();
+    share_->addAction("How to Use It in IRIX", this, &MainWindow::show_share_help);
 
     QMenu* view = menuBar()->addMenu("View");
     for (unsigned port = 0; port < 2; ++port) {
@@ -172,6 +187,9 @@ void MainWindow::create_menus() {
 }
 
 void MainWindow::show_media() {
+    share_->setTitle(settings_.share.empty() ? QString("Shared Folder") : "Shared Folder: " + menu_text(QDir(str(settings_.share)).dirName()));
+    share_read_only_->setChecked(settings_.share_read_only);
+    share_stop_->setEnabled(!settings_.share.empty());
     qDeleteAll(media_items_);
     media_items_.clear();
     if (!status_.discs.isEmpty()) media_items_ << media_->addSeparator();
@@ -350,6 +368,26 @@ void MainWindow::insert_disc() {
         this, "Insert CD-ROM", SettingsDialog::start_folder(status_.discs.value(std::max(0, status_.disc)), "diskImages"),
         SettingsDialog::kDiscFilter);
     if (!f.isEmpty()) emulation_.insert_disc(f);
+}
+
+// At once, unlike other settings.
+void MainWindow::share_folder(const std::string& folder, bool read_only) {
+    Settings s = settings_;
+    if (status_.on) {
+        s.cdroms.clear();
+        for (const QString& d : status_.discs) s.cdroms.push_back(d.toStdString());
+    }
+    s.share = folder, s.share_read_only = read_only;
+    // A machine described on the command line does not replace the saved one.
+    const bool save = !options_.power_on || !options_.settings_file.empty();
+    use_settings(s, save);
+    note(folder.empty() ? QString("No folder is shared") : "Shared" + QString(save ? ": " : " until SiliconGhost is closed: ") + str(folder));
+}
+
+void MainWindow::show_share_help() {
+    QMessageBox box(QMessageBox::NoIcon, "Shared Folder", SettingsDialog::share_help(), QMessageBox::Ok, this);
+    box.setTextInteractionFlags(Qt::TextSelectableByMouse);
+    box.exec();
 }
 
 void MainWindow::save_screenshot() {

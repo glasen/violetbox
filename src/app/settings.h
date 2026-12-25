@@ -65,6 +65,8 @@ struct Settings {
     std::string net = "user";  // user | tap:NAME | none
     std::vector<net::PortForward> forwards;
     std::string net_install;  // folder to install IRIX from over the network (net "user"); empty: none
+    std::string share;        // folder shared with the guest by NFS (net "user"); empty: none
+    bool share_read_only = false;
     Pacer::Mode timing = Pacer::Mode::Realtime;
     // Realtime timing, as multiples of the real CPU: its speed while the
     // guest times it (and its delay loops' from then on), and a cap on it

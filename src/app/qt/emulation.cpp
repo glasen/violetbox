@@ -61,7 +61,12 @@ void Emulation::post(Command c) {
 // --- What the window asks for ------------------------------------------------
 
 void Emulation::set_settings(const Settings& s) {
-    post([s](Session& x) { x.set_settings(s); });
+    post([this, s](Session& x) {
+        const bool other = s.share != x.settings().share || s.share_read_only != x.settings().share_read_only;
+        x.set_settings(s);
+        std::string error;
+        if (other && !x.share(error)) emit failed("The folder is not shared:\n\n" + QString::fromStdString(error));
+    });
 }
 
 void Emulation::power_on() {
@@ -72,6 +77,7 @@ void Emulation::power_on() {
             emit failed("The machine cannot be powered on:\n\n" + QString::fromStdString(error));
             return;
         }
+        if (!s.share_error().empty()) emit failed("The folder is not shared:\n\n" + QString::fromStdString(s.share_error()));
         const Settings& set = s.settings();
         if (set.audio || set.audio_in) audio_ = start_audio(*s.machine(), {set.audio, set.audio_in});
         forget_input();

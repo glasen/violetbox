@@ -34,6 +34,10 @@ public:
     void set_settings(Settings s) { settings_ = std::move(s); }
 
     bool power_on(std::string& error);
+    // Shares the settings' folder with the running guest, or stops sharing.
+    // Power-on does so too, but goes on without the folder: see share_error().
+    bool share(std::string& error);
+    const std::string& share_error() const { return share_error_; }
     // Immediately, as pulling the plug: the NVRAM is saved first.
     void power_off();
     bool on() const { return machine_ != nullptr; }
@@ -74,6 +78,7 @@ private:
     std::unique_ptr<net::NetBackend> network_;
     std::unique_ptr<ip22::Indy> machine_;
     std::unique_ptr<Pacer> pacer_;
+    std::string share_error_;
     u64 nvram_saved_ = 0;
     bool turbo_ = false;
     Pacer::Mode base_timing_ = Pacer::Mode::Realtime;

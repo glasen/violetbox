@@ -272,6 +272,8 @@ Main options (`siliconghost --help` lists them all):
 | `--audio-in` | let the machine record from the host's audio input (off by default) |
 | `--net user\|tap:NAME\|none` | Ethernet through user-mode NAT (default), a TAP interface, or none |
 | `--hostfwd tcp\|udp:HOST:GUEST` | with `--net user`, forward a host port to the guest |
+| `--share DIR` | with `--net user`, share a folder with the guest by NFS (see *Sharing a folder with the guest*) |
+| `--share-read-only` | the guest cannot change the shared folder |
 | `--netinstall DIR` | with `--net user`, let the guest boot and install IRIX over the network from this folder (see *Installing IRIX over the network*) |
 | `--no-jit`, `--no-block-cache`, `--no-idle-skip` | turn off the speed-ups |
 | `--no-quick-scsi-scan` | absent SCSI devices answer after the controller's programmed selection timeout instead of within 1 ms |
@@ -400,6 +402,32 @@ the kernel.
 
 With `--no-graphics`, an NVRAM set to `console=g` disables autoboot; choose
 *Start System* from the menu, or start with `--console serial`.
+
+### Sharing a folder with the guest
+
+`--share DIR` (in the Qt window: *Media*, *Shared Folder*, at any time)
+shares a folder of the host with the guest over its user-mode network, by an
+NFS version 3 server inside the emulator. It needs no service and no rights
+on the host, and only the guest can reach it. With the guest's network set
+up, IRIX 6.5 opens it at `/hosts/10.0.2.2/share` without further ado; else,
+as root:
+
+```
+mkdir /share
+mount 10.0.2.2:/share /share
+```
+
+or, for every start, in `/etc/fstab`: `10.0.2.2:/share /share nfs rw,bg 0 0`
+
+- The guest cannot leave the folder; symbolic links in it are followed by the
+  guest, in its own file system. `--share-read-only` keeps it from changes.
+- In the guest all files belong to root, and every user may do with them what
+  the emulator's user may on the host. Only root can change modes and dates.
+- File names are passed on as they are; IRIX shows umlauts and other
+  characters of UTF-8 names as several odd ones.
+- Programs that lock files need the mount option `private`; IRIX then writes
+  files with a delay, so the host sees them late.
+- Not available on Windows.
 
 ### Installing IRIX over the network
 

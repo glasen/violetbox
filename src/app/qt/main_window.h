@@ -46,6 +46,8 @@ private:
     void open_settings_file();
     void save_settings_file();
     void insert_disc();
+    void share_folder(const std::string& folder, bool read_only);
+    void show_share_help();
     void save_screenshot();
     void toggle_full_screen();
     void original_size();
@@ -63,7 +65,8 @@ private:
 
     QAction *power_, *power_off_, *reset_, *volume_up_, *volume_down_;
     QAction *eject_, *force_eject_, *insert_, *next_, *full_screen_, *show_bar_;
-    QMenu* media_;
+    QMenu *media_, *share_;
+    QAction *share_read_only_, *share_stop_;
     QList<QAction*> media_items_;
     QLabel *note_, *power_light_, *disk_light_, *cd_light_, *net_light_, *load_, *gfx_, *speed_, *lag_, *model_;
     QToolButton* turbo_;

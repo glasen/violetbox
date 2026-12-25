@@ -122,6 +122,8 @@ TEST(settings_round_trip_and_validation) {
     CHECK(app::set_option(s, "quick_scsi_scan", "0", error));
     CHECK(!s.graphics_gpu);  // the default
     CHECK(app::set_option(s, "graphics_gpu", "1", error));
+    CHECK(app::set_option(s, "share", "/some folder/x", error));
+    CHECK(app::set_option(s, "share_read_only", "1", error));
     CHECK(!app::set_option(s, "ram_mb", "100", error));  // not a multiple of 16
     CHECK(!app::set_option(s, "cpu", "r12000", error));
     CHECK(!app::set_option(s, "hostfwd", "tcp:0:22", error));
@@ -146,6 +148,8 @@ TEST(settings_round_trip_and_validation) {
     CHECK_STR(loaded.console, std::string("serial"));
     CHECK(!loaded.quick_scsi_scan);
     CHECK(loaded.graphics_gpu);
+    CHECK_STR(loaded.share, std::string("/some folder/x"));
+    CHECK(loaded.share_read_only);
     const auto config = loaded.indy_config();
     CHECK_EQ(config.prid, 0x0430u);
     CHECK_EQ(config.cpu_hz, 175.0e6);

@@ -71,6 +71,7 @@ add_library(sg_emu STATIC
   src/machine/ip22/impact_te.cpp
   src/machine/ip22/newport.cpp
   src/net/install_server.cpp
+  src/net/nfs_server.cpp
   src/net/net_backend.cpp
   src/net/slirp_backend.cpp
   src/net/tap_backend.cpp
@@ -285,6 +286,7 @@ if(SG_BUILD_TESTS)
     tests/newport_tests.cpp
     tests/app_tests.cpp
     tests/install_server_tests.cpp
+    tests/nfs_server_tests.cpp
   )
   target_link_libraries(sg_tests PRIVATE sg_app sg_warnings)
   # Tests keep whole machines (over 1 MB each) on the stack; Windows gives

@@ -85,7 +85,12 @@ void usage(const char* argv0) {
                    "                   interface to the guest (may be repeated)\n"
                    "  --netinstall DIR with --net user, let the guest boot and install IRIX from this\n"
                    "                   folder over the network, at 10.0.2.2: BOOTP and TFTP for the\n"
-                   "                   PROM, rsh for inst (read-only)\n",
+                   "                   PROM, rsh for inst (read-only)\n"
+                   "  --share DIR      with --net user, share this folder with the guest by NFS; in\n"
+                   "                   IRIX 6.5 at /hosts/10.0.2.2/share, or as root:\n"
+                   "                   mount 10.0.2.2:/share /mnt\n"
+                   "  --share-read-only\n"
+                   "                   the guest cannot change what is in the shared folder\n",
                    stderr);
     std::fprintf(stderr,
                  "  --machine BOARD  indy (default), indigo2, or indigo2-r10000 (IP28; not finished)\n"
@@ -286,7 +291,7 @@ int main(int argc, char** argv) {
             const char* key;
         } kValued[] = {{"--prom-dir", "prom_dir"},  {"--nvram", "nvram"},     {"--disk", "disk"},
                        {"--cdrom", "cdrom"}, {"--mac", "mac"},         {"--net", "net"},
-                       {"--hostfwd", "hostfwd"}, {"--netinstall", "net_install"}, {"--ram", "ram_mb"},  {"--cpu", "cpu"},  {"--machine", "machine"},
+                       {"--hostfwd", "hostfwd"}, {"--netinstall", "net_install"}, {"--share", "share"}, {"--ram", "ram_mb"},  {"--cpu", "cpu"},  {"--machine", "machine"},
                        {"--cpu-mhz", "cpu_mhz"}, {"--graphics", "graphics"},
                        {"--graphics-rev", "graphics_rev"}, {"--console", "console"}, {"--timing", "timing"},
 
@@ -299,7 +304,8 @@ int main(int argc, char** argv) {
                          {"--no-idle-skip", "idle_skip", "0"},
                          {"--no-block-cache", "block_cache", "0"}, {"--no-jit", "jit", "0"},
                          {"--no-quick-scsi-scan", "quick_scsi_scan", "0"},
-                         {"--no-audio", "audio", "0"},        {"--audio-in", "audio_in", "1"}};
+                         {"--no-audio", "audio", "0"},        {"--audio-in", "audio_in", "1"},
+                         {"--share-read-only", "share_read_only", "1"}};
         std::string key, value, error;
         for (const auto& v : kValued)
             if (!std::strcmp(a, v.flag)) key = v.key, value = next();

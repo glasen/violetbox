@@ -323,8 +323,29 @@ QWidget* SettingsDialog::network_page() {
     v->addWidget(row({plus, minus}), 0, Qt::AlignLeft);
     form->addRow(forwards_box_);
 
+    share_box_ = new QWidget;
+    auto* sv = new QVBoxLayout(share_box_);
+    sv->setContentsMargins(0, 0, 0, 0);
+    sv->addWidget(new QLabel("Folder of this computer shared with the machine (NFS)"));
+    share_ = new QLineEdit(str(edit_.share));
+    share_->setPlaceholderText("none");
+    share_->setClearButtonEnabled(true);
+    auto* browse = new QPushButton("Browse...");
+    browse->setAutoDefault(false);
+    connect(browse, &QPushButton::clicked, this, [this] {
+        const QString f = QFileDialog::getExistingDirectory(this, "Folder to Share with the Machine",
+                                                            share_->text().isEmpty() ? QDir::homePath() : share_->text());
+        if (!f.isEmpty()) share_->setText(f);
+    });
+    sv->addWidget(row({share_, browse}));
+    share_read_only_ = new QCheckBox("Read-only");
+    share_read_only_->setChecked(edit_.share_read_only);
+    sv->addWidget(share_read_only_);
+    sv->addWidget(hint("In IRIX 6.5: /hosts/10.0.2.2/share. Or as root: mount 10.0.2.2:/share /mnt"));
+    form->addRow(share_box_);
+
     net_help_ = new QLabel(
-        "<p>In IRIX, as root (until the next restart):</p>"
+        "<p>To set the network up in IRIX, as root (until the next restart):</p>"
         "<pre>ifconfig ec0 10.0.2.15 netmask 255.255.255.0 up\n"
         "route add default 10.0.2.2 1\n"
         "echo nameserver 10.0.2.3 > /etc/resolv.conf</pre>"
@@ -342,6 +363,17 @@ void SettingsDialog::show_network() {
     tap_label_->setVisible(mode == "tap");
     forwards_box_->setVisible(mode == "user");
     net_help_->setVisible(mode == "user");
+    share_box_->setVisible(mode == "user");
+}
+
+QString SettingsDialog::share_help() {
+    return "<p>The machine sees the folder as <b>10.0.2.2:/share</b>. Its network must be set up (Settings, Network).</p>"
+           "<p>IRIX 6.5 opens it by itself at <code>/hosts/10.0.2.2/share</code>.</p>"
+           "<p>On any version that has NFS 3, as root:</p>"
+           "<pre>mkdir /share\nmount 10.0.2.2:/share /share</pre>"
+           "<p>To have it there after every start, add this line to <code>/etc/fstab</code>:</p>"
+           "<pre>10.0.2.2:/share /share nfs rw,bg 0 0</pre>"
+           "<p>Another folder chosen here appears in the same place at once.</p>";
 }
 
 // --- The rest ------------------------------------------------------------------
@@ -407,6 +439,8 @@ bool SettingsDialog::read(QString& error) {
         return false;
     }
     edit_.net = mode == "tap" ? "tap:" + tap_->text().trimmed().toStdString() : mode.toStdString();
+    edit_.share = share_->text().trimmed().toStdString();
+    edit_.share_read_only = share_read_only_->isChecked();
     edit_.mac.reset();
     if (const QString text = mac_->text().trimmed(); !text.isEmpty()) {
         std::array<u8, 6> mac{};

@@ -3,6 +3,7 @@
 #include "net/slirp_backend.h"
 
 #include "net/install_server.h"
+#include "net/nfs_server.h"
 
 #if defined(SG_HAVE_SLIRP)
 
@@ -156,7 +157,15 @@ public:
             if (h != kNoWake) close_wake(h);
     }
 
+    bool share(const std::string& folder, bool read_only, std::string& error) override {
+        // Once there it stays, to tell a guest that has the folder mounted.
+        if (!nfs_ && folder.empty()) return true;
+        if (!nfs_) nfs_ = std::make_unique<NfsServer>([this](const u8* f, std::size_t n) { deliver(f, n); });
+        return nfs_->share(folder, read_only, error);
+    }
+
     void send(const u8* frame, std::size_t length) override {
+        if (nfs_ && nfs_->frame(frame, length)) return;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (install_ && install_->frame(frame, length, now_ms())) return;
@@ -302,6 +311,7 @@ private:
 
     Slirp* slirp_ = nullptr;
     std::unique_ptr<InstallServer> install_;
+    std::unique_ptr<NfsServer> nfs_;  // the emulation thread only
     std::mutex mutex_;
     std::vector<pollfd>* fds_ = nullptr;
     std::vector<std::unique_ptr<Timer>> timers_;

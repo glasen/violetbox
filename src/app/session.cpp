@@ -104,8 +104,16 @@ bool Session::power_on(std::string& error) {
         error = e.what();
         return false;
     }
+    share_error_.clear();
+    if (!share(share_error_)) SG_LOG(Warn, "session", "%s", share_error_.c_str());
     if (on_hook_) on_hook_(*machine_);
     return true;
+}
+
+bool Session::share(std::string& error) {
+    if (network_) return network_->share(settings_.share, settings_.share_read_only, error);
+    if (machine_ && !settings_.share.empty()) error = "sharing a folder needs a network connection";
+    return error.empty();
 }
 
 void Session::power_off() {
