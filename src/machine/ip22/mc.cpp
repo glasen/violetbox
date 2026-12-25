@@ -6,6 +6,7 @@
 
 #include <algorithm>
 
+#include "core/endian.h"
 #include "core/log.h"
 
 namespace sg::ip22 {
@@ -578,12 +579,27 @@ void Mc::finish_dma() {
                 for (u32 n = 0; n < width; n += 8) {
                     u64 data = 0;
                     bus_.read<u64>(gio, data);
+                    if (step > 0 && width - n >= 8 && !(a & 7)) {  // a whole word at once
+                        const u32 at = dma_translate(a, true, fault);
+                        if (bus_.host_write_ptr(at)) {
+                            bus_.write<u64>(at, data);
+                            a += 8;
+                            continue;
+                        }
+                    }
                     for (u32 b = 0; b < 8 && n + b < width; ++b, a += static_cast<u32>(step))
                         bus_.write<u8>(dma_translate(a, true, fault), static_cast<u8>(data >> (56 - 8 * b)));
                 }
             } else {
                 for (u32 n = 0; n < width; n += 8) {
                     u64 data = 0;
+                    if (step > 0 && width - n >= 8 && (a & 0xFFF) <= 0xFF8) {
+                        if (const u8* from = bus_.host_read_ptr(dma_translate(a, false, fault))) {
+                            bus_.write<u64>(gio, load_be<u64>(from));
+                            a += 8;
+                            continue;
+                        }
+                    }
                     for (u32 b = 0; b < 8 && n + b < width; ++b, a += static_cast<u32>(step)) {
                         u8 v = 0;
                         bus_.read<u8>(dma_translate(a, false, fault), v);

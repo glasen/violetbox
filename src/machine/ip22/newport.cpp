@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 
 #include "core/endian.h"
 #include "core/log.h"
@@ -625,7 +626,14 @@ u32 Newport::host_color(u32* alpha) {
 // set without COLORHOST, to blend iterated colours by host alphas).
 u32 Newport::source_color(int x, int y) {
     src_wide_ = false;
-    if (fastclear_) return default_color(colorvram_);
+    auto iterated_alpha = [this]() -> u32 {
+        const u32 a = (static_cast<u32>(curr_alpha_) >> 11) & 0x1FF;
+        return (a >= 0x180 || curr_alpha_ < 0) ? 0 : std::min<u32>(a, 0xFF);
+    };
+    if (fastclear_) {
+        src_alpha_ = iterated_alpha();  // for the alpha test
+        return default_color(colorvram_);
+    }
     u32 host_alpha = 0xFF, colour;
     if (drawmode0_ & kDm0ColorHost) {
         colour = host_color(&host_alpha);
@@ -642,8 +650,7 @@ u32 Newport::source_color(int x, int y) {
             }
             src_alpha_ = host_alpha;
         } else {
-            const u32 a = (static_cast<u32>(curr_alpha_) >> 11) & 0x1FF;
-            src_alpha_ = (a >= 0x180 || curr_alpha_ < 0) ? 0 : std::min<u32>(a, 0xFF);
+            src_alpha_ = iterated_alpha();
         }
     }
     return colour;
@@ -829,6 +836,385 @@ void Newport::plot_source(int x, int y, u32 colour) {
     store(px, py, colour);
 }
 
+// ---- Whole rows ----
+// plot() and plot_source() decide everything anew for each pixel. Most of it
+// is the same for a whole GO: Paint holds it, worked out once, and what
+// remains for a row is a plain loop. Options::by_pixel keeps to the pixel functions; the
+// tests compare the two.
+
+// What store() does with a colour. The 16 logic ops are the sums of four
+// terms, each there if its bit of the op is set.
+struct Newport::Paint {
+    std::vector<u32>* planes = nullptr;  // null: no planes selected, nothing stored
+    u32 write = 0;                       // WRMASK
+    bool copy = true;                    // the source alone
+    u32 both = 0, source = 0, target = 0, neither = 0;
+    // A value as store() lays it out: (value & pixel) * lanes << up; and the
+    // pixel of the buffer DBLSRC names, seen in every lane.
+    u32 pixel = 0, lanes = 1;
+    unsigned up = 0, down = 0;
+    bool spread_target = false;
+
+    u32 lay_out(u32 colour) const { return ((colour & pixel) * lanes) << up; }
+    // A laid out source and the frame buffer's word: what the logic op makes.
+    u32 combine(u32 s, u32 old) const {
+        if (copy) return s;
+        const u32 d = spread_target ? ((old >> down) & pixel) * lanes : old;
+        return (s & d & both) | (s & ~d & source) | (~s & d & target) | (~(s | d) & neither);
+    }
+};
+
+Newport::Paint Newport::paint() const {
+    static constexpr u32 kLanes[4] = {0x11111111, 0x01010101, 0x1001, 1};
+    const unsigned planes = drawmode1_ & 7, depth = (drawmode1_ >> 3) & 3, op = drawmode1_ >> 28;
+    const bool rgb = planes == kPlanesRgb || planes == kPlanesRgba;
+    Paint p;
+    if (planes != kPlanesNone && planes != 3 && planes != 7) p.planes = const_cast<std::vector<u32>*>(rgb ? &rgbci_ : &cidaux_);
+    p.write = wrmask_ & 0xFFFFFF;
+    p.pixel = depth_mask(depth);
+    p.lanes = kLanes[depth];
+    p.up = planes == kPlanesOlay ? 8 : planes == kPlanesPup ? 2 : 0;
+    p.down = src_shift();
+    p.spread_target = rgb && depth < 3;
+    p.copy = fastclear_ || (drawmode1_ & kDm1Blend) || op == 3;
+    p.both = op & 1 ? ~0u : 0;
+    p.source = op & 2 ? ~0u : 0;
+    p.target = op & 4 ? ~0u : 0;
+    p.neither = op & 8 ? ~0u : 0;
+    return p;
+}
+
+inline void Newport::paint_pixel(const Paint& p, int px, int py, u32 laid_out) {
+    ++pixels_drawn_;
+    if (!p.planes) return;
+    u32& at = (*p.planes)[static_cast<std::size_t>(py) * kPitch + static_cast<std::size_t>(px)];
+    const u32 change = (at ^ p.combine(laid_out, at)) & p.write;
+    if (!change) return;
+    at ^= change;
+    ++display_version_;
+    row_dirty_[static_cast<std::size_t>(py)] = 1;
+}
+
+// Stores value(px) in the columns [first, last], where `enable` (by column;
+// null: everywhere) is all ones.
+template <class Value>
+void Newport::paint_row(const Paint& p, int py, int first, int last, const u32* enable, Value value) {
+    u32* const row = p.planes->data() + static_cast<std::size_t>(py) * kPitch;
+    const u32 write = p.write;
+    u32 changed = 0;
+    auto run = [&](auto mask, auto combine) {
+        for (int px = first; px <= last; ++px) {
+            const u32 old = row[px], change = (old ^ combine(value(px), old)) & mask(px);
+            changed |= change;
+            row[px] = old ^ change;
+        }
+    };
+    auto with = [&](auto combine) {
+        if (enable) run([=](int px) { return write & enable[px]; }, combine);
+        else run([=](int) { return write; }, combine);
+    };
+    if (p.copy) {
+        with([](u32 s, u32) { return s; });
+    } else {
+        const u32 both = p.both, source = p.source, target = p.target, neither = p.neither;
+        const u32 pixel = p.pixel, lanes = p.lanes;
+        const unsigned down = p.down;
+        auto op = [=](u32 s, u32 d) { return (s & d & both) | (s & ~d & source) | (~s & d & target) | (~(s | d) & neither); };
+        if (p.spread_target) with([=](u32 s, u32 old) { return op(s, ((old >> down) & pixel) * lanes); });
+        else with(op);
+    }
+    if (changed) {
+        ++display_version_;
+        row_dirty_[static_cast<std::size_t>(py)] = 1;
+    }
+}
+
+// clip() for the n pixels from (x, y) in steps of dx: the columns that show,
+// and in px the one (x, y) itself falls on.
+Newport::Runs Newport::visible(int x, int dx, int n, int y, int& px) const {
+    Runs r;
+    if (drawmode0_ & kDm0XyOffset) {
+        x += xmove_;
+        y += ymove_;
+    }
+    const int xwin = static_cast<s16>(xywin_ >> 16) - 0x1000;
+    px = x + xwin;
+    int lo = dx > 0 ? x : x - n + 1, hi = dx > 0 ? x + n - 1 : x;
+    if (clipmode_ & 1) {
+        if (y < static_cast<s16>(smask0y_ >> 16) || y > static_cast<s16>(smask0y_)) return r;
+        lo = std::max<int>(lo, static_cast<s16>(smask0x_ >> 16));
+        hi = std::min<int>(hi, static_cast<s16>(smask0x_));
+    }
+    lo = std::max(lo + xwin, 0);
+    hi = std::min(hi + xwin, kPitch - 1);
+    r.py = (drawmode1_ & kDm1YFlip) ? static_cast<s16>(xywin_) - 0x2000 - y : y + static_cast<s16>(xywin_) - 0x1000;
+    if (lo > hi || r.py < 0 || r.py >= kRows) return r;
+    if (!(clipmode_ & 0x1E)) {
+        r.run[0] = {lo, hi};
+        r.count = 1;
+        return r;
+    }
+    for (unsigned m = 0; m < 4; ++m) {
+        if (!(clipmode_ & (2u << m))) continue;
+        const u32 mx = smask_[2 * m], my = smask_[2 * m + 1];
+        if (r.py < static_cast<s16>(my >> 16) - 0x1000 || r.py > static_cast<s16>(my) - 0x1000) continue;
+        const std::pair<int, int> part{std::max(lo, static_cast<s16>(mx >> 16) - 0x1000), std::min(hi, static_cast<s16>(mx) - 0x1000)};
+        if (part.first > part.second) continue;
+        auto at = static_cast<std::size_t>(r.count++);
+        for (; at > 0 && part.first < r.run[at - 1].first; --at) r.run[at] = r.run[at - 1];
+        r.run[at] = part;
+    }
+    if (r.count < 2) return r;
+    // The masks may overlap; a pixel is drawn once.
+    int kept = 0;
+    for (int i = 1; i < r.count; ++i) {
+        auto& last = r.run[static_cast<std::size_t>(kept)];
+        const auto next = r.run[static_cast<std::size_t>(i)];
+        if (next.first <= last.second) last.second = std::max(last.second, next.second);
+        else r.run[static_cast<std::size_t>(++kept)] = next;
+    }
+    r.count = kept + 1;
+    return r;
+}
+
+bool Newport::clip_box(Box& box) const {
+    const unsigned masks = (clipmode_ >> 1) & 0xF;
+    if (masks & (masks - 1)) return false;
+    const int mx = (drawmode0_ & kDm0XyOffset) ? xmove_ : 0, my = (drawmode0_ & kDm0XyOffset) ? ymove_ : 0;
+    const bool flip = drawmode1_ & kDm1YFlip;
+    box.dy = flip ? -1 : 1;
+    box.px = mx + static_cast<s16>(xywin_ >> 16) - 0x1000;
+    box.py = flip ? static_cast<s16>(xywin_) - 0x2000 - my : my + static_cast<s16>(xywin_) - 0x1000;
+    // In the frame buffer first, then turned into window coordinates.
+    int left = 0, right = kPitch - 1, top = 0, bottom = kRows - 1;
+    for (unsigned m = 0; m < 4; ++m) {
+        if (!(masks & (1u << m))) continue;
+        const u32 sx = smask_[2 * m], sy = smask_[2 * m + 1];
+        left = std::max(left, static_cast<s16>(sx >> 16) - 0x1000);
+        right = std::min(right, static_cast<s16>(sx) - 0x1000);
+        top = std::max(top, static_cast<s16>(sy >> 16) - 0x1000);
+        bottom = std::min(bottom, static_cast<s16>(sy) - 0x1000);
+    }
+    box.x0 = left - box.px;
+    box.x1 = right - box.px;
+    box.y0 = flip ? box.py - bottom : top - box.py;
+    box.y1 = flip ? box.py - top : bottom - box.py;
+    if (clipmode_ & 1) {
+        box.x0 = std::max(box.x0, static_cast<s16>(smask0x_ >> 16) - mx);
+        box.x1 = std::min(box.x1, static_cast<s16>(smask0x_) - mx);
+        box.y0 = std::max(box.y0, static_cast<s16>(smask0y_ >> 16) - my);
+        box.y1 = std::min(box.y1, static_cast<s16>(smask0y_) - my);
+    }
+    return true;
+}
+
+bool Newport::pixels_stand_alone() const {
+    if (opts_.by_pixel || zfail_ || (drawmode0_ & kDm0AlphaHost) || ((drawmode1_ >> 12) & 7) != 7) return false;
+    const unsigned planes = drawmode1_ & 7;
+    const bool blends = (drawmode1_ & kDm1Blend) && (drawmode1_ & kDm1RgbMode) && !fastclear_ &&
+                        (planes == kPlanesRgb || planes == kPlanesRgba);
+    return !blends;
+}
+
+namespace {
+
+// An iterator (iterate_shade()) after any number of steps. A clamped one
+// moves one way until it reaches an end, and stays there.
+struct Ramp {
+    u32 start, second, slope;  // the values after no and one step
+    int steps = std::numeric_limits<int>::max();  // from the second value; more change nothing
+    s32 low = std::numeric_limits<s32>::min(), high = std::numeric_limits<s32>::max();
+
+    Ramp(s32 value, s32 step, bool clamped) : start(static_cast<u32>(value)), second(start + static_cast<u32>(step)), slope(static_cast<u32>(step)) {
+        if (!clamped) return;
+        low = 0;
+        high = 0xFF << 11;
+        second = static_cast<u32>(std::clamp(static_cast<s32>(second), low, high));
+        steps = step ? high / std::abs(step) + 1 : 0;
+    }
+    s32 after(int i) const {  // i > 0
+        const s32 v = static_cast<s32>(second + static_cast<u32>(std::min(i - 1, steps)) * slope);
+        return std::min(std::max(v, low), high);
+    }
+};
+
+// One 8-bit channel in reduce_rgb().
+template <bool Dither>
+u32 reduce_channel(u32 p, unsigned n, u32 threshold) {
+    const u32 s = (p >> (4 - n)) - (p >> 4);
+    if constexpr (Dither) return (s >> 4) + ((s & 15) > threshold ? 1 : 0);
+    else return n == 1 ? p >> 7 : (s >> 4) + ((s >> 3) & 1);
+}
+
+}  // namespace
+
+// shaded_color() and reduce_rgb() for the columns [first, last] of a row in
+// RGB mode, laid out as store() puts them.
+template <unsigned Depth, bool Dither>
+void Newport::shade_row(const Paint& p, int x, int y, int dx, int px0, int first, int last, u32* value) const {
+    const bool clamped = drawmode0_ & kDm0CiClamp;
+    const Ramp red(curr_red_, sext(slopered_, 24), clamped), green(curr_grn_, sext(slopegrn_, 20), clamped),
+        blue(curr_blue_, sext(slopeblue_, 20), clamped);
+    const u32 lanes = p.lanes, pixel = p.pixel;
+    const unsigned up = p.up;
+    u32 matrix[4];  // by column
+    for (int c = 0; c < 4; ++c) matrix[c] = static_cast<u32>(kBayer[(x + c - px0) & 3][y & 3]);
+    for (int c = first; c <= last; ++c) {
+        const int i = (c - px0) * dx;
+        auto channel = [i](const Ramp& ramp) -> u32 {
+            const u32 v = static_cast<u32>(ramp.after(i)), eight = (v >> 11) & 0x1FF;
+            return static_cast<s32>(v) < 0 || eight >= 0x180 ? 0 : std::min(eight, 0xFFu);
+        };
+        const u32 r = channel(red), g = channel(green), b = channel(blue), t = Dither ? matrix[c & 3] : 0;
+        u32 v;
+        if constexpr (Depth == 0) v = (reduce_channel<Dither>(b, 1, t) << 3) | (reduce_channel<Dither>(g, 2, t) << 1) | reduce_channel<Dither>(r, 1, t);
+        else if constexpr (Depth == 1) v = (reduce_channel<Dither>(b, 2, t) << 6) | (reduce_channel<Dither>(g, 3, t) << 3) | reduce_channel<Dither>(r, 3, t);
+        else if constexpr (Depth == 2) v = (reduce_channel<Dither>(b, 4, t) << 8) | (reduce_channel<Dither>(g, 4, t) << 4) | reduce_channel<Dither>(r, 4, t);
+        else v = (b << 16) | (g << 8) | r;
+        value[c] = ((v & pixel) * lanes) << up;
+    }
+    if (px0 >= first && px0 <= last)  // the first pixel, before any step
+        value[px0] = p.lay_out(reduce_rgb(shaded_color(x, y), x, y));
+}
+
+// iterate_shade() n times (n > 0), in RGB mode.
+void Newport::step_shade(int n) {
+    const bool clamped = drawmode0_ & kDm0CiClamp;
+    curr_red_ = Ramp(curr_red_, sext(slopered_, 24), clamped).after(n);
+    curr_alpha_ = Ramp(curr_alpha_, sext(slopealpha_, 20), clamped).after(n);
+    curr_grn_ = Ramp(curr_grn_, sext(slopegrn_, 20), clamped).after(n);
+    curr_blue_ = Ramp(curr_blue_, sext(slopeblue_, 20), clamped).after(n);
+}
+
+// The n pixels from (x, y) in steps of dx: the source colour where the
+// pattern (from its msb, every 32 pixels) has a one, COLORBACK or nothing
+// elsewhere.
+void Newport::draw_row(const Paint& p, int x, int y, int dx, int n, u32 pattern, bool opaque) {
+    int px0;
+    const Runs runs = visible(x, dx, n, y, px0);
+    const bool shade = (drawmode0_ & kDm0Shade) && !fastclear_, patterned = pattern != ~0u;
+    const bool reduce = (drawmode1_ & kDm1RgbMode) && !fastclear_;
+    // The colour of the pixel at column c; dithering looks at window positions.
+    auto colour = [&](int c) {
+        const int wx = x + (c - px0);
+        if (fastclear_) return default_color(colorvram_);
+        const u32 v = shaded_color(wx, y);
+        return reduce ? reduce_rgb(v, wx, y) : v;
+    };
+    if (!shade && !patterned && runs.count) {
+        u32 four[4];
+        const int first = runs.run[0].first;
+        for (int i = 0; i < 4; ++i) four[(first + i) & 3] = p.lay_out(colour(first + i));
+        const bool plain = four[0] == four[1] && four[0] == four[2] && four[0] == four[3];
+        for (int i = 0; i < runs.count; ++i) {
+            const auto [a, b] = runs.run[static_cast<std::size_t>(i)];
+            pixels_drawn_ += static_cast<u64>(b - a + 1);
+            if (!p.planes) continue;
+            if (plain) paint_row(p, runs.py, a, b, nullptr, [v = four[0]](int) { return v; });
+            else paint_row(p, runs.py, a, b, nullptr, [&four](int c) { return four[c & 3]; });
+        }
+        return;
+    }
+    if (!shade && !runs.count) return;
+
+    std::array<u32, kPitch> value, enable;
+    auto at = [](int c) { return static_cast<std::size_t>(c); };
+    // The colours first, in every column between the outermost ones that show.
+    const int lo = runs.count ? runs.run[0].first : 0, hi = runs.count ? runs.run[at(runs.count - 1)].second : -1;
+    if (shade && reduce) {
+        if (lo <= hi) {
+            const bool dither = drawmode1_ & kDm1Dither;
+            auto fill = [&]<unsigned Depth>() {
+                if (dither) shade_row<Depth, true>(p, x, y, dx, px0, lo, hi, value.data());
+                else shade_row<Depth, false>(p, x, y, dx, px0, lo, hi, value.data());
+            };
+            switch ((drawmode1_ >> 3) & 3) {
+                case 0: fill.template operator()<0>(); break;
+                case 1: fill.template operator()<1>(); break;
+                case 2: fill.template operator()<2>(); break;
+                default: shade_row<3, false>(p, x, y, dx, px0, lo, hi, value.data()); break;
+            }
+        }
+        step_shade(n);
+    } else if (shade) {
+        for (int i = 0, c = px0; i < n; ++i, c += dx) {
+            if (c >= lo && c <= hi) value[at(c)] = p.lay_out(colour(c));
+            iterate_shade();  // through what is clipped as well
+        }
+    } else {
+        u32 four[4];
+        for (int c = 0; c < 4; ++c) four[c] = p.lay_out(colour(c));
+        for (int c = lo; c <= hi; ++c) value[at(c)] = four[c & 3];
+    }
+    if (patterned) {
+        u32 off[4] = {};
+        for (int c = 0; opaque && c < 4; ++c) off[c] = p.lay_out(background_colour(x + (c - px0), y));
+        for (int c = lo; c <= hi; ++c) {
+            const u32 bit = 0u - ((pattern >> (31 - (((c - px0) * dx) & 31))) & 1);
+            value[at(c)] = (value[at(c)] & bit) | (off[c & 3] & ~bit);
+            enable[at(c)] = bit;
+        }
+    }
+    const bool all = !patterned || opaque;
+    for (int k = 0; k < runs.count; ++k) {
+        const auto [a, b] = runs.run[at(k)];
+        if (all) pixels_drawn_ += static_cast<u64>(b - a + 1);
+        else for (int c = a; c <= b; ++c) pixels_drawn_ += enable[at(c)] & 1;
+        if (p.planes) paint_row(p, runs.py, a, b, all ? nullptr : enable.data(), [&value](int c) { return value[static_cast<std::size_t>(c)]; });
+    }
+}
+
+// The same with the colours from the host: a few pixels per GO, as many as a
+// word holds. A clipped pixel uses up its field; one the pattern leaves out
+// does not.
+void Newport::draw_host_row(const Paint& p, int x, int y, int dx, int n, u32 pattern, bool opaque) {
+    int c;
+    const Runs runs = visible(x, dx, n, y, c);
+    const bool shade = drawmode0_ & kDm0Shade;
+    for (int i = 0; i < n; ++i, c += dx) {
+        const bool on = (pattern >> (31 - (i & 31))) & 1;
+        const u32 host = on ? host_color() : 0;
+        bool shows = false;
+        for (int k = 0; k < runs.count; ++k) {
+            const auto [a, b] = runs.run[static_cast<std::size_t>(k)];
+            shows |= c >= a && c <= b;
+        }
+        const int wx = x + dx * i;
+        if (shows && on) paint_pixel(p, c, runs.py, p.lay_out(src_wide_ ? reduce_rgb(host, wx, y) : host));
+        else if (shows && opaque) paint_pixel(p, c, runs.py, p.lay_out(background_colour(wx, y)));
+        if (shade) iterate_shade();
+    }
+}
+
+// The same for a copy from (x, y) to XYMOVE further. False if the pixels must
+// go one by one, as later ones copy what earlier ones have written.
+bool Newport::copy_row(const Paint& p, int x, int y, int dx, int n) {
+    const int from = x + static_cast<s16>(xywin_ >> 16) - 0x1000, from_y = y + static_cast<s16>(xywin_) - 0x1000;
+    if (from_y < 0 || from_y >= kRows) return true;
+    int to;
+    const Runs runs = visible(x + xmove_, dx, n, y + ymove_, to);
+    const int by = to - from;
+    if (runs.count && runs.py == from_y && by * dx > 0 && std::abs(by) < n) return false;
+    const unsigned planes = drawmode1_ & 7;
+    const bool rgb = planes == kPlanesRgb || planes == kPlanesRgba;
+    const u32* const source = (rgb ? rgbci_ : cidaux_).data() + static_cast<std::size_t>(from_y) * kPitch;
+    const u32 pixel = p.pixel & (rgb ? ~0u : planes == kPlanesOlay ? 0xFFu : 0x3u), lanes = p.lanes;
+    const unsigned down = p.down, up = p.up;
+    std::array<u32, kPitch> value;
+    for (int k = 0; k < runs.count; ++k) {
+        auto [a, b] = runs.run[static_cast<std::size_t>(k)];
+        a = std::max(a, by);  // no source beyond the frame buffer's edges
+        b = std::min(b, kPitch - 1 + by);
+        if (a > b) continue;
+        pixels_drawn_ += static_cast<u64>(b - a + 1);
+        if (!p.planes) continue;
+        u32* const v = value.data();
+        for (int i = 0; i <= b - a; ++i) v[i] = (((source[a - by + i] >> down) & pixel) * lanes) << up;
+        paint_row(p, runs.py, a, b, nullptr, [v, a = a](int c) { return v[c - a]; });
+    }
+    return true;
+}
+
 void Newport::draw_span_block(bool block) {
     const u32 octant = (bresoctinc1_ >> 24) & 7;
     const int dx = (octant & 2) ? -1 : 1, dy = (octant & 1) ? -1 : 1;
@@ -850,11 +1236,19 @@ void Newport::draw_span_block(bool block) {
         stop_x = true;
     }
 
+    const bool by_row = pixels_stand_alone();
+    const Paint how = by_row ? paint() : Paint{};
     for (int rows = 0; rows < kRows * 4; ++rows) {
         unsigned bit = 31;
         int drawn = 0;
         const bool lr_abort = (drawmode0_ & kDm0LrOnly) && dx < 0;
-        if (!lr_abort) {
+        if (by_row && !lr_abort) {
+            const int to_end = (end_x - sx) * dx;
+            const int n = !stop_x ? 1 : std::min(to_end > 0 ? to_end : prim_limit, prim_limit);
+            if (drawmode0_ & kDm0ColorHost) draw_host_row(how, sx, sy, dx, n, pattern, opaque);
+            else draw_row(how, sx, sy, dx, n, pattern, opaque);
+            sx += dx * n;
+        } else if (!lr_abort) {
             do {
                 // Each pixel is drawn in the current colour, then the
                 // iterators step (shading runs on across rows and GOs). A
@@ -1035,11 +1429,26 @@ void Newport::draw_line() {
     const bool ls_opaque = drawmode0_ & kDm0LsOpaque, zp_opaque = drawmode0_ & kDm0ZpOpaque;
     unsigned zbit = 31;
     bool first = true;
+    // Without shading, dithering and host data all pixels have one colour.
+    const bool alone = remaining > 1 && (drawmode0_ & (kDm0StopOnX | kDm0StopOnY)) && pixels_stand_alone();
+    const Paint how = alone ? paint() : Paint{};
+    const bool flat = alone && !(drawmode0_ & (kDm0Shade | kDm0ColorHost)) && !(drawmode1_ & kDm1Dither);
+    u32 flat_source = 0, flat_background = 0;
+    if (flat) {
+        const u32 c = source_color(x, y);
+        flat_source = how.lay_out(src_wide_ ? reduce_rgb(c, x, y) : c);
+        flat_background = how.lay_out(background_colour(x, y));
+    }
     auto draw = [&](int px, int py, bool skipped, bool last) {
         const bool zfail = zfail_ && first;
         first = false;
         const bool ls = !ls_en || (lspattern_ >> 31), zs = (!zp_en || ((zpattern_ >> zbit) & 1)) && !zfail;
-        if (!skipped) {
+        if (!skipped && flat) {
+            const bool source = ls && zs;
+            int column, row;
+            if ((source || ((ls || ls_opaque) && (zs || zp_opaque))) && clip(px, py, column, row))
+                paint_pixel(how, column, row, source ? flat_source : flat_background);
+        } else if (!skipped) {
             if (ls && zs) plot_source(px, py, source_color(px, py));
             else if ((ls || ls_opaque) && (zs || zp_opaque || (zfail && zp_opaque))) plot(px, py, background_colour(px, py));
         }
@@ -1058,7 +1467,16 @@ void Newport::draw_line() {
             // (for the next connected line), else just past it.
             const bool cut = (drawmode0_ & kDm0Length32) && remaining > 32;
             const int pixels = cut ? 32 : remaining;
-            for (int i = 0; i < pixels; ++i) {
+            Box box;
+            int i = 0;
+            if (flat && !ls_en && !zp_en && clip_box(box)) {  // a plain line, but for its last pixel
+                for (; i < pixels - 1; ++i) {
+                    if (box.holds(x, y) && (i > 0 || !(drawmode0_ & kDm0SkipFirst)))
+                        paint_pixel(how, x + box.px, box.dy * y + box.py, flat_source);
+                    step();
+                }
+            }
+            for (; i < pixels; ++i) {
                 const bool last = !cut && i == pixels - 1;
                 const bool skip = (i == 0 && (drawmode0_ & kDm0SkipFirst)) || (last && (drawmode0_ & kDm0SkipLast));
                 draw(x, y, skip, last);
@@ -1081,9 +1499,12 @@ void Newport::scr2scr() {
     const bool stop_x = drawmode0_ & kDm0StopOnX, stop_y = (adrmode == 1) && (drawmode0_ & kDm0StopOnY);
     const int xwin = static_cast<s16>(xywin_ >> 16) - 0x1000, ywin = static_cast<s16>(xywin_) - 0x1000;
 
+    const Paint how = paint();
     for (int rows = 0; rows < kRows * 4; ++rows) {
         int n = 0;
-        do {
+        const int to_end = (end_x - sx) * dx, pixels = !stop_x ? 1 : to_end > 0 ? std::min(to_end, 0x10000) : 0x10000;
+        if (!opts_.by_pixel && copy_row(how, sx, sy, dx, pixels)) sx += dx * pixels;
+        else do {
             const int px = sx + xwin, py = sy + ywin;
             if (px >= 0 && px < kPitch && py >= 0 && py < kRows) plot(sx + xmove_, sy + ymove_, fetch(px, py));
             sx += dx;
@@ -1330,16 +1751,28 @@ u8 Newport::vc2_read(unsigned crs) {
 }
 
 void Newport::xmap_write(unsigned which, unsigned crs, u8 b) {
-    picture_changed();
     Xmap& x = xmap_[which];
+    auto set = [&](u8& reg) {
+        if (reg == b) return;
+        reg = b;
+        picture_changed();
+    };
     switch (crs) {
-        case 0: x.config = b; break;
-        case 3: x.cursor_msb = b; break;
-        case 4: x.pup_msb = b; break;
+        case 0: set(x.config); break;
+        case 3: set(x.cursor_msb); break;
+        case 4: set(x.pup_msb); break;
         case 5:  // mode table: index byte then 24-bit mode, most significant first
             x.mode_bytes[x.mode_count++] = b;
             if (x.mode_count == 4) {
-                x.mode[x.mode_bytes[0] & 31] = (u32{x.mode_bytes[1]} << 16) | (u32{x.mode_bytes[2]} << 8) | x.mode_bytes[3];
+                // A program that swaps its buffers writes its window's mode
+                // for every picture: only what is shown in it changes.
+                const unsigned did = x.mode_bytes[0] & 31;
+                const u32 mode = (u32{x.mode_bytes[1]} << 16) | (u32{x.mode_bytes[2]} << 8) | x.mode_bytes[3];
+                if (x.mode[did] != mode) {
+                    x.mode[did] = mode;
+                    modes_changed_ |= 1u << did;
+                    ++display_version_;
+                }
                 x.mode_count = 0;
             }
             break;
@@ -1676,7 +2109,13 @@ const Newport::ModeTable& Newport::mode_table(unsigned did) {
     };
     t.direct = pix_mode != 0 && pix_size == 3;
     if (t.direct) {
-        t.lut.clear();
+        const u32 map = 0x1C00 + pix_mode * 0x100;
+        t.lut.resize(3 * 256);
+        for (u32 v = 0; v < 256; ++v) {
+            t.lut[v] = finish(pal[map + v] & 0xFF0000) & 0xFFFF0000u;
+            t.lut[256 + v] = finish(pal[map + v] & 0xFF00) & 0xFF00u;
+            t.lut[512 + v] = finish(pal[map + v] & 0xFF) & 0xFFu;
+        }
         return t;
     }
     if (pix_mode == 0) {  // colour index
@@ -1701,18 +2140,6 @@ const Newport::ModeTable& Newport::mode_table(unsigned did) {
         }
     }
     return t;
-}
-
-u32 Newport::direct_colour(u32 mode, u32 pix) const {
-    const std::vector<u32>& pal = cmap_[0].palette;
-    u32 r, g, b;
-    unpack(pix & 0xFFFFFF, 3, r, g, b);
-    const u32 map = 0x1C00 + ((mode >> 8) & 3) * 0x100;
-    u32 rgb = (pal[map + r] & 0xFF0000) | (pal[map + g] & 0xFF00) | (pal[map + b] & 0xFF);
-    if (!gamma_bypassed(mode))
-        rgb = (u32{ramdac_.lut[0][(rgb >> 16) & 0xFF]} << 16) | (u32{ramdac_.lut[1][(rgb >> 8) & 0xFF]} << 8) |
-              ramdac_.lut[2][rgb & 0xFF];
-    return 0xFF000000u | rgb;
 }
 
 // A pixel's value in the buffer and size its display mode reads. (24 bits
@@ -1857,7 +2284,7 @@ bool Newport::render(std::vector<u32>& argb, unsigned& width, unsigned& height) 
         bool needed = full || row_dirty_[row];
         for (std::size_t i = 0; !needed && i < cursor_rows_.size(); ++i)
             needed = static_cast<int>(y) >= cursor_rows_[i].first && static_cast<int>(y) < cursor_rows_[i].second;
-        if (!needed) continue;
+        if (!needed && !modes_changed_) continue;
         records.clear();
         if (dcr & kDcrDid) {
             unsigned p = vc2_.ram[(shown_.did_entry + y) & 0x7FFF];
@@ -1884,10 +2311,27 @@ bool Newport::render(std::vector<u32>& argb, unsigned& width, unsigned& height) 
             unsigned stop = end;
             if (rec < records.size()) stop = std::min<unsigned>(stop, static_cast<unsigned>(std::max(records[rec].first, 0)));
             if (stop <= x) stop = x + 1;
+            if (!needed && !((modes_changed_ >> did) & 1)) {
+                x = stop;
+                continue;
+            }
             const ModeTable& t = mode_table(did);
             const u32 mode = t.mode;
             bool underlay = false;
             const u32 special = aux_mask(mode, underlay);  // aux bits that can override the pixel
+            const u32* const lut = t.lut.data();
+            auto own = [&, direct = t.direct, shift = t.shift, mask = t.mask](u32 pix) {
+                return direct ? lut[pix & 0xFF] | lut[256 + ((pix >> 8) & 0xFF)] | lut[512 + ((pix >> 16) & 0xFF)] : lut[(pix >> shift) & mask];
+            };
+            if (!cursor_row && !(cursor_on && crosshair) && !underlay && stop <= static_cast<unsigned>(kPitch)) {
+                u32 aux = 0;
+                for (unsigned i = x; i < stop; ++i) aux |= aux_row[i];
+                if (!(aux & special)) {  // nothing over the pixels anywhere in the run
+                    u32* const o = out - pipeline_delay;
+                    for (; x < stop; ++x) o[x] = own(pix_row[x]);
+                    continue;
+                }
+            }
             for (; x < stop; ++x) {
                 const bool inside = x < static_cast<unsigned>(kPitch);
                 const u32 pix = inside ? pix_row[x] : 0;
@@ -1899,14 +2343,14 @@ bool Newport::render(std::vector<u32>& argb, unsigned& width, unsigned& height) 
                         : 0;
                 u32& o = out[x - pipeline_delay];
                 if (cp || (aux & special) || underlay) o = special_colour(mode, pix, aux, cp);
-                else if (t.direct) o = direct_colour(mode, pix);
-                else o = t.lut[(pix >> t.shift) & t.mask];
+                else o = own(pix);
             }
         }
     }
     std::fill(row_dirty_.begin(), row_dirty_.end(), u8{0});
     cursor_rows_.clear();
     full_redraw_ = false;
+    modes_changed_ = 0;
     return true;
 }
 

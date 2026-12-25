@@ -1164,6 +1164,41 @@ TEST(ip22_mc_dma_from_unaligned_memory_feeds_the_aligned_data_port) {
     }
 }
 
+// Images of any alignment and width, over a page boundary: to the board and
+// back, with nothing written beside them.
+TEST(ip22_mc_dma_images_keep_their_bytes_at_any_alignment) {
+    IndyRig t;
+    t.w32(kMcMemCfg0, (0x2000u | 0x0F00u | 0x20u) << 16);
+    constexpr u32 kRex3 = 0x1F0F0000, kGo = 0x800, kMc = 0x1FA00000, kSrc = 0x08100FD0, kDst = 0x08200FD0;
+    auto byte = [](u32 i) { return static_cast<u8>(i * 37 + (i >> 5) + 1); };
+    for (u32 i = 0; i < 128; ++i) t.w8(kSrc + i, byte(i));
+    auto dma = [&](u32 memory, u32 width, u32 mode) {
+        t.w32(kMc + 0x2004, memory);
+        t.w32(kMc + 0x2014, (1u << 16) | width);
+        t.w32(kMc + 0x201C, 1u << 16);
+        t.w32(kMc + 0x2034, mode);
+        t.w32(kMc + 0x202C, kRex3 + kGo + 0x230);
+        t.m.run(10000);
+        CHECK(t.r32(kMc + 0x204C) & (1u << 3));
+    };
+    t.w32(kRex3 + 0x000, 0x30000000u | 0x400u | 0x100u | 0x80u | 0x8u | 1u | 0x7000u);  // as above
+    t.w32(kRex3 + 0x220, 0xFF);
+    t.w32(kRex3 + 0x1328, 0x1E00);
+    for (u32 round = 0; round < 64; ++round) {
+        const u32 from = round & 7, to = round >> 3, width = 40 + (round * 5) % 31;
+        for (u32 i = 0; i < 128; ++i) t.w8(kDst + i, 0xEE);
+        t.w32(kRex3 + 0x150, 0);
+        t.w32(kRex3 + 0x154, (width - 1) << 16);
+        t.w32(kRex3 + 0x004, 2u | (1u << 2) | (1u << 6) | (1u << 8) | (1u << 9));
+        dma(kSrc + from, width, 1u << 4);
+        t.w32(kRex3 + 0x150, 0);
+        t.w32(kRex3 + 0x154, 200u << 16);
+        t.w32(kRex3 + kGo + 0x004, 1u);  // READ: the first word waits in HOSTRW
+        dma(kDst + to, width, (1u << 4) | (1u << 1));
+        for (u32 i = 0; i < 128; ++i) CHECK_EQ(u32{t.r8(kDst + i)}, i >= to && i < to + width ? u32{byte(i - to + from)} : 0xEEu);
+    }
+}
+
 // Latching an 8254 count (as boot code does to time the CPU) ends run() and
 // marks the next 50 ms of guest time as timing the CPU.
 TEST(ip22_pit_latch_marks_cpu_timing) {

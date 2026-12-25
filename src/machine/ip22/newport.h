@@ -25,6 +25,8 @@ public:
         // Board revision, 0-7, read from CMAP0; -1 for the usual one (0).
         // Drivers choose timings and cursor offsets by it.
         int board_revision = -1;
+        // Draw everything a pixel at a time: slow, for checking the rows.
+        bool by_pixel = false;
     };
 
     // Frame buffer geometry: 1280 visible + 64 off-screen columns, 1024 rows.
@@ -63,6 +65,9 @@ public:
     u32 cursor_shape() const override;
     // Pixels the REX3 has drawn (a measure of how busy the board is).
     u64 pixels_drawn() const override { return pixels_drawn_; }
+    // The two halves of the frame buffer: RGB/CI, and CID, PUP and overlay.
+    const std::vector<u32>& pixel_planes() const { return rgbci_; }
+    const std::vector<u32>& aux_planes() const { return cidaux_; }
 
 private:
     class Slot final : public Device {
@@ -112,6 +117,29 @@ private:
     void plot(int x, int y, u32 colour);
     bool clip(int x, int y, int& px, int& py) const;
     void store(int px, int py, u32 colour);
+    // Spans, blocks, lines and copies whose pixels do not depend (but for the
+    // logic op) on what they cover: what they share is worked out once.
+    struct Paint;
+    struct Runs {  // frame buffer columns [first, last], in order and apart
+        int count = 0, py = 0;
+        std::array<std::pair<int, int>, 4> run{};
+    };
+    struct Box {  // what clip() lets through, in window coordinates, and how those map to the frame buffer
+        int x0 = 0, x1 = 0, y0 = 0, y1 = 0;
+        int px = 0, py = 0, dy = 1;  // column = x + px, row = dy * y + py
+        bool holds(int x, int y) const { return x >= x0 && x <= x1 && y >= y0 && y <= y1; }
+    };
+    bool clip_box(Box& box) const;  // false if it is not one rectangle
+    Runs visible(int x, int dx, int n, int y, int& px) const;
+    Paint paint() const;
+    template <class Value> void paint_row(const Paint& p, int py, int first, int last, const u32* enable, Value value);
+    bool pixels_stand_alone() const;
+    void draw_row(const Paint& p, int x, int y, int dx, int n, u32 pattern, bool opaque);
+    template <unsigned Depth, bool Dither> void shade_row(const Paint& p, int x, int y, int dx, int px0, int first, int last, u32* value) const;
+    void step_shade(int n);
+    void draw_host_row(const Paint& p, int x, int y, int dx, int n, u32 pattern, bool opaque);
+    bool copy_row(const Paint& p, int x, int y, int dx, int n);
+    void paint_pixel(const Paint& p, int px, int py, u32 laid_out);
     u32 fetch(int px, int py) const;  // raw pixel shifted for the current planes/depth/buffer
     unsigned src_shift() const;
 
@@ -167,11 +195,10 @@ private:
         u32 mode = ~0u;
         unsigned shift = 0;
         u32 mask = 0;
-        bool direct = false;  // 24-bit RGB: no table, converted per pixel
+        bool direct = false;  // 24-bit RGB: a table for each channel, red first
         std::vector<u32> lut;
     };
     const ModeTable& mode_table(unsigned did);
-    u32 direct_colour(u32 mode, u32 pix) const;
     u32 special_colour(u32 mode, u32 pix, u32 aux, unsigned cursor) const;  // cursor, PUP, overlay, underlay or pixel
     bool aux_layer(u32 mode, bool pixel_nonzero, u32 aux, unsigned cursor, u32& addr) const;
     u32 aux_mask(u32 mode, bool& underlay) const;
@@ -227,6 +254,7 @@ private:
     mutable u64 timing_version_ = 0;     // vc2_version_ the cached video timing is for
     mutable VideoTiming timing_;
     bool full_redraw_ = true;
+    u32 modes_changed_ = 0;  // DIDs whose display mode changed since the last render
     std::vector<u8> row_dirty_ = std::vector<u8>(kRows, 1);  // frame buffer rows written since the last render
     std::vector<std::pair<int, int>> cursor_rows_;          // screen lines [first, end) the cursor left or entered
     std::array<ModeTable, 32> mode_tables_{};                // per DID, rebuilt when its mode or the maps change

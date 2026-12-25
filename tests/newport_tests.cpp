@@ -243,7 +243,7 @@ TEST(newport_render_matches_the_reference_conversion) {
         seed = seed * 1664525u + 1013904223u;
         return (seed >> 8) % n;
     };
-    for (int round = 0; round < 6; ++round) {
+    for (int round = 0; round < 60; ++round) {
         Rig t;
         constexpr unsigned kW = 60, kH = 40;  // visible size (the pipeline adds 2 clocks)
         t.vc2_ram(0x000, {static_cast<u16>(0x8080 | ((kW + 2) << 7))});
@@ -319,7 +319,7 @@ TEST(newport_render_matches_the_reference_conversion) {
         };
         compare();
         for (int step = 0; step < 12; ++step) {
-            switch (rnd(5)) {
+            switch (rnd(7)) {
                 case 0: draw(1 + static_cast<int>(rnd(5))); break;
                 case 1:
                     move_cursor();
@@ -327,6 +327,10 @@ TEST(newport_render_matches_the_reference_conversion) {
                     break;
                 case 2: t.cmap_entry(rnd(0x2000), rnd(0x1000000)); break;
                 case 3: gamma(); break;
+                case 4:  // a buffer swap
+                    for (u32 n = 1 + rnd(3); n > 0; --n) t.xmap_mode(rnd(32), rnd(0x1000000) & 0x07FFFF);
+                    break;
+                case 5: t.xmap_mode(rnd(32), rnd(2) | 0x000500); break;
                 default: t.w(kTopScan, (0x3FF + rnd(8)) & 0x3FF); break;
             }
             compare();
@@ -787,4 +791,81 @@ TEST(newport_cursor_and_did_latched_at_retrace) {
     retrace();
     CHECK(t.np.render(after, w, h));
     CHECK(after != before);
+}
+
+// Spans, blocks, lines and copies are drawn in simpler loops where that is
+// possible: the same commands on a board that draws everything by the pixel must leave the
+// same frame buffer and registers behind.
+TEST(newport_rows_match_the_pixels) {
+    u32 seed = 4711;
+    auto rnd = [&](u32 n) {
+        seed = seed * 1664525u + 1013904223u;
+        return static_cast<u32>((u64{seed >> 4} * n) >> 28);
+    };
+    auto any = [&] { return (rnd(0x10000) << 16) | rnd(0x10000); };
+    auto pick = [&](std::initializer_list<u32> l) { return l.begin()[rnd(static_cast<u32>(l.size()))]; };
+    Newport::Options pixels;
+    pixels.by_pixel = true;
+    Rig a, b(pixels);
+    auto w = [&](u32 reg, u32 v) {
+        a.w(reg, v);
+        b.w(reg, v);
+    };
+    auto pair = [](int hi, int lo) { return (static_cast<u32>(static_cast<u16>(hi)) << 16) | static_cast<u16>(lo); };
+    int drawn = 0, copied = 0, untouched = 0;
+    for (int i = 0; i < 40000; ++i) {
+        const u32 planes = pick({1, 1, 1, 1, 2, 4, 5, 6, 0, 3, 7}), depth = rnd(4);
+        const bool copy = rnd(4) == 0, block = rnd(4) != 0, line = !copy && rnd(4) == 0, wide = !line && rnd(8) == 0;
+        u32 dm1 = planes | (depth << 3) | (rnd(4) << 8) | (pick({7, 7, 7, 7, 7, 7, 7, 3}) << 12) | (pick({3, 3, 3, rnd(16)}) << 28);
+        for (u32 bit : {5, 6, 7, 10, 11, 15, 16, 17}) dm1 |= rnd(2) << bit;
+        if (rnd(8) == 0) dm1 |= (1u << 18) | (rnd(6) << 19) | (rnd(6) << 22) | (rnd(2) << 25);
+        u32 dm0 = (copy ? 3u : 2u) | (line ? 8u | (rnd(2) << 2) : block ? 4u : 0u) | (1u << 5) | (rnd(8) ? 1u << 8 : 0) | (rnd(8) ? 1u << 9 : 0);
+        for (u32 bit : {12, 13, 16, 17, 18, 20, 21}) dm0 |= (rnd(3) == 0) << bit;
+        for (u32 bit : {7, 10, 11, 14, 15, 19, 23}) dm0 |= (rnd(16) == 0) << bit;
+        dm0 |= (rnd(5) == 0) << 6;
+        // Anywhere near the frame buffer, with masks of about the same size.
+        const int x = static_cast<int>(rnd(1500)) - 80, y = static_cast<int>(rnd(1100)) - 40;
+        auto side = [&](int n) { return static_cast<int>(rnd(static_cast<u32>(2 * n))) - n; };
+        const int width = side(wide ? 1400 : 40), height = side(wide ? 3 : 12);
+        const int wx = rnd(2) ? 0 : side(60), wy = rnd(2) ? 0 : side(60);
+        w(kDrawMode1, dm1);
+        w(0x1324, pair(0x1000 + wx, (dm1 & (1u << 6)) ? 0x2000 + wy + 1023 : 0x1000 + wy));
+        w(0x1328, 0x1E00 | (rnd(2) ? rnd(32) : 0));
+        w(0x028, pair(x - wx + side(30), x - wx + side(30) + 20));
+        w(0x02C, pair(y - wy + side(10), y - wy + side(10) + 8));
+        for (u32 m = 0; m < 4; ++m) {
+            w(0x1300 + 8 * m, pair(0x1000 + x + side(40), 0x1000 + x + side(40) + 25));
+            w(0x1304 + 8 * m, pair(0x1000 + y + side(12), 0x1000 + y + side(12) + 10));
+        }
+        w(0x114, rnd(4) ? pair(side(30), rnd(3) ? side(8) : 0) : 0);  // XYMOVE
+        w(kWrMask, rnd(2) ? 0xFFFFFF : any());
+        w(0x008, any());
+        w(0x00C, any());
+        w(0x014, rnd(4) ? any() : ~0u);
+        w(0x018, any());
+        w(0x01C, any());
+        w(0x020, rnd(256));
+        for (u32 c = 0; c < 4; ++c) w(0x200 + 4 * c, any());
+        for (u32 c = 0; c < 4; ++c) w(0x210 + 4 * c, (rnd(2) << 31) | rnd(rnd(3) ? 0x3000 : 0x7FFFF));
+        if (rnd(2)) w(kColorI, any());
+        w(kHostRw0, any());
+        w(kXYStartI, pair(x - wx, y - wy));
+        w(kXYEndI, pair(x - wx + width, y - wy + height));
+        if (rnd(32) == 0) w(0x034, 0);  // STEPZ
+        const u64 av = a.np.display_version(), bv = b.np.display_version(), before = b.np.pixels_drawn();
+        w(kDrawMode0 | kGo, dm0);
+        if (rnd(4) == 0) w((rnd(2) ? kDrawMode0 : kHostRw0) | kGo, dm0 & ~(1u << 5));  // carry on from there
+        CHECK_EQ(a.np.display_version() != av, b.np.display_version() != bv);
+        CHECK_EQ(a.np.pixels_drawn(), b.np.pixels_drawn());
+        for (u32 reg : {0x100, 0x104, 0x008, 0x00C, 0x118, 0x200, 0x204, 0x208, 0x20C, 0x230, 0x234}) CHECK_EQ(a.r(reg), b.r(reg));
+        if (b.np.pixels_drawn() == before) ++untouched;
+        else ++(copy ? copied : drawn);
+        if (i % 50 == 0 || i == 39999) {
+            CHECK(a.np.pixel_planes() == b.np.pixel_planes());
+            CHECK(a.np.aux_planes() == b.np.aux_planes());
+        }
+    }
+    CHECK(drawn > 10000);
+    CHECK(copied > 2000);
+    CHECK(untouched > 1000);
 }
