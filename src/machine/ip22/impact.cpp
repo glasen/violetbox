@@ -76,7 +76,8 @@ Impact::Impact(Scheduler& scheduler, double cpu_hz)
       retrace_timer_(scheduler, [this] { retrace(); }),
       retrace_end_timer_(scheduler, [this] { set_line(kIrqRetrace, false); }) {
     for (unsigned e = 0; e < 2; ++e) {
-        pixmem_[e].assign(std::size_t{kPages} * kTileWidth * kTileRows, 0);
+        pixels_own_[e].assign(std::size_t{kPages} * kTileWidth * kTileRows, 0);
+        pixmem_[e] = pixels_own_[e];
         row_written_[e].assign(std::size_t{kPages} * kTileRows, 0);
     }
     reset();

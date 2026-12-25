@@ -5,7 +5,7 @@
 // impact_gl.cpp draws but for a rounding here and there.
 //
 // Pixel memory, depth and stencil, clip IDs and texture memory exist twice,
-// in the board's own memory and on the card. For every page of them it is
+// in the host's memory and on the card. For every page of them it is
 // known which copy is the newer: host code asks for a page before it touches
 // it (host_page(), host_zst()), which fetches what the card has drawn there,
 // and a batch takes along the pages it draws into that the host has changed.
@@ -31,10 +31,9 @@ namespace sg::ip22 {
 
 class ImpactGpu {
 public:
-    // The board's memory: pixels by raster engine, and a flag for each of
-    // their page rows, set as fetched pages change them.
+    // The board's memory: by raster engine, a flag for each row of a page of
+    // pixels, set as fetched pages change them; depth and stencil; clip IDs.
     struct Memory {
-        std::array<u64*, 2> pixels{};
         std::array<u8*, 2> rows{};
         u32* zst = nullptr;
         const u8* cid = nullptr;
@@ -43,6 +42,11 @@ public:
     // or this program was built without Vulkan. The memory must be all 0.
     static std::unique_ptr<ImpactGpu> create(const Memory& memory, std::string& error);
     ~ImpactGpu();
+
+    // The board's pixel memory by raster engine, kPages pages: the card
+    // writes the pages the host fetches straight into it, as a picture's
+    // worth of them comes back for every frame shown.
+    u64* pixels(unsigned engine) const { return pixels_ + std::size_t{engine} * kPages * kPageWords; }
 
     const std::string& device() const { return device_; }
     // The card gave up: what it had not handed back is lost, and it must not
@@ -98,6 +102,7 @@ private:
     void restart();
 
     Memory memory_;
+    u64* pixels_ = nullptr;
     const u8* tram_ = nullptr;
     std::unique_ptr<Card> card_;
     std::string device_;

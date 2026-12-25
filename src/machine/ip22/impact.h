@@ -35,6 +35,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -494,7 +495,12 @@ private:
         int x0 = 0, x1 = 0, y1 = 0, x = 0, y = 0, dx = 1, dy = 1;
         u32 colour = 0, background = 0;
     } stipple_;
-    std::array<std::vector<u64>, 2> pixmem_;  // per raster engine: kPages pages of 36-bit words
+    // Per raster engine: kPages pages of 36-bit words. They lie in
+    // pixels_own_, or, while the host's graphics card draws, where it can
+    // put what it has drawn itself (ImpactGpu::pixels()).
+    std::array<std::span<u64>, 2> pixmem_;
+    std::array<std::vector<u64>, 2> pixels_own_;
+    void own_pixels();  // back into pixels_own_
     // Per raster engine, each page row (kTileWidth words) written since the
     // last render(), so that it converts only the screen rows that show one.
     std::array<std::vector<u8>, 2> row_written_;

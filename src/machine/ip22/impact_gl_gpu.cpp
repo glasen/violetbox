@@ -70,14 +70,19 @@ void set_texture(gpu::State& o, const GeTexture& t) {
 
 bool Impact::use_gpu(std::string& error) {
     settle();
+    own_pixels();
     ImpactGpu::Memory m;
-    for (unsigned e = 0; e < 2; ++e) m.pixels[e] = pixmem_[e].data(), m.rows[e] = row_written_[e].data();
+    for (unsigned e = 0; e < 2; ++e) m.rows[e] = row_written_[e].data();
     zst_.resize(std::size_t{kFbSize} * kFbSize);
     m.zst = zst_.data();
     m.cid = cid_.data();
     gpu_state_ = GpuState{};
     gpu_ = ImpactGpu::create(m, error);
     if (!gpu_) return false;
+    for (unsigned e = 0; e < 2; ++e) {
+        std::copy(pixels_own_[e].begin(), pixels_own_[e].end(), gpu_->pixels(e));
+        pixmem_[e] = {gpu_->pixels(e), pixels_own_[e].size()};
+    }
     // What the board holds already.
     for (unsigned p = 0; p < kPages; ++p) gpu_->host_page(p, true);
     for (int y = 0; y < static_cast<int>(kFbSize); y += static_cast<int>(ImpactGpu::kZstRows)) gpu_->host_zst(y, true), gpu_->cid_changed(y);
@@ -85,9 +90,17 @@ bool Impact::use_gpu(std::string& error) {
     return true;
 }
 
+void Impact::own_pixels() {
+    for (unsigned e = 0; e < 2; ++e) {
+        if (pixmem_[e].data() != pixels_own_[e].data()) std::copy(pixmem_[e].begin(), pixmem_[e].end(), pixels_own_[e].begin());
+        pixmem_[e] = pixels_own_[e];
+    }
+}
+
 ImpactGpu* Impact::gpu() {
     if (gpu_ && gpu_->failed()) {
         SG_LOG(Error, "impact", "the graphics card (%s) stopped answering: drawing on the processor from here on", gpu_->device().c_str());
+        own_pixels();
         gpu_.reset();
     }
     return gpu_.get();

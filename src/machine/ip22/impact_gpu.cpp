@@ -84,12 +84,15 @@ struct ImpactGpu::Card {
     VkDescriptorPool sets = VK_NULL_HANDLE;
     VkPipeline small = VK_NULL_HANDLE, large = VK_NULL_HANDLE, draw = VK_NULL_HANDLE;
     Buffer bins, pixels, zst, cid, tram, down;
+    Buffer board;  // the board's pixel memory, laid out like `pixels`
     std::array<Slot, kSlots> slots;
     unsigned next = 0;  // the slot being filled
     std::string name;
 
     static constexpr VkMemoryPropertyFlags kLocal = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
     static constexpr VkMemoryPropertyFlags kMapped = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+
+    static constexpr VkMemoryPropertyFlags kRead = kMapped | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;  // for the host to read
 
     Card() {
         try {
@@ -175,7 +178,7 @@ struct ImpactGpu::Card {
     void grow(Buffer& b, VkDeviceSize size, bool read) {
         if (b.size >= size) return;
         drop(b);
-        b = make(std::max(size * 3 / 2, VkDeviceSize{1} << 20), read ? kMapped | VK_MEMORY_PROPERTY_HOST_CACHED_BIT : kMapped, kMapped);
+        b = make(std::max(size * 3 / 2, VkDeviceSize{1} << 20), read ? kRead : kMapped, kMapped);
     }
 
     template <std::size_t N>
@@ -238,6 +241,7 @@ struct ImpactGpu::Card {
         bins = make(kBinBytes, kLocal, kLocal);
         pixels = make(kPixelBytes, kLocal, kLocal);
         zst = make(kZstBytes, kLocal, kLocal);
+        board = make(kPixelBytes, kRead, kRead);
         cid = make(kCidBytes, kLocal, kLocal);
         tram = make(kTramBytes, kLocal, kLocal);
         const VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kBuffers * kSlots};
@@ -287,7 +291,7 @@ struct ImpactGpu::Card {
                 for (Buffer* b : {&s.items, &s.states, &s.large, &s.up}) drop(*b);
                 vkDestroyFence(device, s.fence, nullptr);
             }
-            for (Buffer* b : {&bins, &pixels, &zst, &cid, &tram, &down}) drop(*b);
+            for (Buffer* b : {&bins, &pixels, &zst, &cid, &tram, &down, &board}) drop(*b);
             for (VkPipeline p : {small, large, draw}) vkDestroyPipeline(device, p, nullptr);
             vkDestroyDescriptorPool(device, sets, nullptr);
             vkDestroyPipelineLayout(device, layout, nullptr);
@@ -344,7 +348,10 @@ struct ImpactGpu::Card {
     }
 };
 
-ImpactGpu::ImpactGpu(const Memory& memory) : memory_(memory), card_(std::make_unique<Card>()), device_(card_->name) {}
+ImpactGpu::ImpactGpu(const Memory& memory) : memory_(memory), card_(std::make_unique<Card>()), device_(card_->name) {
+    pixels_ = reinterpret_cast<u64*>(card_->board.map);
+    std::fill_n(pixels_, kPixelBytes / 8, u64{0});
+}
 ImpactGpu::~ImpactGpu() = default;
 
 std::unique_ptr<ImpactGpu> ImpactGpu::create(const Memory& memory, std::string& error) {
@@ -426,7 +433,7 @@ void ImpactGpu::flush() {
         Card& card = *card_;
         for (const unsigned p : pages_up_)
             for (unsigned e = 0; e < 2; ++e)
-                take(card.pixels.buffer, memory_.pixels[e] + std::size_t{p} * kPageWords, (VkDeviceSize{e} * kPages + p) * kPageBytes, kPageBytes);
+                take(card.pixels.buffer, pixels(e) + std::size_t{p} * kPageWords, (VkDeviceSize{e} * kPages + p) * kPageBytes, kPageBytes);
         for (const unsigned c : zst_up_) take(card.zst.buffer, memory_.zst + c * kZstChunk / 4, c * kZstChunk, kZstChunk);
         for (unsigned c = 0; c < cid_dirty_.size(); ++c)
             if (std::exchange(cid_dirty_[c], false)) take(card.cid.buffer, memory_.cid + c * kCidChunk, c * kCidChunk, kCidChunk);
@@ -497,20 +504,21 @@ void ImpactGpu::copy_back(const std::vector<unsigned>& pages, const std::vector<
         Card& card = *card_;
         std::vector<VkBufferCopy> pixels, zst;
         VkDeviceSize size = 0;
-        for (const unsigned p : pages)
-            for (unsigned e = 0; e < 2; ++e, size += kPageBytes) pixels.push_back({(VkDeviceSize{e} * kPages + p) * kPageBytes, size, kPageBytes});
+        for (unsigned e = 0; e < 2; ++e)
+            for (std::size_t i = 0, n; i < pages.size(); i += n) {  // neighbours together
+                for (n = 1; i + n < pages.size() && pages[i + n] == pages[i] + n;) ++n;
+                const VkDeviceSize at = (VkDeviceSize{e} * kPages + pages[i]) * kPageBytes;
+                pixels.push_back({at, at, n * kPageBytes});
+            }
         for (const unsigned c : chunks) zst.push_back({c * kZstChunk, size, kZstChunk}), size += kZstChunk;
         card.grow(card.down, size, true);  // (nothing uses it: every copy back is waited for)
         card.wait(card.submit([&](VkCommandBuffer c) {
-            if (!pixels.empty()) vkCmdCopyBuffer(c, card.pixels.buffer, card.down.buffer, static_cast<u32>(pixels.size()), pixels.data());
+            if (!pixels.empty()) vkCmdCopyBuffer(c, card.pixels.buffer, card.board.buffer, static_cast<u32>(pixels.size()), pixels.data());
             if (!zst.empty()) vkCmdCopyBuffer(c, card.zst.buffer, card.down.buffer, static_cast<u32>(zst.size()), zst.data());
         }));
-        const u8* from = card.down.map;
         for (const unsigned p : pages)
-            for (unsigned e = 0; e < 2; ++e, from += kPageBytes) {
-                std::memcpy(memory_.pixels[e] + std::size_t{p} * kPageWords, from, kPageBytes);
-                std::fill_n(memory_.rows[e] + std::size_t{p} * kPageRows, kPageRows, u8{1});
-            }
+            for (unsigned e = 0; e < 2; ++e) std::fill_n(memory_.rows[e] + std::size_t{p} * kPageRows, kPageRows, u8{1});
+        const u8* from = card.down.map;
         for (const unsigned c : chunks) std::memcpy(memory_.zst + c * kZstChunk / 4, from, kZstChunk), from += kZstChunk;
     } catch (const VulkanError&) {
         failed_ = true;
