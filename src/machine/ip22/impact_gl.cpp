@@ -61,8 +61,14 @@ u32 pack(const float* c) {
     return static_cast<u32>(v[0] | v[1] << 8 | v[2] << 16) | static_cast<u32>(v[3]) << 24;
 #endif
 }
-// A depth in buffer units as the stored 24 bits.
-u32 depth_value(float z) { return static_cast<u32>(std::clamp(z, 0.0f, ImpactGe::kZMax) + 0.5f) & 0xFFFFFF; }
+// A depth in buffer units as the stored 24 bits, rounded half up. (From 2^23
+// up a float has no room for the half: added first, it would take the odd
+// depths one too far, and the greatest around to 0, the nearest.)
+u32 depth_value(float z) {
+    z = std::clamp(z, 0.0f, ImpactGe::kZMax);
+    const s32 i = static_cast<s32>(z);
+    return static_cast<u32>(i + (z - static_cast<float>(i) >= 0.5f));
+}
 
 // The part of framebuffer row fy, cut to [x0, x1], inside every screen mask
 // that keeps its inside; false if there is none.
@@ -451,7 +457,8 @@ u64 Impact::triangle_rows(const Triangle& tri, int ya, int yb) {
                 float f = L0[j] * z0 + L1[j] * z1 + L2[j] * z2;
                 f = f < 0.0f ? 0.0f : f;
                 f = ImpactGe::kZMax < f ? ImpactGe::kZMax : f;
-                z[j] = static_cast<u32>(static_cast<s32>(f + 0.5f)) & 0xFFFFFF;
+                const s32 i = static_cast<s32>(f);  // as depth_value()
+                z[j] = static_cast<u32>(i + (f - static_cast<float>(i) >= 0.5f));
             }
             depth_row(d.depth_func, zst, z, in, n, d.depth_write);
         } else if (early) {

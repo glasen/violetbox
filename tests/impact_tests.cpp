@@ -807,6 +807,35 @@ TEST(impact_gl_depth_test_keeps_the_nearer_surface) {
     CHECK_EQ(t.board.pixel_word(0x240, 100 + 64, 200) & 0xFFFFFF, 0u);  // the clear keeps to the window
 }
 
+// The greatest depth is the farthest there is, not the nearest: what lies
+// there hides nothing that comes after; with the stencil test on, which takes
+// another way, too.
+TEST(impact_gl_greatest_depth_is_the_farthest) {
+    for (const u32 stencil : {0u, 1u}) {
+        Rig t;
+        gl_context(t, 0x1000, true);
+        gl_rgb24(t);
+        tok(t, 0x0BC, {0xFFFFFF});
+        tok(t, 0x04A);
+        tok(t, 0x066, {1});
+        tok(t, 0x06F, {stencil});
+        auto quad = [&](float z, float r, float g, float b) {
+            tok(t, 0x01D);
+            colour(t, r, g, b);
+            vertex(t, -1, -1, z), vertex(t, 1, -1, z), vertex(t, 1, 1, z), vertex(t, -1, 1, z);
+            tok(t, 0x027);
+        };
+        tok(t, 0x043, {3});  // LEQUAL
+        quad(1, 0, 1, 0);
+        CHECK_EQ(gl_pixel(t, 30, 30), 0x00FF00u);
+        quad(0.5f, 0, 0, 1);
+        unsigned hidden = 0;
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 64; ++x) hidden += gl_pixel(t, x, y) != 0xFF0000u;
+        CHECK_EQ(hidden, 0u);
+    }
+}
+
 // SCHEDULE_SWAP raises command-processor flag 0 (bit 10); a state readback
 // (0xA2) answers in GE readback low and raises flag 17.
 // glPolygonOffset (0xE7: factor, units, 1.1) with GL_POLYGON_OFFSET_FILL
