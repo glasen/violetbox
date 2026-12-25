@@ -809,6 +809,34 @@ TEST(ip22_ethernet_transmits_a_frame_across_descriptors) {
     CHECK(!t.enet_irq());
 }
 
+// IRIX 5.3 looks at no TXD: it releases the packets before the current and
+// the previous one, and all before the next descriptor once sending stops.
+TEST(ip22_ethernet_says_which_packets_have_been_sent) {
+    EnetRig t;
+    constexpr u32 kDesc = 0x08200000, kBuf = 0x08201000, kCur = 0x1FB9A000, kPrev = 0x1FB9A004;
+    for (u32 i = 0; i < 6; ++i) {  // three packets, each in two pieces
+        const u32 d = kDesc + 16 * i;
+        t.w32(d + 0, kBuf + 64 * i);
+        t.w32(d + 4, (i & 1 ? kEop : 0) | (i == 5 ? kEnd : 0) | 64);
+        t.w32(d + 8, d + 16);
+    }
+    t.w32(kDesc + 96 + 4, kEnd);  // free
+    t.w32(kEnetTxNdbp, kDesc);
+    t.w32(kEnetTxCtrl, 0x200);
+    CHECK_EQ(t.r32(kCur), kDesc);  // at once, before anything is sent
+    for (int i = 0; i < 1000 && t.net.sent.size() < 2; ++i) t.m.run(1000);
+    CHECK_EQ(t.net.sent.size(), 2u);
+    CHECK_EQ(t.r32(kEnetTxCtrl) & 0x200, 0x200u);
+    CHECK_EQ(t.r32(kPrev), kDesc + 32);
+    CHECK_EQ(t.r32(kCur), kDesc + 64);
+    t.m.run(200000);
+    CHECK_EQ(t.net.sent.size(), 3u);
+    CHECK_EQ(t.r32(kEnetTxCtrl) & 0x200, 0u);
+    CHECK_EQ(t.r32(kPrev), kDesc + 32);
+    CHECK_EQ(t.r32(kCur), kDesc + 64);
+    CHECK_EQ(t.r32(kEnetTxNdbp), kDesc + 96);  // past the last piece
+}
+
 TEST(ip22_ethernet_receives_into_owned_descriptors_only) {
     EnetRig t;
     constexpr u32 kDesc = 0x08300000, kBuf0 = 0x08301000, kBuf1 = 0x08302000, kSize = 1586;

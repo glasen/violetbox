@@ -119,7 +119,8 @@ private:
     // spaced by its time on a 10 Mbit/s wire.
     struct EnetDma {
         u32 cbp = 0, ndbp = 0, ctrl = 0;
-        u32 cdp = 0;  // descriptor last fetched (where receiving stopped)
+        u32 cdp = 0;  // descriptor last fetched (where receiving stopped); transmit: the packet's first
+        u32 pdp = 0;  // transmit: the first descriptor of the packet before
         bool active = false;
         bool rbo = false;  // receive: a packet was larger than its buffer
     };

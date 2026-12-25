@@ -69,6 +69,9 @@ constexpr u32 kEnetStart = 0x14000, kEnetEnd = 0x18000;
 // The receive channel's current descriptor: where receiving stopped (IRIX
 // restarts after it once the driver has caught up).
 constexpr u32 kEnetRxCurDesc = 0x18000;
+// The first descriptors of the packet being sent and of the one before it:
+// up to these IRIX 5.3 takes packets as sent, and releases their buffers.
+constexpr u32 kEnetTxCurDesc = 0x1A000, kEnetTxPrevDesc = 0x1A004;
 constexpr u32 kEnetRxCbp = 0x14000, kEnetRxNdbp = 0x14004, kEnetRxBcd = 0x15000, kEnetRxCtrl = 0x15004;
 constexpr u32 kEnetReset = 0x15014, kEnetDmaCfg = 0x15018, kEnetPioCfg = 0x1501C;
 constexpr u32 kEnetTxCbp = 0x16000, kEnetTxNdbp = 0x16004, kEnetTxBcd = 0x17000, kEnetTxCtrl = 0x17004;
@@ -136,7 +139,7 @@ void Hpc3::reset() {
     enet_held_ = true;
     enet_loopback_ = false;
     enet_dconfig_ = enet_pconfig_ = 0;
-    enet_rx_.cbp = enet_rx_.ndbp = enet_rx_.cdp = enet_tx_.cbp = enet_tx_.ndbp = 0;
+    enet_rx_.cbp = enet_rx_.ndbp = enet_rx_.cdp = enet_tx_.cbp = enet_tx_.ndbp = enet_tx_.cdp = enet_tx_.pdp = 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -298,12 +301,15 @@ void Hpc3::enet_transmit() {
         enet_tx_.cbp = pbuf + n;
         end_of_packet = cnt & kEnetDescEndPacket;
         irq |= end_of_packet && (cnt & kEnetDescXie);  // XIE counts on a packet's last descriptor only
+        // The pointer moves on at the end of the chain too: there the driver
+        // finds the first descriptor not sent, and starts again from it.
+        enet_tx_.ndbp = next;
         if (cnt & kEnetDescEnd) {
             enet_tx_.active = false;
             break;
         }
-        enet_tx_.ndbp = next;
     }
+    if (enet_tx_.active) enet_tx_.pdp = first_desc, enet_tx_.cdp = enet_tx_.ndbp;  // on to the next
     // Sent: TXD goes into the packet's first descriptor, clearing its count
     // (bits 14:0).
     bus_.write<u32>(first_desc + 4, (first_cnt & ~0x7FFFu) | kEnetDescTxDone);
@@ -373,7 +379,10 @@ void Hpc3::enet_write(u32 offset, u32 value) {
             const bool active = (value & kEnetCtrlActive) && !enet_held_;
             const bool start = active && !enet_tx_.active;
             enet_tx_.active = active;
-            if (start) enet_tx_timer_->schedule_in(static_cast<u64>(cpu_hz_ * 2e-6));  // after a short setup
+            if (start) {
+                enet_tx_.pdp = enet_tx_.cdp, enet_tx_.cdp = enet_tx_.ndbp;  // current from now on, not when sent
+                enet_tx_timer_->schedule_in(static_cast<u64>(cpu_hz_ * 2e-6));  // after a short setup
+            }
             if (!enet_tx_.active) enet_tx_timer_->cancel();
             return;
         }
@@ -880,6 +889,8 @@ u32 Hpc3::read_word(u32 offset) {
     if (offset >= kScsiRegs && offset < kScsiRegsEnd) return scsi_read((offset - kScsiRegs) / 0x2000, offset & 0x1FFF);
     if (offset >= kEnetStart && offset < kEnetEnd) return enet_read(offset);
     if (offset == kEnetRxCurDesc) return enet_rx_.cdp;
+    if (offset == kEnetTxCurDesc) return enet_tx_.cdp;
+    if (offset == kEnetTxPrevDesc) return enet_tx_.pdp;
     if (offset >= kSeeqWindow && offset < kSeeqWindowEnd) return seeq_.read((offset - kSeeqWindow) >> 2);
     if (offset >= kHal2Window && offset < kHal2WindowEnd) {  // a 16-bit PBUS device: both halves
         const u32 v = hal2_.read(offset - kHal2Window) & 0xFFFFu;
