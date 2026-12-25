@@ -644,6 +644,27 @@ TEST(ip22_hal2_adc_records_from_the_audio_source) {
     }
 }
 
+// The PROM plays its tunes without setting a rate generator: they run at
+// 44.1 kHz from power-on and again after a global reset.
+TEST(ip22_hal2_rate_generators_default_to_44100) {
+    IndyRig t;
+    const auto play_mono = [&](u32 clock) {
+        t.w32(kHal2 + 0x10, 0x18);
+        hal2_write(t, 0x1404, 0x100 | (clock << 3));  // DAC: PBUS channel 0, mono
+        hal2_write(t, 0x9104, 0x08);                  // codec transmit DMA port on
+        return t.m.hpc3().hal2().port(Hal2::kDac);
+    };
+    for (u32 clock = 1; clock <= 3; ++clock) {
+        const auto port = play_mono(clock);
+        CHECK(port.enabled);
+        CHECK(port.rate == 44100.0);
+    }
+    hal2_write(t, 0x2104, 0);  // generator 1 to 48 kHz
+    CHECK(play_mono(1).rate == 48000.0);
+    t.w32(kHal2 + 0x10, 0);    // global reset
+    CHECK(play_mono(1).rate == 44100.0);
+}
+
 // The rate generators' 16-bit increment and modulus count 0 as 65536: IRIX
 // sets 44.1 kHz as 44.1 kHz * 0/0, Linux as 44.1 kHz * 4/4.
 TEST(ip22_hal2_rate_fields_of_zero_mean_65536) {

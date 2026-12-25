@@ -51,6 +51,7 @@ public:
 private:
     u32 indirect(u32 reg) const;
     void indirect_access(u32 iar);
+    void reset_indirect();
 
     u32 isr_ = 0;
     u32 iar_ = 0;

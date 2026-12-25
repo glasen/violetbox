@@ -38,6 +38,7 @@ constexpr u32 kC2Mute = 0x400, kC2RightAttShift = 18, kC2LeftAttShift = 23, kC2A
 // sets both to its `volume` variable before the chime.
 constexpr u32 kVolRight = 0x800, kVolLeft = 0x804;
 constexpr u32 kBresC1 = 0x2104, kBresC2 = 0x2108;  // + 0x100 per generator (1-3)
+constexpr u32 kMaster44k = 1;  // BRES_C1: the 44.1 kHz master clock (0: 48 kHz)
 constexpr u32 kDmaPortEn = 0x9104, kDmaEnd = 0x9108;
 // DMA_PORT_EN / DMA_END bits per port
 constexpr u32 kPortBit[Hal2::kNumPorts] = {0x08, 0x10, 0x04, 0x02};
@@ -50,9 +51,17 @@ void Hal2::reset() {
     isr_ = 0;
     iar_ = 0;
     idr_.fill(0);
-    regs_.clear();
+    reset_indirect();
     other_.clear();
     if (changed_) changed_();
+}
+
+// The rate generators come up on the 44.1 kHz master: the Indy and Indigo2
+// PROMs play their tunes without setting one, and the notes of the Indigo2's
+// are in tune (A = 440 Hz) at that rate.
+void Hal2::reset_indirect() {
+    regs_.clear();
+    for (u32 generator = 0; generator < 3; ++generator) regs_[kBresC1 + 0x100 * generator] = kMaster44k;
 }
 
 u32 Hal2::indirect(u32 reg) const {
@@ -93,7 +102,7 @@ void Hal2::write(u32 offset, u32 value) {
             case kIsr:
                 isr_ = value & kIsrWritable;
                 if (!(value & 0x08)) {  // global reset
-                    regs_.clear();
+                    reset_indirect();
                     if (changed_) changed_();
                 }
                 return;
@@ -158,7 +167,7 @@ Hal2::PortConfig Hal2::port(Port p) const {
         // A generator can only divide its master clock down (inc above mod
         // runs at the master rate); the AES-derived masters (2, 3) follow
         // an input that is not connected, taken as 48 kHz.
-        c.rate = (master == 1 ? 44100.0 : 48000.0) * std::min(inc, mod) / mod;
+        c.rate = (master == kMaster44k ? 44100.0 : 48000.0) * std::min(inc, mod) / mod;
     }
     c.enabled = (isr_ & 0x08) && (indirect(kDmaPortEn) & kPortBit[p]) && c.rate > 0 && c.voices > 0;
     return c;
