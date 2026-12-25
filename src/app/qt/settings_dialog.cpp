@@ -371,6 +371,7 @@ QString SettingsDialog::share_help() {
            "<p>IRIX 6.5 opens it by itself at <code>/hosts/10.0.2.2/share</code>.</p>"
            "<p>On any version that has NFS 3, as root:</p>"
            "<pre>mkdir /share\nmount 10.0.2.2:/share /share</pre>"
+           "<p>(IRIX 5.3: <code>mount -t nfs3</code>, and <code>nfs3</code> below.)</p>"
            "<p>To have it there after every start, add this line to <code>/etc/fstab</code>:</p>"
            "<pre>10.0.2.2:/share /share nfs rw,bg 0 0</pre>"
            "<p>Another folder chosen here appears in the same place at once.</p>";

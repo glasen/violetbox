@@ -88,7 +88,7 @@ void usage(const char* argv0) {
                    "                   PROM, rsh for inst (read-only)\n"
                    "  --share DIR      with --net user, share this folder with the guest by NFS; in\n"
                    "                   IRIX 6.5 at /hosts/10.0.2.2/share, or as root:\n"
-                   "                   mount 10.0.2.2:/share /mnt\n"
+                   "                   mount 10.0.2.2:/share /mnt (IRIX 5.3: mount -t nfs3)\n"
                    "  --share-read-only\n"
                    "                   the guest cannot change what is in the shared folder\n",
                    stderr);

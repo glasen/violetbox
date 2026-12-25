@@ -381,10 +381,13 @@ struct NfsServer::State {
         if (before) o.dword(static_cast<u64>(before->st_size)), put_time(o, mtime_of(*before)), put_time(o, ctime_of(*before));
         post(o, after);
     }
+    // 32 bytes, half of them unused: IRIX 5.3 sends back that many whatever
+    // the length it was given.
     void handle(Out& o, u64 id) const {
-        o.word(16);
+        o.word(32);
         o.dword(id == kRoot ? 0 : boot);
         o.dword(id);
+        o.dword(0), o.dword(0);
     }
     std::optional<u64> take_handle(In& in) const {
         const u32 n = in.word();
@@ -393,7 +396,7 @@ struct NfsServer::State {
             in.ok = false;
             return {};
         }
-        if (n != 16) return 0;
+        if (n != 32) return 0;
         const u64 run = static_cast<u64>(get32(p)) << 32 | get32(p + 4), id = static_cast<u64>(get32(p + 8)) << 32 | get32(p + 12);
         return id == kRoot ? kRoot : run == boot ? id : 0;  // 0 is no file: stale
     }

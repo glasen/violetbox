@@ -306,6 +306,16 @@ TEST(nfs_reads_and_writes_files) {
     CHECK_EQ(g.read(g.root, 0, 10, s), kIsDir);
 }
 
+// IRIX 5.3 sends back 32 bytes whatever the length it was given, the rest
+// being what its memory held.
+TEST(nfs_handles_have_the_length_old_guests_expect) {
+    Guest g;
+    std::string h;
+    CHECK_EQ(g.root.size(), std::size_t{32});
+    CHECK_EQ(g.lookup(g.root, "hello", &h), kOk);
+    CHECK_EQ(h.size(), std::size_t{32});
+}
+
 TEST(nfs_nothing_outside_the_folder_can_be_reached) {
     Guest g;
     fs::create_symlink(g.top, g.dir / "up");

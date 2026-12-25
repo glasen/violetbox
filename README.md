@@ -417,7 +417,10 @@ mkdir /share
 mount 10.0.2.2:/share /share
 ```
 
-or, for every start, in `/etc/fstab`: `10.0.2.2:/share /share nfs rw,bg 0 0`
+IRIX 5.3 needs its NFS 3 subsystem (`nfs3.sw.nfs3`) and `mount -t nfs3`.
+
+For every start, in `/etc/fstab`: `10.0.2.2:/share /share nfs rw,bg 0 0`
+(IRIX 5.3: `nfs3` in place of `nfs`).
 
 - The guest cannot leave the folder; symbolic links in it are followed by the
   guest, in its own file system. `--share-read-only` keeps it from changes.
