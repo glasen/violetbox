@@ -1833,6 +1833,24 @@ bool R4000::jit_compile(Block& b) {
         e.alu(Alu::Cmp, rax, m_pc);
         exit_if(Cond::Ne, i + 1, 0);
     };
+    // The same after the handler of a delay slot that ends its block. The
+    // branch has chosen where to go on: a way there written for one target
+    // needs that one (`to`, a pc delta), anything else means an exception.
+    // The block's end takes any pc, an exception vector too, in this mode.
+    auto slot_exit_checks = [&](u32 completed, std::optional<s64> to) {
+        e.movzx8(rax, m_io);
+        e.alu8(Alu::Or, rax, m_invalidated);
+        e.alu8(Alu::Or, rax, m_idle_ready);
+        exit_if(Cond::Ne, completed, 0);
+        if (to) {
+            pc_plus(rax, *to);
+            e.alu(Alu::Cmp, rax, m_pc);
+        } else {
+            e.mov(rax, m_entry_mode, false);
+            e.alu(Alu::Cmp, rax, m_mode, false);
+        }
+        exit_if(Cond::Ne, completed, 0);
+    };
     // The delay slot ran without bookkeeping: move on to the branch's choice.
     // (A branch emitted inline leaves next_delay_ clear; one run by its
     // handler sets it.)
@@ -2092,6 +2110,7 @@ bool R4000::jit_compile(Block& b) {
         u64 dirty_before = 0, loaded_after = 0;
         std::size_t resume = 0;
         std::size_t k = 0;  // in rb[k]
+        std::optional<s64> to;  // a delay slot on the way to this pc delta only
         std::vector<AltPath> alts;
     };
     std::vector<Cold> colds;
@@ -2113,9 +2132,11 @@ bool R4000::jit_compile(Block& b) {
         std::vector<std::size_t> to_common, to_finish_direct;
         bool branch_by_handler = false;  // the last branch ran its handler
         // A non-branch op: plain, inline (with its way to the handler out of
-        // line) or by its handler. `leave`: move on to the branch's choice
-        // after a delay slot. Returns whether its handler ran inline.
-        auto emit_op = [&](u32 i, bool delay_slot, bool leave) {
+        // line) or by its handler. After a delay slot, move on to the
+        // branch's choice, or to `to`, the pc delta of the only target this
+        // way has. Returns whether its handler ran inline.
+        auto emit_op = [&](u32 i, bool delay_slot, std::optional<s64> to) {
+            const bool leave = !to;
             const Op& op = blk.ops[i];
             const u32 w = op.inst;
             bool plain;
@@ -2135,7 +2156,7 @@ bool R4000::jit_compile(Block& b) {
             cold.alts = std::move(alt_paths);
             if (fast) {
                 if (delay_slot && leave) leave_delay_slot(branch_by_handler);
-                cold.i = i, cold.delay_slot = delay_slot, cold.op = &op, cold.loaded_after = loaded, cold.k = k;
+                cold.i = i, cold.delay_slot = delay_slot, cold.op = &op, cold.loaded_after = loaded, cold.k = k, cold.to = to;
                 cold.resume = e.size();
                 colds.push_back(std::move(cold));
                 synced = delay_slot;
@@ -2191,7 +2212,7 @@ bool R4000::jit_compile(Block& b) {
                 // The delay slot on each path, then straight on.
                 direct.active = false;
                 const u64 fall = 4 * static_cast<u64>(blk.count);
-                last_handler = emit_op(i, true, false);
+                last_handler = emit_op(i, true, direct.taken);
                 link_direct(direct.taken, blk.count, last_handler);
                 e.bind(direct.not_taken);
                 loaded = direct.loaded, dirty = direct.dirty;
@@ -2204,7 +2225,7 @@ bool R4000::jit_compile(Block& b) {
                         pc_plus(rax, static_cast<s64>(fall));
                         e.mov(m_npc, rax);
                     }
-                    last_handler = emit_op(i, true, false);
+                    last_handler = emit_op(i, true, static_cast<s64>(fall));
                     link_direct(static_cast<s64>(fall), blk.count, last_handler);
                 }
                 for (std::size_t site : to_common) e.bind(site);
@@ -2221,7 +2242,7 @@ bool R4000::jit_compile(Block& b) {
             // A branch run by its handler sets next_delay_, which its delay
             // slot then clears; one emitted inline leaves it clear.
             if (!delay_slot) branch_by_handler = is_branch_word(op.inst);
-            last_handler = emit_op(i, delay_slot, true);
+            last_handler = emit_op(i, delay_slot, std::nullopt);
         }
         if (!synced) {  // plain operations or inline accesses ran last
             pc_plus(rax, 4 * blk.count);
@@ -2363,7 +2384,10 @@ bool R4000::jit_compile(Block& b) {
         }
         for (std::size_t site : slow) e.bind(site);
         emit_handler(c.i, c.delay_slot, *c.op, c.dirty_before);
-        if (c.i + 1 == cur->count) exit_checks(c.i);
+        if (c.i + 1 == cur->count) {
+            if (c.delay_slot) slot_exit_checks(c.i + 1, c.to);
+            else exit_checks(c.i);
+        }
         restore(c.loaded_after);  // as the inline path leaves them
         e.jmp_to(c.resume);
     }

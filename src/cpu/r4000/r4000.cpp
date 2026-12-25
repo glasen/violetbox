@@ -345,8 +345,8 @@ u64 R4000::run(u64 max_instructions) {
 }
 
 void R4000::run_until(u64 cycle, const u64* deadline) {
-    static constexpr u64 kNever = ~u64{0};
     const u64* const limit = deadline ? deadline : &kNever;
+    run_cycle_ = cycle, run_limit_ = limit;
     u64 n = 0;
     while (cycles() < cycle && cycles() < *limit) {
         if (SG_UNLIKELY(waiting_)) {
@@ -361,6 +361,7 @@ void R4000::run_until(u64 cycle, const u64* deadline) {
         }
         if ((++n & 4095) == 0 && stop_.load(std::memory_order_relaxed)) break;
     }
+    run_cycle_ = kNever, run_limit_ = &kNever;
     resolve_fp_lazy();  // FCR31 as it stands, for anyone looking from outside
 }
 
@@ -556,6 +557,18 @@ void R4000::flush_blocks() {
 
 bool R4000::is_branch_word(u32 w) { return is_branch(w); }
 
+// After an access to a device or to CP0: whether the run loops can go on as
+// if nothing had happened, as after nearly all of them (a word for the
+// graphics, an entry for the TLB). No interrupt can be taken, neither the
+// run limit nor the timer has come closer, and the running code's page is
+// still fetched as it was (a TLB write, another ASID or a change of the
+// memory map drops its soft-TLB entry). The mode must be the same as before.
+bool R4000::io_quiet() const {
+    const u64 vp = cur_pc_ >> 12;
+    return !interrupt_pending() && safe_time() >= safe_ &&
+           fast_[mode_][static_cast<unsigned>(Access::Fetch)][vp & (kFastEntries - 1)].tag == (vp | asid_tag_);
+}
+
 // Runs blocks from pc, with exactly the per-instruction semantics of
 // step(). A block is left when control leaves the straight line (branch,
 // exception, interrupt) or its memory is written; execution then carries on
@@ -579,13 +592,9 @@ void R4000::run_block(u64 cycle, const u64* limit) {
     const u8* const page = fe.host;
 
     // Below `safe` an instruction neither reaches the run limit nor fires
-    // the timer; recomputed after anything that could move either.
-    auto safe_time = [&] {
-        const u64 stop = std::min(cycle, *limit) << kCycleFracBits;
-        const u64 timer = timer_event_fp_ > weight_ ? timer_event_fp_ - weight_ : 0;
-        return std::min(stop, timer);
-    };
-    u64 safe = safe_time();
+    // the timer; recomputed after anything that could move either closer.
+    u64& safe = safe_;
+    safe = safe_time();
     // Whether the page of `at` (in block b) no longer fetches from b's page
     // in the current mode: a CP0 operation changed the mode or translation.
     auto fetch_moved = [&](u64 at, const Block& b) {
@@ -1390,24 +1399,30 @@ bool R4000::debug_read32(u64 vaddr, u32& value) const {
 
 template <typename T>
 SG_FORCEINLINE bool R4000::phys_read(u64 paddr, T& out, Access acc) {
-    io_ = true;
     if (acc != Access::Load || !bus_.read_is_pure(paddr, sizeof(T))) touch();
     if (SG_LIKELY(bus_.read<T>(paddr, out))) {
         if (bus_.read_stall) {  // an uncached read across a slower bus: the pipeline waits
             time_fp_ += u64{bus_.read_stall} << kCycleFracBits;
             bus_.read_stall = 0;
+            io_ = true;
+        } else if (!io_quiet()) {
+            io_ = true;
         }
         return true;
     }
+    io_ = true;
     raise(acc == Access::Fetch ? Exc::IBE : Exc::DBE);
     return false;
 }
 
 template <typename T>
 SG_FORCEINLINE bool R4000::phys_write(u64 paddr, T value) {
-    io_ = true;
     touch();
-    if (SG_LIKELY(bus_.write<T>(paddr, value))) return true;
+    if (SG_LIKELY(bus_.write<T>(paddr, value))) {
+        if (!io_quiet()) io_ = true;
+        return true;
+    }
+    io_ = true;
     raise(Exc::DBE);
     return false;
 }
@@ -2364,17 +2379,21 @@ void R4000::execute_cop0(u32 inst) {
             SG_REQUIRE_64BIT();
             gpr[rt] = cp0_read(rd);
             break;
-        case 0x04: cp0_write(rd, sext32(gpr[rt])); break;  // MTC0
+        case 0x04:                                          // MTC0
+            cp0_write(rd, sext32(gpr[rt]));
+            io_ = io_ && !io_quiet();
+            break;
         case 0x05:                                          // DMTC0
             SG_REQUIRE_64BIT();
             cp0_write(rd, gpr[rt]);
+            io_ = io_ && !io_quiet();
             break;
         default:
             if (inst & (1u << 25)) {  // CO
                 switch (inst & 63) {
-                    case 0x01: tlb_read(); return;                // TLBR
-                    case 0x02: tlb_write(index_ & 63); return;    // TLBWI
-                    case 0x06: tlb_write(random()); return;       // TLBWR
+                    case 0x01: tlb_read(); io_ = !io_quiet(); return;              // TLBR
+                    case 0x02: tlb_write(index_ & 63); io_ = !io_quiet(); return;  // TLBWI
+                    case 0x06: tlb_write(random()); io_ = !io_quiet(); return;     // TLBWR
                     case 0x08: tlb_probe(); return;               // TLBP
                     case 0x20:                                    // WAIT (R4600, R5000)
                         if (opts_.core == Core::R4000 || r10k_) break;

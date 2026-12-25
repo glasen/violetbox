@@ -580,7 +580,19 @@ private:
     bool waiting_ = false;  // stalled in WAIT until an interrupt is requested
     bool block_cache_ = true;
     bool block_invalidated_ = false;  // the running block's memory was written
-    bool io_ = false;                 // a device was accessed (interrupts or events may have changed)
+    // An access to a device or to CP0 changed what the run loops rely on
+    // (see io_quiet()): they look again before the next instruction.
+    bool io_ = false;
+    static constexpr u64 kNever = ~u64{0};
+    u64 run_cycle_ = kNever;            // where run_until() is to stop: this cycle,
+    const u64* run_limit_ = &kNever;    // or this one, which a device may move
+    u64 safe_ = 0;                      // run_block()'s safe time
+    u64 safe_time() const {
+        const u64 stop = std::min(run_cycle_, *run_limit_) << kCycleFracBits;
+        const u64 timer = timer_event_fp_ > weight_ ? timer_event_fp_ - weight_ : 0;
+        return std::min(stop, timer);
+    }
+    bool io_quiet() const;
     std::vector<Block> blocks_;
     // Where run_block() stopped inside a block at the end of a run.
     const u8* resume_host_ = nullptr;

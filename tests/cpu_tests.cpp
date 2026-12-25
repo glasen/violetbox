@@ -1598,6 +1598,203 @@ TEST(cpu_jit_delay_slot_after_a_branch_run_by_its_handler) {
     CHECK_EQ(reference.cause >> 31, 0u);
 }
 
+// Translated code carries on after an access to a device or a TLB write
+// unless something it relies on changed. Random programs of device
+// accesses, RAM accesses and TLB misses, in delay slots too, on a device
+// that now and then raises an interrupt, brings the next event closer, makes
+// a read wait or changes the memory map: every engine must make the same
+// accesses at the same cycles and end up the same.
+TEST(cpu_device_accesses_happen_at_the_same_cycles_in_every_engine) {
+    struct Busy final : Device {
+        Rig& t;
+        u64 deadline = ~u64{0};
+        std::vector<u64> log;
+        explicit Busy(Rig& rig) : t(rig) {}
+        const char* name() const override { return "busy"; }
+        void note(u64 what) { log.push_back(what << 40 ^ t.cpu.cycles()); }
+        void act(u32 n) {
+            if (n % 32 == 5) t.cpu.set_int_line(0, true);
+            if (n % 32 == 6) deadline = std::min(deadline, t.cpu.cycles() + n / 32 % 64);
+            if (n % 64 == 7) t.bus.map_ram(0x10000000, Bus::kPageSize, &t.ram[0x40000]);
+        }
+        bool read(u32 a, unsigned size, u64& v) override {
+            v = log.size() * 0x9E3779B9u >> 7;
+            note(a << 4 | size);
+            act(static_cast<u32>(v));
+            return true;
+        }
+        bool write(u32 a, unsigned size, u64 v) override {
+            note(a << 4 | size | 1u << 20);
+            if ((a & 0xFFF) == 0xFF8) t.cpu.set_int_line(0, false);  // acknowledged
+            else act(static_cast<u32>(log.size() * 0x9E3779B9u >> 9 ^ v));
+            return true;
+        }
+    };
+    constexpr u32 kEret = 0x42000018, kTlbwr = 0x42000006;
+    u64 events = 0, interrupts = 0, refills = 0;
+    for (u32 seed = 1; seed <= 60; ++seed) {
+        u64 x = seed * 0x9E3779B97F4A7C15ull + 1;
+        auto rnd = [&](u32 n) {
+            x ^= x << 13, x ^= x >> 7, x ^= x << 17;
+            return static_cast<u32>(x % n);
+        };
+        // t0: the device, t7: the same with reads that wait, t1: RAM,
+        // t2: RAM through the TLB, s1: the loop counter.
+        auto access = [&] {
+            const unsigned r = t3 + rnd(4);
+            const s32 off = static_cast<s32>(rnd(32) * 8);
+            switch (rnd(8)) {
+                case 0: return LW(r, off, t0);
+                case 1: return LW(r, off, t7);
+                case 2: case 3: return SW(r, off, t0);
+                case 4: return LW(r, off, t1);
+                case 5: return SW(r, off, t1);
+                case 6: return rnd(2) ? LW(r, off, t2) : SW(r, off, t2);
+                default: return ADDIU(r, t3 + rnd(4), static_cast<s32>(rnd(100)));
+            }
+        };
+        std::vector<u32> prog;
+        const unsigned length = 20 + rnd(60);
+        while (prog.size() < length) {
+            for (unsigned n = rnd(5); n; --n) prog.push_back(access());
+            const s32 over = static_cast<s32>(1 + rnd(4));  // instructions a branch skips
+            const unsigned a = t3 + rnd(4), b = rnd(2) ? zero : t3 + rnd(4);
+            switch (rnd(4)) {
+                case 0: prog.push_back(BNE(a, b, 1 + over)); break;
+                case 1: prog.push_back(BEQ(a, b, 1 + over)); break;
+                case 2: prog.push_back(I(rnd(2) ? 0x14 : 0x15, a, b, 1 + over)); break;  // BEQL, BNEL
+                default:  // a call through a register, to the return below
+                    prog.push_back(R(0x09, s2, zero, ra));
+                    break;
+            }
+            prog.push_back(access());
+            for (s32 n = 0; n < over; ++n) prog.push_back(access());
+        }
+        prog.push_back(ADDIU(s1, s1, -1));
+        prog.push_back(BNE(s1, zero, -static_cast<s32>(prog.size()) - 1));
+        prog.push_back(access());
+        prog.push_back(BEQ(zero, zero, -1));
+        prog.push_back(NOP);
+        const u32 returned = access();
+        const bool idle_skip = rnd(2);
+        auto run = [&](Engine engine) {
+            Rig t;
+            use_engine(t, engine);
+            t.cpu.set_idle_skip(idle_skip);
+            Busy dev(t);
+            t.bus.map_device(0x1F000000, 2 * Bus::kPageSize, &dev);
+            t.bus.set_read_stall(0x1F010000, Bus::kPageSize, 7);
+            for (std::size_t i = 0; i < prog.size(); ++i) t.w32(0x1000 + 4 * i, prog[i]);
+            t.load({JR(ra), returned}, 0x5000);
+            // TLB refill: the entry for the page, at a random place.
+            t.load({ADDIU(k1, k1, 1), kTlbwr, NOP, kEret}, 0x000);
+            // Anything else (the interrupt): count it, acknowledge it.
+            t.load({ADDIU(k0, k0, 1), SW(k0, 0xFF8, t0), kEret}, 0x180);
+            t.cpu.gpr[t0] = 0xFFFFFFFFBF000000ull;
+            t.cpu.gpr[t7] = 0xFFFFFFFFBF010000ull;
+            t.cpu.gpr[t1] = 0xFFFFFFFF80020000ull;
+            t.cpu.gpr[t2] = 0x00400000;
+            t.cpu.gpr[s1] = 60;
+            t.cpu.gpr[s2] = 0xFFFFFFFF80005000ull;
+            t.cpu.cp0_write(cop0::Wired, 46);  // two entries take turns
+            t.cpu.cp0_write(cop0::EntryLo0, (0x30u << 6) | 0x1E);
+            t.cpu.cp0_write(cop0::EntryLo1, 0);
+            t.cpu.cp0_write(cop0::Compare, 3000);
+            t.cpu.cp0_write(cop0::Status, sr::IE | (0x84u << 8));
+            // As a machine runs it: up to the next event, which a device may
+            // bring closer; every event here changes the address space, of
+            // which the TLB has room for two.
+            u64 stops = 0;
+            while (t.cpu.cycles() < 40000) {
+                t.cpu.run_until(40000, &dev.deadline);
+                if (t.cpu.cycles() >= dev.deadline) dev.deadline = ~u64{0}, dev.note(0xE0), t.cpu.cp0_write(cop0::EntryHi, ++stops % 4);
+                if (stops % 4 == 0 && t.cpu.cp0_read(cop0::Compare) != 0) t.cpu.cp0_write(cop0::Compare, t.cpu.cp0_read(cop0::Count) + 700);
+            }
+            if (engine == Engine::Interpreter) events += stops, interrupts += t.cpu.gpr[k0], refills += t.cpu.gpr[k1];
+            return std::pair{capture(t, 0x20000, 0x20000), dev.log};
+        };
+        const auto reference = run(Engine::Interpreter);
+        CHECK(run(Engine::Blocks) == reference);
+        CHECK(run(Engine::Jit) == reference);
+    }
+    CHECK(events > 500 && interrupts > 500 && refills > 500);
+}
+
+// A TLB write that maps the running code's own page elsewhere: the very next
+// instruction comes from the new frame, in translated code too.
+TEST(cpu_tlb_write_remaps_the_running_page_at_once_in_every_engine) {
+    auto run = [](Engine engine) {
+        Rig t;
+        use_engine(t, engine);
+        t.cpu.set_idle_skip(false);
+        for (const u64 frame : {0x20000, 0x30000})  // the same code but for what it adds
+            t.load({MTC0(a0, cop0::EntryLo0), TLBWI, ADDIU(t1, t1, frame == 0x20000 ? 1 : 100), R(0x26, a0, a1, a0),
+                    ADDIU(s1, s1, -1), BNE(s1, zero, -6), NOP, BEQ(zero, zero, -1), NOP}, frame);
+        t.cpu.gpr[a0] = (0x20u << 6) | 0x1F;
+        t.cpu.gpr[a1] = 0x10u << 6;
+        t.cpu.gpr[s1] = 200;
+        t.cpu.cp0_write(cop0::EntryHi, 0x00400000);
+        t.cpu.cp0_write(cop0::EntryLo1, 1);
+        t.load({MTC0(a0, cop0::EntryLo0), TLBWI, JR(t0), NOP});
+        t.cpu.gpr[t0] = 0x00400000;
+        t.cpu.run_until(5000);
+        return capture(t, 0, 0);
+    };
+    const CpuState reference = run(Engine::Interpreter);
+    CHECK_EQ(reference.gpr[t1], 100u * 1 + 100u * 100);
+    CHECK(run(Engine::Blocks) == reference);
+    CHECK(run(Engine::Jit) == reference);
+}
+
+// A user program whose stores in delay slots (taken branches, returns)
+// miss in the TLB: the exception's mode and the return from it hold for
+// what comes next, in translated code too.
+TEST(cpu_tlb_misses_in_delay_slots_of_user_code_match_in_every_engine) {
+    auto run = [](Engine engine) {
+        Rig t;
+        use_engine(t, engine);
+        t.cpu.set_idle_skip(false);
+        auto map = [&](unsigned index, u32 va, u32 pa) {
+            t.cpu.cp0_write(cop0::Index, index);
+            t.cpu.cp0_write(cop0::EntryHi, va);
+            t.cpu.cp0_write(cop0::EntryLo0, (pa >> 12) << 6 | 0x1F);
+            t.cpu.cp0_write(cop0::EntryLo1, 1);
+            t.load({TLBWI});
+            t.cpu.set_pc(kCode);
+            t.steps(1);
+        };
+        map(0, 0x00400000, 0x20000);
+        t.cpu.cp0_write(cop0::Wired, 47);  // one entry for all the data
+        t.load({
+            ADDIU(t1, t1, 1),                   // 0: loop
+            BNE(t1, zero, 2), SW(t1, 0, t2),    // a taken branch, a store that misses
+            ADDIU(t3, t3, 1000),
+            R(0x09, s2, zero, ra), SW(t1, 4, t4),  // a call and a return, likewise
+            ADDIU(s1, s1, -1),
+            BNE(s1, zero, -8), SW(t3, 8, t2),
+            BEQ(zero, zero, -1), NOP,
+        }, 0x20000);
+        t.load({ADDIU(t3, t3, 1), JR(ra), SW(t3, 12, t2)}, 0x20800);
+        // The refill: the page's own number as its frame.
+        t.load({MFC0(k0, cop0::BadVAddr), R(0x02, zero, k0, k1, 12), SLL(k1, k1, 6), ORI(k1, k1, 0x1E), MTC0(k1, cop0::EntryLo0),
+                MTC0(zero, cop0::EntryLo1), ADDIU(a3, a3, 1), 0x42000006, NOP, 0x42000018}, 0x000);
+        t.cpu.gpr[t2] = 0x00030000;
+        t.cpu.gpr[t4] = 0x00032000;
+        t.cpu.gpr[s1] = 200;
+        t.cpu.gpr[s2] = 0x00400800;
+        t.cpu.cp0_write(cop0::Status, 2u << 3);  // user mode
+        t.cpu.set_pc(0x00400000);
+        t.cpu.run_until(30000);
+        return capture(t, 0x30000, 0x3000);
+    };
+    const CpuState reference = run(Engine::Interpreter);
+    CHECK_EQ(reference.gpr[t1], 200u);
+    CHECK_EQ(reference.gpr[t3], 200u);
+    CHECK(reference.gpr[a3] >= 400u);
+    CHECK(run(Engine::Blocks) == reference);
+    CHECK(run(Engine::Jit) == reference);
+}
+
 // Delay loops (a register counted to a limit, nothing else) are run without
 // executing each instruction: the result, the time, a trap on overflow and
 // an interrupt arriving part way must all be as if they were.
