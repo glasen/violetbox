@@ -244,7 +244,7 @@ void R4000::reset() {
     timer_ip7_ = false;
     entrylo0_ = entrylo1_ = context_ = xcontext_ = badvaddr_ = 0;
     entryhi_ = epc_ = errorepc_ = 0;
-    asid_tag_ = 0;
+    kernel_private_ = 0;
     llbit_ = false;
     random_base_ = cycles();                               // Random restarts at its top
     count_offset_ = 0u - static_cast<u32>(cycles() >> 1);  // Count restarts at 0
@@ -1176,6 +1176,28 @@ void R4000::update_mode() {
         case kSupervisor: addr64_ = (status_ & sr::SX) != 0; break;
         default: addr64_ = (status_ & sr::KX) != 0; break;
     }
+    retag();
+}
+
+// Another address space: the kernel modes' translations carry no ASID, so
+// those that belong to the old one go.
+void R4000::drop_private() {
+    for (u64 left = kernel_private_; left; left &= left - 1)
+        flush_fast_tlb_entry(tlb_[static_cast<unsigned>(std::countr_zero(left))], kKernelTables);
+    kernel_private_ = 0;
+}
+
+// Whether a translation made from TLB entry `i` holds in every address
+// space: it is global, and no other entry for the same pages could come
+// before it in another one.
+bool R4000::tlb_shared(unsigned i) const {
+    const TlbEntry& e = tlb_[i];
+    if (!e.global || e.mask || tlb_count_[tlb_hint_slot(e.hi)] != 1) return false;
+    for (u64 large = tlb_large_; large; large &= large - 1) {
+        const TlbEntry& o = tlb_[static_cast<unsigned>(std::countr_zero(large))];
+        if (((o.hi ^ e.hi) & vpn2_mask_ & ~o.mask) == 0) return false;
+    }
+    return true;
 }
 
 bool R4000::ops64_enabled() const {
@@ -1188,7 +1210,7 @@ bool R4000::ops64_enabled() const {
 
 void R4000::flush_fast_tlb() {
     fast_gen_ = (fast_gen_ + 1) % kFastGens;
-    asid_tag_ = (asid_tag_ & ~(u64{0xF} << kFastGenShift)) | (fast_gen_ << kFastGenShift);
+    retag();
     if (fast_gen_ != 0) return;
     for (auto& mode : fast_)
         for (auto& table : mode)
@@ -1222,9 +1244,10 @@ void R4000::narrow_addressing(u32 cleared) {
 // Slots are indexed by the low bits of the 4 KiB page number, which the
 // entry determines whatever the upper address bits are; anything else
 // sharing those slots is merely re-translated.
-void R4000::flush_fast_tlb_entry(TlbEntry& e) {
-    const unsigned cached = e.cached;
-    e.cached = 0;
+// `tables`: only those of them.
+void R4000::flush_fast_tlb_entry(TlbEntry& e, unsigned tables) {
+    const unsigned cached = e.cached & tables;
+    e.cached &= static_cast<u16>(~tables);
     if (!cached) return;
     const u64 span = (e.mask | 0x1FFF) + 1;  // both pages of the pair
     const u64 pages = span >> 12;
@@ -1445,7 +1468,11 @@ bool R4000::lookup_slow(u64 vaddr, Access acc, u8*& host, u64& paddr) {
 SG_FORCEINLINE void R4000::fill_fast(u64 vaddr, Access acc, u8* host, u64 ppage) {
     FastEntry& e = fast_[mode_][static_cast<unsigned>(acc)][(vaddr >> 12) & (kFastEntries - 1)];
     if (vaddr >= 0x80000000ull && vaddr < k32BitCompatBase) wide_cached_ |= 1u << mode_;
-    if (tlb_match_) tlb_match_->cached |= static_cast<u16>(1u << (mode_ * 3 + static_cast<unsigned>(acc)));
+    if (tlb_match_) {
+        tlb_match_->cached |= static_cast<u16>(1u << (mode_ * 3 + static_cast<unsigned>(acc)));
+        const unsigned i = static_cast<unsigned>(tlb_match_ - tlb_.data());
+        if (kernel_mode() && !tlb_shared(i)) kernel_private_ |= u64{1} << i;
+    }
     e.tag = (vaddr >> 12) | asid_tag_;
     e.host = host;
     e.ppage = ppage;
@@ -2469,10 +2496,19 @@ void R4000::execute_cop0(u32 inst) {
     // interrupt mask): only a change of mode or addressing, or an interrupt
     // that can now be taken, needs the run loop to look again.
     if ((f_rs(inst) == 0x04 || (f_rs(inst) == 0x05 && ops64_enabled())) && rd == cop0::Status) {
+        // Changes of the mode bits that leave the mode as it is (the kernel's
+        // on every way in and out) need no look either, nor do the FPU's:
+        // translated code checks them again after every write.
+        constexpr u32 kQuiet =
+            sr::IE | sr::IM_MASK | sr::EXL | sr::ERL | sr::KSU_MASK | sr::UX | sr::SX | sr::KX | sr::FR | sr::CU1;
         const u32 old = status_;
+        const unsigned old_mode = mode_;
+        const bool old_addr64 = addr64_;
         cp0_write(rd, f_rs(inst) == 0x04 ? sext32(gpr[rt]) : gpr[rt]);
         touch();
-        if (((old ^ status_) & ~(sr::IE | sr::IM_MASK)) || interrupt_pending()) io_ = true;
+        if (((old ^ status_) & ~kQuiet) || mode_ != old_mode || addr64_ != old_addr64 || perf_active_ || interrupt_pending() ||
+            safe_time() < safe_)
+            io_ = true;
         return;
     }
     // Reading a constant register (PRId, Config, Status...) is pure; Count

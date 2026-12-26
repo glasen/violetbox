@@ -1561,6 +1561,7 @@ bool R4000::jit_compile(Block& b) {
                 slow.push_back(e.jcc(Cond::Ne));
                 e.bind(off);
                 e.mov(m_status, rax, false);
+                known.fpu = known.mips4 = false;  // the handler goes on whatever becomes of FR, CU1 and XX
                 break;
             }
             default: return false;

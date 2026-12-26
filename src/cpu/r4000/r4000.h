@@ -285,7 +285,11 @@ private:
     // pointer so the common case is one compare plus a byte-swapped load.
     // Tags carry the ASID they were made under (in bits 52-59, which a page
     // number never uses), so a change of address space needs no flush and
-    // returning to one finds its translations still there.
+    // returning to one finds its translations still there. The kernel
+    // modes' tags leave it out: nearly all their translations are the same
+    // in every address space (unmapped segments, global pages), and IRIX
+    // changes it on the way in and out of the kernel. The few others go
+    // when it changes (see drop_private()).
     struct FastEntry {
         u64 tag = ~u64{0};  // (vaddr >> 12) | asid_tag_ (ASID and generation)
         u8* host = nullptr; // host pointer to the 4 KiB page, or nullptr for MMIO
@@ -542,7 +546,9 @@ private:
     template <Access A>
     bool lookup(u64 vaddr, u8*& host, u64& paddr);
     void flush_fast_tlb();
-    void flush_fast_tlb_entry(TlbEntry& e);
+    void flush_fast_tlb_entry(TlbEntry& e, unsigned tables = ~0u);
+    void drop_private();
+    bool tlb_shared(unsigned i) const;
     void narrow_addressing(u32 cleared);
     void update_mode();
     bool ops64_enabled() const;
@@ -805,7 +811,7 @@ private:
     bool idle_ready_ = false;  // confirmed spin: skip once the branch has executed
     unsigned mode_ = kKernelErl;
     bool addr64_ = false;  // 64-bit addressing in the current mode (KX/SX/UX)
-    u64 asid_tag_ = 0;     // EntryHi's ASID, placed as in FastEntry::tag
+    u64 asid_tag_ = 0;     // what tags carry above the page number in the current mode (see retag())
     std::array<StoreRec, 1u << kStoreLogBits> store_log_{};
     std::array<LoopEntry, 1u << kLoopTableBits> loops_{};
     std::array<LoopSnapshot, kLoopSnapshots> snaps_{};
@@ -887,9 +893,18 @@ private:
     // addressing (between 2 GiB and the 32-bit compatibility space), which
     // must go if that mode's addressing is narrowed (see narrow_addressing).
     u8 wide_cached_ = 0;
+    // TLB entries the kernel modes' tables may hold translations of that are
+    // for the current address space only (bit per entry).
+    u64 kernel_private_ = 0;
+    static constexpr unsigned kKernelTables = 7u << (kKernel * 3) | 7u << (kKernelErl * 3);
+    bool kernel_mode() const { return mode_ == kKernel || mode_ == kKernelErl; }
+    void retag() { asid_tag_ = (kernel_mode() ? 0 : (entryhi_ & 0xFF) << kAsidTagShift) | (fast_gen_ << kFastGenShift); }
     void set_entryhi(u64 v) {
+        const bool other = ((v ^ entryhi_) & 0xFF) != 0;
         entryhi_ = v;
-        asid_tag_ = ((v & 0xFF) << kAsidTagShift) | (fast_gen_ << kFastGenShift);
+        if (!other) return;
+        if (kernel_private_) drop_private();
+        retag();
     }
 };
 

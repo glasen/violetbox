@@ -1097,6 +1097,210 @@ TEST(cpu_block_cache_and_jit_match_interpreter_on_random_user_programs_with_refi
     CHECK(interrupts > 1000);
 }
 
+// Address spaces, modes and page sizes changing under code that runs from
+// mapped pages: a kernel loop writes TLB entries (global or not, large or
+// small, matching the same addresses), changes the ASID and Status's mode,
+// addressing and FPU bits, calls routines through mapped and unmapped
+// addresses from kernel and user mode, and rewrites them; now and then the
+// memory behind the pages changes. What to do comes from a list, so that the
+// loop is translated once and does something else each time round. The
+// reference is the interpreter with every remembered translation dropped
+// before each instruction.
+static void check_random_address_spaces(u32 first_seed, u32 seeds, const R4000::Options& options) {
+    constexpr u32 kWindow = 0x10000000, kList = 0x100000, kFrames = 0x200000, kSpare = 0x1E000000, kPage = 0x10000;
+    constexpr u32 kCycles = 24000, kSlice = 3000;
+    constexpr u32 kUserMode = 2u << 3;
+    u64 faults = 0, moved_on = 0;
+    for (u32 seed = first_seed; seed < first_seed + seeds; ++seed) {
+        u64 x = seed * 0x9E3779B97F4A7C15ull + 1;
+        auto rnd = [&](u32 n) {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            return static_cast<u32>(x % n);
+        };
+        auto entry_lo = [&](u32 g) { return (((kWindow >> 12) + rnd(8)) << 6) | (3u << 3) | rnd(2) << 2 | (rnd(8) ? 2u : 0u) | g; };
+        // Most seeds change little and call the same few routines, so that
+        // translations live long enough to be wrong.
+        const bool calm = seed % 3 != 0;
+        const u32 first = rnd(4), routine = rnd(4);
+        auto asid = [&] { return seed % 3 == 1 && rnd(200) ? 1u : rnd(3); };
+        auto target = [&] {
+            const u32 page = calm ? first * 2 + rnd(2) : rnd(8);
+            return 0x40000000u + 0x1000 * page + 0x100 * (calm && rnd(4) ? routine : rnd(4));
+        };
+        auto modes = [&] { return (rnd(2) ? sr::KX : 0u) | (rnd(2) ? sr::UX : 0u) | (rnd(2) ? sr::FR : 0u) | (rnd(2) ? sr::CU1 : 0u); };
+        auto add = [&] { return ADDIU(v0, v0, static_cast<s32>(1 + rnd(0x7000))); };
+        // The loop; ra is always where to go on after an exception.
+        std::vector<u32> prog;
+        std::vector<unsigned> units;
+        s32 taken = 0;
+        auto take = [&](unsigned r) { prog.push_back(LW(r, 4 * taken++, s0)); };
+        auto mix = [&](std::vector<u32>& to) {
+            to.insert(to.end(), {R(0x26, v0, v1, v0), SLL(v1, v0, 1), ADDU(v0, v0, v1)});
+        };
+        auto return_after = [&](s32 instructions) {  // ra: after that many more
+            prog.insert(prog.end(), {I(0x01, zero, 0x11, 1), NOP, ADDIU(ra, ra, 4 * (instructions + 1))});
+        };
+        for (unsigned n = 0; n < 36; ++n) {
+            units.push_back(n < 7 ? n : !calm ? rnd(7) : rnd(3) ? 3 + rnd(3) : 1 + rnd(2));
+            switch (units.back()) {
+                case 0:  // a TLB entry, whose ASID becomes the current one
+                    for (const unsigned r : {a0, a1, a2, a3, at}) take(r);
+                    prog.insert(prog.end(), {MTC0(a0, cop0::Index), MTC0(a1, cop0::EntryHi), MTC0(a2, cop0::EntryLo0),
+                                             MTC0(a3, cop0::EntryLo1), MTC0(at, cop0::PageMask), TLBWI});
+                    break;
+                case 1:  // another address space
+                    take(a1);
+                    prog.push_back(MTC0(a1, cop0::EntryHi));
+                    break;
+                case 2:  // Status, and an access that depends on the addressing mode straight after it
+                    take(a1);
+                    return_after(5);
+                    prog.insert(prog.end(), {MTC0(a1, cop0::Status), LW(v1, 0x700, s5)});
+                    mix(prog);
+                    break;
+                case 3:  // a call into a mapped page
+                case 4:  // or to the kernel's own copy
+                    take(t9);
+                    prog.insert(prog.end(), {R(0x09, t9, 0, ra), NOP});
+                    break;
+                case 5:  // into user mode
+                    take(a1), take(a2);
+                    return_after(3);
+                    prog.insert(prog.end(), {MTC0(a2, cop0::Status), MTC0(a1, cop0::EPC), ERET});
+                    break;
+                default:  // a routine's first instruction
+                    take(a1), take(a2);
+                    prog.push_back(SW(a2, 0, a1));
+                    break;
+            }
+        }
+        prog.push_back(ADDIU(s0, s0, 4 * taken));
+        prog.push_back(BEQ(zero, zero, -static_cast<s32>(prog.size() + 1)));
+        prog.push_back(NOP);
+        std::vector<u32> list;
+        while (list.size() < 0x10000) {
+            const bool still = calm && rnd(6);  // the same TLB entry and instruction again: nothing changes
+            for (const unsigned unit : units) {
+                switch (unit) {
+                    case 0: {
+                        const u32 g = rnd(3) == 0;
+                        if (still) {  // out of the way
+                            list.insert(list.end(), {8, 0x50000000u | asid(), 0, 0, 0});
+                            break;
+                        }
+                        const u32 even = entry_lo(g), odd = calm && rnd(2) ? even : entry_lo(g);  // one frame at two addresses
+                        list.insert(list.end(), {rnd(8), (0x40000000u + 0x2000 * (calm ? first : rnd(4))) | asid(), even, odd, rnd(8) ? 0u : 0x6000u});
+                        break;
+                    }
+                    case 1: list.push_back(asid()); break;
+                    case 2: list.push_back(modes() | (rnd(2) ? sr::EXL | (rnd(2) ? kUserMode : 0u) : 0u)); break;
+                    case 3: list.push_back(target()); break;
+                    case 4: list.push_back(0x80003000u + 0x100 * rnd(2)); break;
+                    case 5: list.insert(list.end(), {target(), modes() | sr::EXL | kUserMode}); break;
+                    default:
+                        if (still) list.insert(list.end(), {0x80000000u + kFrames + 0xF00, 0});  // no code there
+                        else list.insert(list.end(), {0x80000000u + kWindow + 0x1000 * rnd(8) + 0x100 * (calm ? routine : rnd(4)), add()});
+                        break;
+                }
+            }
+        }
+        // The routines: plain; with an access that depends on the addressing
+        // mode; going on into the kernel's; and entering user mode where it
+        // stands, before an access only the kernel may make.
+        std::vector<std::vector<u32>> routines;
+        for (unsigned n = 0; n < 2 * 8 * 4 + 2; ++n) {
+            std::vector<u32> r{add()};
+            if (n % 4 == 1) r.push_back(LW(v1, 0x700, s5));
+            if (n % 4 == 3) r.insert(r.end(), {MTC0(gp, cop0::Status), LW(v1, 0, s0)});
+            mix(r);
+            r.insert(r.end(), {JR(n % 4 == 2 ? t8 : ra), NOP});
+            routines.push_back(std::move(r));
+        }
+        auto run = [&](Engine engine, bool reference = false) {
+            Rig t(options);
+            use_engine(t, engine);
+            t.cpu.set_idle_skip(false);
+            auto put = [&](u64 at_, const std::vector<u32>& words) {
+                for (const u32 w : words) t.w32(at_, w), at_ += 4;
+            };
+            put(0x1000, prog);
+            put(kList, list);
+            for (unsigned n = 0; n < routines.size(); ++n)
+                put(n < 64 ? kFrames + 0x1000 * (n / 4) + 0x100 * (n % 4) : 0x3000 + 0x100 * (n - 64), routines[n]);
+            for (unsigned f = 0; f < 16; ++f) t.w32(kFrames + 0x1000 * f + 0x700, f * 0x01234567u);
+            for (const u64 vector : {0x000, 0x080, 0x180})
+                t.load({ADDIU(k1, k1, 1), MFC0(k0, cop0::Cause), ANDI(k0, k0, 0x7C), ADDU(v0, v0, k0), MTC0(s7, cop0::Status),
+                        MTC0(ra, cop0::EPC), ERET},
+                       vector);
+            t.cpu.gpr[s0] = 0xFFFFFFFF80000000ull + kList;
+            t.cpu.gpr[s5] = 0x140000000ull;  // with 32-bit addressing, a mapped page's
+            t.cpu.gpr[s7] = sr::EXL;
+            t.cpu.gpr[gp] = kUserMode | (seed % 2 ? sr::UX : 0u);
+            t.cpu.gpr[t8] = 0xFFFFFFFF80003100ull;
+            for (unsigned slice = 0; slice < kCycles / kSlice; ++slice) {
+                t.bus.map_ram(kWindow, kPage, t.ram.data() + kFrames + (slice % 2) * 0x8000);
+                const u64 end = (slice + 1) * kSlice;
+                if (reference) {
+                    while (t.cpu.cycles() < end) t.bus.unmap(kSpare, kPage), t.cpu.step();
+                } else {
+                    t.cpu.run_until(end);
+                }
+            }
+            return capture(t, kFrames, 0x10000);
+        };
+        const CpuState reference = run(Engine::Interpreter, true);
+        faults += reference.gpr[k1];
+        moved_on += reference.gpr[s0] & 0xFFFFFF;
+        for (const Engine engine : {Engine::Interpreter, Engine::Blocks, Engine::Jit}) {
+            if (run(engine) == reference) continue;
+            CHECK_EQ(seed, 0u);  // report the failing seed and engine
+            CHECK_EQ(static_cast<int>(engine), -1);
+            return;
+        }
+    }
+    CHECK(faults > 100 * seeds);
+    CHECK(moved_on > (kList + 0x1000) * u64{seeds});
+}
+TEST(cpu_every_engine_keeps_random_address_spaces_apart) { check_random_address_spaces(1, 60, R4000::Options{}); }
+TEST(cpu_every_engine_keeps_random_r10000_address_spaces_apart) {
+    R4000::Options o;
+    o.core = Core::R10000;
+    o.prid = 0x0925;
+    o.config = R4000::kR10000Config;
+    check_random_address_spaces(1001, 60, o);
+}
+
+// One routine, called at two addresses until it is translated and both calls
+// go straight to it, then rewritten: neither may still find the old one.
+// (The addresses share no soft-TLB slot with the loop's.)
+TEST(cpu_jit_rewritten_routine_is_new_at_every_address) {
+    for (const Engine engine : {Engine::Interpreter, Engine::Blocks, Engine::Jit}) {
+        Rig t;
+        use_engine(t, engine);
+        t.cpu.set_idle_skip(false);
+        constexpr u32 kLo = (0x200u << 6) | (3u << 3) | 7;  // both pages of the pair: the frame at 0x200000
+        t.load({
+            LUI(t0, 0x4001), MTC0(t0, cop0::EntryHi), LUI(a0, kLo >> 16), ORI(a0, a0, kLo & 0xFFFF),
+            MTC0(a0, cop0::EntryLo0), MTC0(a0, cop0::EntryLo1), MTC0(zero, cop0::Index), TLBWI,
+            ORI(t1, t0, 0x1840), ORI(t0, t0, 0x840), ADDIU(s1, zero, 3),
+            ADDIU(s2, zero, 100),  // three times: 100 calls to each, then other code
+            R(0x09, t0, 0, ra), NOP,
+            R(0x09, t1, 0, ra), NOP,
+            ADDIU(s2, s2, -1), BNE(s2, zero, -6), NOP,
+            SW(s4, 0, s3), ADDIU(s4, s4, 1), ADDIU(s1, s1, -1), BNE(s1, zero, -12), NOP,
+            BEQ(zero, zero, -1), NOP,
+        });
+        t.load({ADDIU(v0, v0, 1), JR(ra), NOP}, 0x200840);
+        t.cpu.gpr[s3] = 0xFFFFFFFF80200840ull;
+        t.cpu.gpr[s4] = ADDIU(v0, v0, 0x101);
+        t.cpu.run_until(20000);
+        CHECK_EQ(t.cpu.gpr[s1], 0u);
+        CHECK_EQ(t.cpu.gpr[v0], 200u * (1 + 0x101 + 0x102));
+    }
+}
+
 // The same moves in user mode, where each is refused.
 TEST(cpu_jit_refuses_cp0_moves_in_user_mode) {
     for (const bool refused : {true, false}) {
