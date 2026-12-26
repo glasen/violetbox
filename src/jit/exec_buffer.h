@@ -32,7 +32,10 @@ public:
 
 private:
     static constexpr std::size_t kAlign = 16;
+    static constexpr std::size_t kLargePage = std::size_t{2} << 20;
     std::size_t size_ = 0, used_ = 0;
+    std::size_t prepared_ = 0;  // Linux: what lies below is in large pages, if they are to be had
+    void prepare(std::size_t end);
     u8* write_ = nullptr;
     u8* exec_ = nullptr;
     [[maybe_unused]] int fd_ = -1;  // Linux: the memfd behind both views

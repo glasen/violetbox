@@ -2,11 +2,15 @@
 // Copyright (C) 2026 Andy Taylor
 #include "jit/exec_buffer.h"
 
+#include <cstdint>
 #include <cstring>
 
 #if defined(__linux__)
 #include <sys/mman.h>
 #include <unistd.h>
+#ifndef MADV_COLLAPSE
+#define MADV_COLLAPSE 25  // Linux 6.1
+#endif
 #elif defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -18,14 +22,49 @@
 
 namespace sg::jit {
 
+#if defined(__linux__)
+namespace {
+// A mapping of the memfd that starts at a multiple of `align`.
+void* map_aligned(int fd, std::size_t size, int prot, std::size_t align) {
+    void* const room = mmap(nullptr, size + align, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (room == MAP_FAILED) return MAP_FAILED;
+    u8* const begin = static_cast<u8*>(room);
+    const std::size_t before = (align - reinterpret_cast<uintptr_t>(begin) % align) % align;
+    void* const at = mmap(begin + before, size, prot, MAP_SHARED | MAP_FIXED, fd, 0);
+    if (at == MAP_FAILED) {
+        munmap(room, size + align);
+        return MAP_FAILED;
+    }
+    if (before) munmap(begin, before);
+    if (before < align) munmap(begin + before + size, align - before);
+    return at;
+}
+}  // namespace
+
+// Puts the buffer's next piece, before any code goes there, in one large
+// page: with small ones, running code spread over many of them costs the
+// host's instruction TLB dearly. Where the kernel will not, small ones do.
+void ExecBuffer::prepare(std::size_t end) {
+    while (prepared_ < end && prepared_ + kLargePage <= size_) {
+        for (std::size_t at = 0; at < kLargePage; at += 4096) write_[prepared_ + at] = 0;  // only pages in use are joined
+        if (madvise(write_ + prepared_, kLargePage, MADV_COLLAPSE) != 0 ||
+            madvise(exec_ + prepared_, kLargePage, MADV_COLLAPSE) != 0) {
+            prepared_ = size_;  // it would refuse the others too
+            return;
+        }
+        prepared_ += kLargePage;
+    }
+}
+#endif
+
 ExecBuffer::ExecBuffer(std::size_t size) : size_(size) {
 #if defined(__linux__)
     fd_ = memfd_create("siliconghost-jit", MFD_CLOEXEC);
     if (fd_ < 0) return;
     if (ftruncate(fd_, static_cast<off_t>(size)) != 0) return;
-    void* w = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
+    void* w = map_aligned(fd_, size, PROT_READ | PROT_WRITE, kLargePage);
     if (w == MAP_FAILED) return;
-    void* x = mmap(nullptr, size, PROT_READ | PROT_EXEC, MAP_SHARED, fd_, 0);
+    void* x = map_aligned(fd_, size, PROT_READ | PROT_EXEC, kLargePage);
     if (x == MAP_FAILED) {
         munmap(w, size);
         return;
@@ -76,6 +115,9 @@ ExecBuffer::~ExecBuffer() {
 const void* ExecBuffer::add(const u8* code, std::size_t size) {
     const std::size_t start = (used_ + kAlign - 1) & ~(kAlign - 1);
     if (!ok() || start + size > size_) return nullptr;
+#if defined(__linux__)
+    if (start + size > prepared_) prepare(start + size);
+#endif
 #if defined(__APPLE__)
 #if defined(__aarch64__)
     pthread_jit_write_protect_np(0);  // this thread: writable
