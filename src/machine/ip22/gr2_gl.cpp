@@ -114,8 +114,14 @@ int to_int(float v) {
     if (!(v > -2.0e9f)) return -2000000000;
     return v < 2.0e9f ? static_cast<int>(v) : 2000000000;
 }
-int ifloor(float v) { return to_int(std::floor(v)); }
-int iceil(float v) { return to_int(std::ceil(v)); }
+int ifloor(float v) {
+    const int i = to_int(v);
+    return i - (v < static_cast<float>(i) ? 1 : 0);
+}
+int iceil(float v) {
+    const int i = to_int(v);
+    return i + (v > static_cast<float>(i) ? 1 : 0);
+}
 u32 to_u32(float v) { return v > 0 ? static_cast<u32>(to_int(v)) : 0; }
 
 using V3 = std::array<float, 3>;
@@ -814,18 +820,26 @@ Gr2Engine::Rect Gr2Engine::clip_rect() const {
     return {std::max(r.x0, 0), std::max(r.y0, 0), std::min(r.x1, kW), std::min(r.y1, kH)};
 }
 
+// The rectangle everything that shows is in, and whether only parts of it do.
+Gr2Engine::Rect Gr2Engine::visible_bounds(bool& parts) const {
+    const GlState& g = gl_;
+    const Rect r = clip_rect();
+    // One part, the usual case, is a rectangle like any other.
+    const bool one = g.clip_n == 1 || (!g.clip_n && g.clip_obscured);
+    parts = !one && g.clip_n && !window_test();
+    if (!one) return r;
+    const Rect& b = g.clip[0];
+    return {std::max(r.x0, b.x0), std::max(r.y0, b.y0), std::min(r.x1, b.x1), std::min(r.y1, b.y1)};
+}
+
 // A pixel shows when an odd number of the kernel's rectangles have it: X
 // sends the parts that show, or the whole window and the hole in it. With
 // more than four parts the window IDs tell.
 Gr2Engine::Runs Gr2Engine::visible_runs(int y, int x0, int x1) const {
     const GlState& g = gl_;
     Runs out;
-    Rect r = clip_rect();
-    const bool parts = g.clip_n && !window_test();
-    if (!parts && !g.clip_n && g.clip_obscured) {
-        const Rect& b = g.clip[0];
-        r = {std::max(r.x0, b.x0), std::max(r.y0, b.y0), std::min(r.x1, b.x1), std::min(r.y1, b.y1)};
-    }
+    bool parts = false;
+    const Rect r = visible_bounds(parts);
     if (y < r.y0 || y >= r.y1) return out;
     x0 = std::max(x0, r.x0), x1 = std::min(x1, r.x1);
     if (x0 >= x1) return out;
@@ -1050,7 +1064,7 @@ void Gr2Engine::polygon(const u8* index, unsigned n, unsigned provoking, u64 edg
     u32 all = ~0u, any = 0;
     for (unsigned k = 0; k < n; ++k) all &= gl_.vb[index[k]].out, any |= gl_.vb[index[k]].out;
     if (all) return;
-    std::array<Vertex, kMaxPolygon> buf[2];
+    auto& buf = clip_buffer_;  // not cleared each time
     unsigned in = 0;
     for (unsigned k = 0; k < n; ++k) buf[0][k] = gl_.vb[index[k]];
     if (any) {
@@ -1126,7 +1140,8 @@ void Gr2Engine::draw_polygon(Vertex* v, unsigned n, V4 flat, const V4& flat_back
 void Gr2Engine::fill_polygon(const Vertex* v, unsigned n, const V4& flat) {
     const GlState& g = gl_;
     const bool smooth = g.smooth, zs = depth_stencil(), mix = blending(), iterate = smooth || zs || mix;
-    const Rect clip = clip_rect();
+    bool parts = false;
+    const Rect clip = visible_bounds(parts);
     unsigned top = 0;
     float ymin = v[0].y;
     for (unsigned k = 1; k < n; ++k) {
@@ -1141,8 +1156,11 @@ void Gr2Engine::fill_polygon(const Vertex* v, unsigned n, const V4& flat) {
     else gl_colour(flat_fixed);
     const float scale = colour_scale();
 
-    enum { kAtX, kAtZ, kAtR, kAtG, kAtB, kAtA, kAttributes };
+    // Colours first: loops over four that the compiler can do at once.
+    enum { kAtR, kAtG, kAtB, kAtA, kAtX, kAtZ, kAttributes };
     using At = std::array<float, kAttributes>;
+    const std::array<float, 4> unit_to{scale, scale, scale, 255.0f};
+    const std::array<float, 4> top_of{colour_top(0), colour_top(1), colour_top(2), 255.0f};
     auto along = [&](const Vertex& a, const Vertex& b, float y) {
         const float t = (y - b.y) / (a.y - b.y);
         auto mixed = [t](float p, float q) { return q + (p - q) * t; };
@@ -1150,8 +1168,7 @@ void Gr2Engine::fill_polygon(const Vertex* v, unsigned n, const V4& flat) {
         r[kAtX] = mixed(a.x, b.x);
         r[kAtZ] = mixed(a.z, b.z);
         if (smooth) {
-            for (unsigned k = 0; k < 3; ++k) r[kAtR + k] = mixed(a.c[k], b.c[k]) * scale;
-            r[kAtA] = mixed(a.c[3], b.c[3]) * 255.0f;
+            for (unsigned k = 0; k < 4; ++k) r[kAtR + k] = mixed(a.c[k], b.c[k]) * unit_to[k];
         }
         return r;
     };
@@ -1172,45 +1189,59 @@ void Gr2Engine::fill_polygon(const Vertex* v, unsigned n, const V4& flat) {
         if (!ok) continue;
         const At &l = at[0][kAtX] <= at[1][kAtX] ? at[0] : at[1], &r = &l == &at[0] ? at[1] : at[0];
         const float w = r[kAtX] - l[kAtX];
-        auto slope = [&](unsigned k) { return w > 1e-6f ? (r[k] - l[k]) / w : 0.0f; };
-        for (const Run& run : visible_runs(y, iceil(l[kAtX] - 0.5f), iceil(r[kAtX] - 0.5f))) {
+        auto draw = [&](const Run& run) {
             const u32 count = static_cast<u32>(run.b - run.a);
             u32 pattern = 0;
             if (g.stipple_on)
                 pattern = std::rotl(g.stipple[static_cast<unsigned>(y - g.win_y) & 31], (run.a - g.win_x) & 31);
             if (!iterate) {
                 gl_span(run.a, y, count, R::kFlat, g.stipple_on, pattern);
-                continue;
+                return;
             }
             const float from = static_cast<float>(run.a) + 0.5f - l[kAtX];
-            // The first value and the step, held within range at both ends.
-            auto ramp = [&](unsigned k, float max) {
-                const float first = std::clamp(l[k] + slope(k) * from, 0.0f, max);
-                const float last = std::clamp(first + slope(k) * static_cast<float>(count - 1), 0.0f, max);
-                return std::pair{first, count > 1 ? (last - first) / static_cast<float>(count - 1) : 0.0f};
-            };
             std::array<u32, 3> start = flat_fixed, step{};
-            if (smooth)
-                for (unsigned k = 0; k < 3; ++k) {
-                    const auto [c, d] = ramp(kAtR + k, colour_top(k));
-                    start[k] = to_u32(c * 2048.0f), step[k] = static_cast<u32>(to_int(d * 2048.0f));
+            std::array<float, 4> first{}, each{};
+            if (smooth) {
+                // The first values and the steps, held within range at both ends.
+                const float steps = static_cast<float>(count - 1), over = count > 1 ? steps : 1.0f;
+                for (unsigned k = 0; k < 4; ++k) {
+                    const float by = w > 1e-6f ? (r[k] - l[k]) / w : 0.0f;
+                    const float c = l[k] + by * from, at0 = c < 0.0f ? 0.0f : top_of[k] < c ? top_of[k] : c;
+                    const float d = at0 + by * steps, at1 = d < 0.0f ? 0.0f : top_of[k] < d ? top_of[k] : d;
+                    first[k] = at0 * 2048.0f;
+                    each[k] = (count > 1 ? (at1 - at0) / over : 0.0f) * 2048.0f;
                 }
+                for (unsigned k = 0; k < 3; ++k) start[k] = to_u32(first[k]), step[k] = static_cast<u32>(to_int(each[k]));
+            }
             if (mix) {
-                const auto [c, d] = smooth ? ramp(kAtA, 255.0f) : std::pair{std::clamp(flat[3], 0.0f, 1.0f) * 255.0f, 0.0f};
-                re_.set_alpha(to_u32(c * 2048.0f), to_int(d * 2048.0f));
+                if (smooth) re_.set_alpha(to_u32(first[kAtA]), to_int(each[kAtA]));
+                else re_.set_alpha(to_u32(std::clamp(flat[3], 0.0f, 1.0f) * 255.0f * 2048.0f), 0);
             }
             if (zs) {
-                const float dz = slope(kAtZ), z = std::clamp(l[kAtZ] + dz * from, -8388608.0f, 8388607.0f);
-                const s64 fixed_dz = static_cast<s64>(std::llround(std::clamp(static_cast<double>(dz), -1.6e7, 1.6e7) * 16384.0));
+                const float dz = w > 1e-6f ? (r[kAtZ] - l[kAtZ]) / w : 0.0f;
+                const float z = std::clamp(l[kAtZ] + dz * from, -8388608.0f, 8388607.0f);
+                const double scaled = std::clamp(static_cast<double>(dz), -1.6e7, 1.6e7) * 16384.0;
+                const s64 fixed_dz = static_cast<s64>(scaled + (scaled < 0 ? -0.5 : 0.5));  // to the nearest
                 re_.reg(R::kZ, static_cast<u32>(to_int(z)));
                 re_.reg(R::kDzi, static_cast<u32>(fixed_dz >> 14));
                 re_.reg(R::kDzf, static_cast<u32>(fixed_dz));
             }
-            gl_colour(start);
-            re_.reg(R::kDr, step[0]);
-            re_.reg(R::kDg, step[1]);
-            re_.reg(R::kDb, step[2]);
-            gl_span(run.a, y, count, R::kShaded, g.stipple_on, pattern);
+            if (g.aux_draw || g.stipple_on || pattern_on_) {
+                gl_colour(start);
+                re_.reg(R::kDr, step[0]);
+                re_.reg(R::kDg, step[1]);
+                re_.reg(R::kDb, step[2]);
+                gl_span(run.a, y, count, R::kShaded, g.stipple_on, pattern);
+            } else {
+                re_.span(run.a, y, count, start, step);
+            }
+        };
+        const int xa = iceil(l[kAtX] - 0.5f), xb = iceil(r[kAtX] - 0.5f);
+        if (parts) {
+            for (const Run& run : visible_runs(y, xa, xb)) draw(run);
+        } else {
+            const Run run{std::max(xa, clip.x0), std::min(xb, clip.x1)};
+            if (run.a < run.b) draw(run);
         }
     }
     if (iterate) clear_iterators();

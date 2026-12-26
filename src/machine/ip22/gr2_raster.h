@@ -84,6 +84,9 @@ public:
     // 4 source alpha, 5 one minus that.
     void set_blend(bool on, u32 src, u32 dst) { blend_ = on, blend_src_ = src, blend_dst_ = dst; }
     void set_alpha(u32 start, s32 step) { alpha_ = start, dalpha_ = step; }  // 8.11
+    // A shaded span to the right in one go: what writing X, Y, NUMPIX, the
+    // colour, its steps and IR does. DX is 1 and DY 0.
+    void span(int x, int y, u32 n, const std::array<u32, 3>& start, const std::array<u32, 3>& step);
     // The depth buffer word: depth in bits 23:0, stencil above.
     void fill_depth(int x0, int y0, int x1, int y1, u32 value, u32 mask);  // x1, y1 exclusive
     // Screen to screen, the planes PIXMASK and AUXMASK select.
@@ -108,6 +111,8 @@ public:
 private:
     void execute();
     template <bool kDepthStencil, bool kBlend> void shaded_span();
+    template <bool kDepth, bool kDithered> void plain_span();
+    void shaded();
     void flat_span(unsigned step);
     u32 colour(s64 r, s64 g, s64 b, int x, int y) const;
     u32 blended(const std::array<u32, 3>& s, u32 a, u32 at, int x, int y) const;

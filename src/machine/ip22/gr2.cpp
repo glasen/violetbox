@@ -327,6 +327,17 @@ u32 Gr2::Xmap5::map(u32 p, u32 m) const {
     }
 }
 
+// How map() turns a display ID's pixels without overlay into colours.
+Gr2::Plain Gr2::Xmap5::plain(u32 did) const {
+    const u32 m = mode[did], kind = (m >> 24) & 7, how = (m >> 16) & 3;
+    if ((m & 0x100) || how == 3) return {};
+    const u32 depth = kind < 2 ? 4 : kind < 4 ? 8 : 12;
+    Plain p{Plain::kOther, kind < 6 && (kind & 1) ? depth : 0, (1u << depth) - 1, nullptr};
+    if (how == 1) p.kind = kind >= 6 ? Plain::kDirect24 : kind >= 4 ? Plain::kDirect12 : Plain::kOther;
+    else p.kind = Plain::kIndex, p.table = &clut[kind < 4 ? ((m >> 27) & 0x1F) * 256 : 0];
+    return p;
+}
+
 void Gr2::Bt457::write(u32 reg, u8 value) {
     switch (reg) {
         case 0: address = value; break;
@@ -381,21 +392,61 @@ void Gr2::compose_row(int row, u32* out) const {
     const u32 table = vc1_.reg16(kDidTable);
     const u32 line = vc1_.sram16(table + 2 * static_cast<u32>(row));
     const u32 runs = table ? std::clamp(vc1_.sram16(line), 1u, 64u) : 1;
+    const u8 *const red = dac_[0].palette.data(), *const green = dac_[1].palette.data(), *const blue = dac_[2].palette.data();
+    const u32 red_mask = dac_[0].control[4], green_mask = dac_[1].control[4], blue_mask = dac_[2].control[4];
+    u32 shades[3][16];  // of 4 bits a channel, on the screen
+    for (u32 i = 0; i < 16; ++i) {
+        const u32 level = i * 0x11;
+        shades[0][i] = 0xFF000000u | u32{red[level & red_mask]} << 16;
+        shades[1][i] = u32{green[level & green_mask]} << 8;
+        shades[2][i] = blue[level & blue_mask];
+    }
     auto entry = [&](u32 k) { return table ? vc1_.sram16(line + 2 + 2 * k) : 0; };
     int x = 0;
     for (u32 k = 0; k < runs && x < kW; ++k) {
         const u32 did = entry(k) & 0x1F;
         const int end = k + 1 < runs ? std::min(static_cast<int>((entry(k + 1) >> 5) & 0x7FF), kW) : kW;
-        for (; x < end; ++x) {
-            const Xmap5& map = xmap_[static_cast<unsigned>(x % 5)];
+        // Without a cursor and overlay most pixels need one look-up or none,
+        // depending on the display ID alone.
+        std::array<Plain, 5> plain;
+        for (unsigned k2 = 0; k2 < 5; ++k2) plain[k2] = xmap_[k2].plain(did);
+        const bool alike = std::all_of(plain.begin() + 1, plain.end(), [&](const Plain& p) { return p.kind == plain[0].kind && p.shift == plain[0].shift; });
+        // True colour, for as long as there is no overlay and no cursor.
+        while (alike && plain[0].kind >= Plain::kDirect12 && x < end) {
+            const int stop = std::min(x + 64, end);
+            u32 over = cursor && x < cx + 32 && stop > cx ? 1u << 24 : 0;
+            for (int i = x; i < stop; ++i) over |= pixels[i];
+            if (over & 0x0F000000u) break;
+            if (plain[0].kind == Plain::kDirect24) {
+                for (; x < stop; ++x) {
+                    const u32 p = pixels[x];
+                    out[x] = 0xFF000000u | u32{red[p & red_mask]} << 16 | u32{green[(p >> 8) & green_mask]} << 8 | blue[(p >> 16) & blue_mask];
+                }
+            } else {
+                for (const u32 shift = plain[0].shift; x < stop; ++x) {
+                    const u32 p = pixels[x] >> shift;
+                    out[x] = shades[0][p & 0xF] | shades[1][(p >> 4) & 0xF] | shades[2][(p >> 8) & 0xF];
+                }
+            }
+        }
+        unsigned chip = static_cast<unsigned>(x % 5);
+        for (; x < end; ++x, chip = chip == 4 ? 0 : chip + 1) {
+            const Xmap5& map = xmap_[chip];
+            const Plain& how = plain[chip];
+            const u32 p = pixels[x];
             u32 c = 0;
             const u32 shape = cursor && x >= cx && x < cx + 32 ? cursor_pixel(x - cx, row - cy) : 0;
-            c = shape ? map.clut[0x1C00 + shape] : map.map(pixels[x], map.mode[did]);
-            auto level = [this, c](unsigned k2, unsigned shift) {
-                const Bt457& d = dac_[k2];
-                return u32{d.palette[(c >> shift) & d.control[4]]} << shift;
-            };
-            out[x] = 0xFF000000u | level(0, 16) | level(1, 8) | level(2, 0);
+            if (shape) {
+                c = map.clut[0x1C00 + shape];
+            } else if ((p & 0x0F000000u) || how.kind == Plain::kOther) {
+                c = map.map(p, map.mode[did]);
+            } else if (how.kind == Plain::kDirect24) {
+                c = (p & 0xFF) << 16 | (p & 0xFF00) | ((p >> 16) & 0xFF);
+            } else {
+                const u32 v = (p >> how.shift) & how.mask;
+                c = how.kind == Plain::kIndex ? how.table[v] : ((v & 0xF) << 16 | (v & 0xF0) << 4 | v >> 8) * 0x11;
+            }
+            out[x] = 0xFF000000u | u32{red[(c >> 16) & red_mask]} << 16 | u32{green[(c >> 8) & green_mask]} << 8 | blue[c & blue_mask];
         }
     }
 }

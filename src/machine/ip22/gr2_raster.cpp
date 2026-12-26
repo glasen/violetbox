@@ -52,6 +52,17 @@ constexpr u32 kRegMask[64] = {
 
 constexpr u32 kBayer[4][4] = {{0, 12, 3, 15}, {8, 4, 11, 7}, {2, 14, 1, 13}, {10, 6, 9, 5}};
 
+// A channel's 8 bits dithered to 4: by threshold, then value.
+constexpr auto kDithered = [] {
+    std::array<std::array<u8, 256>, 16> table{};
+    for (u32 t = 0; t < 16; ++t)
+        for (u32 p = 0; p < 256; ++p) {
+            const u32 s = p - (p >> 4);
+            table[t][p] = static_cast<u8>((s >> 4) + ((s & 15) > t ? 1 : 0));
+        }
+    return table;
+}();
+
 s64 sext(u32 v, unsigned bits) { return static_cast<s64>(static_cast<s32>(v << (32 - bits)) >> (32 - bits)); }
 
 u32 channel(s64 v) { return static_cast<u32>(std::clamp<s64>(v >> 11, 0, 255)); }
@@ -177,12 +188,7 @@ void Gr2Raster::step_iterators() {
 void Gr2Raster::execute() {
     load_iterators();
     switch (reg_[kIr]) {
-        case kShaded: {
-            const bool zs = ztest_ || stencil_.on, mix = blend_ && format_ != kCi12 && format_ != kCi8;
-            if (zs) mix ? shaded_span<true, true>() : shaded_span<true, false>();
-            else mix ? shaded_span<false, true>() : shaded_span<false, false>();
-            break;
-        }
+        case kShaded: shaded(); break;
         case kFlat: flat_span(5); break;
         case kFlat4: flat_span(20); break;
         case kReadBuf:
@@ -192,6 +198,30 @@ void Gr2Raster::execute() {
         case kWriteBuf: stream_ = left_ ? Stream::Write : Stream::None; break;
         default: break;  // the antialiased lines: nothing here sends them
     }
+}
+
+void Gr2Raster::shaded() {
+    const bool zs = ztest_ || stencil_.on, mix = blend_ && format_ != kCi12 && format_ != kCi8;
+    // Most spans: to the right, in true colour, every pixel copied.
+    const bool dithered = format_ == kRgb12 && reg_[kEnabDith];
+    if (!mix && !stencil_.on && !reg_[kEnabPat] && !reg_[kEnabWid] && reg_[kFunc] == kCopy && (format_ == kRgb24 || dithered) &&
+        reg_[kDx] == 0x4000 && !reg_[kDy]) {
+        if (zs) dithered ? plain_span<true, true>() : plain_span<true, false>();
+        else dithered ? plain_span<false, true>() : plain_span<false, false>();
+        return;
+    }
+    if (zs) mix ? shaded_span<true, true>() : shaded_span<true, false>();
+    else mix ? shaded_span<false, true>() : shaded_span<false, false>();
+}
+
+void Gr2Raster::span(int x, int y, u32 n, const std::array<u32, 3>& start, const std::array<u32, 3>& step) {
+    reg_[kX] = static_cast<u32>(x) & kRegMask[kX], reg_[kY] = static_cast<u32>(y) & kRegMask[kY];
+    reg_[kNumPix] = n & kRegMask[kNumPix];
+    reg_[kR] = start[0] & kRegMask[kR], reg_[kG] = start[1] & kRegMask[kG], reg_[kB] = start[2] & kRegMask[kB];
+    reg_[kDr] = step[0] & kRegMask[kDr], reg_[kDg] = step[1] & kRegMask[kDg], reg_[kDb] = step[2] & kRegMask[kDb];
+    reg_[kIr] = kShaded;
+    load_iterators();
+    shaded();
 }
 
 u32 Gr2Raster::colour(s64 r, s64 g, s64 b, int x, int y) const {
@@ -211,11 +241,8 @@ u32 Gr2Raster::pack(u32 rgb, int x, int y) const {
         case kRgb12: {
             u32 v = 0;
             if (reg_[kEnabDith]) {
-                const u32 t = kBayer[x & 3][y & 3];
-                for (unsigned k = 0; k < 3; ++k) {
-                    const u32 p = (rgb >> (8 * k)) & 0xFF, s = p - (p >> 4);
-                    v |= ((s >> 4) + ((s & 15) > t ? 1 : 0)) << (4 * k);
-                }
+                const auto& d = kDithered[kBayer[x & 3][y & 3]];
+                v = u32{d[rgb & 0xFF]} | u32{d[(rgb >> 8) & 0xFF]} << 4 | u32{d[(rgb >> 16) & 0xFF]} << 8;
             } else {
                 v = ((rgb >> 4) & 0xF) | ((rgb >> 8) & 0xF0) | ((rgb >> 12) & 0xF00);
             }
@@ -357,6 +384,48 @@ void Gr2Raster::shaded_span() {
     }
     alpha_ = a;
     left_ = 0;
+}
+
+// The same for the usual span, with everything that cannot change on the way
+// looked up once.
+template <bool kDepth, bool kDithered>
+void Gr2Raster::plain_span() {
+    const int x0 = static_cast<int>(ix_ >> 14), y = static_cast<int>(iy_ >> 14);
+    const int first = std::max(x0, x0_), last = std::min(x0 + static_cast<int>(left_) - 1, x1_);
+    left_ = 0;
+    if (first > last || y < y0_ || y > y1_) return;
+    const s64 dz = sext(reg_[kDzi], 24) * (1 << 14) + static_cast<s64>(reg_[kDzf]);
+    const s64 dr = sext(reg_[kDr], 24), dg = sext(reg_[kDg], 20), db = sext(reg_[kDb], 20);
+    const s64 skip = first - x0;
+    s64 z = iz_ + dz * skip, r = ir_ + dr * skip, g = ig_ + dg * skip, b = ib_ + db * skip;
+    const u32 planes = aux(), m = mask(), zfunc = zfunc_, zmask = zmask_;
+    u32* const row = fb_.data() + offset(0, y);
+    u32* const depths = z_.data() + offset(0, y);
+    const u8* dither[4] = {};
+    if (kDithered)
+        for (int k = 0; k < 4; ++k) dither[k] = sg::ip22::kDithered[kBayer[k][y & 3]].data();
+    u64 drawn = 0;
+    for (int x = first; x <= last; ++x, z += dz, r += dr, g += dg, b += db) {
+        if (kDepth) {
+            const u32 d = depths[x], old = (d & 0xFFFFFF) ^ 0x800000;
+            const u32 at = static_cast<u32>(std::clamp<s64>(z >> 14, -0x800000, 0x7FFFFF)) & 0xFFFFFF, now = at ^ 0x800000;
+            // GL's comparisons are three bits: less, equal, greater.
+            if (!(zfunc & (now < old ? 1 : now == old ? 2 : 4))) continue;
+            depths[x] = (d & ~zmask) | (at & zmask);
+        }
+        u32 c;
+        if (kDithered) {
+            const u8* const t = dither[x & 3];
+            c = u32{t[channel(r)]} | u32{t[channel(g)]} << 4 | u32{t[channel(b)]} << 8;
+            c |= c << 12;
+        } else {
+            c = channel(r) | channel(g) << 8 | channel(b) << 16;
+        }
+        row[x] = (row[x] & ~m) | ((planes | c) & m);
+        ++drawn;
+    }
+    drawn_ += drawn;
+    if (drawn) touch(y);
 }
 
 // NUMPIX pixels to the right, the colour stepping once every `step`.

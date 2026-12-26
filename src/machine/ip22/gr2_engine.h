@@ -279,6 +279,7 @@ private:
 
     bool window_test() const { return gl_.clip_n > 4 || (gl_.clip_n == 0 && gl_.clip_obscured); }
     Rect clip_rect() const;
+    Rect visible_bounds(bool& parts) const;
     Rects visible_rects() const;
     Runs visible_runs(int y, int x0, int x1) const;
     bool visible(int x, int y) const { return visible_runs(y, x, x + 1).n != 0; }
@@ -333,6 +334,7 @@ private:
     u32 stream_words_ = 0, stream_items_ = 0;
 
     int cx_ = 0, cy_ = 0;  // where the text port's next character goes
+    std::array<std::array<Vertex, kMaxPolygon>, 2> clip_buffer_{};
     bool pattern_on_ = false;
     State2d s2_;
     u32 tile_w_ = 0, tile_h_ = 0, tile_len_ = 0, tile_format_ = 0;

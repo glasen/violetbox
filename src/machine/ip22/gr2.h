@@ -91,6 +91,12 @@ private:
         u32 reg16(unsigned a) const { return u32{regs[a & 0xFF]} << 8 | regs[(a + 1) & 0xFF]; }
         u32 sram16(u32 a) const { return u32{sram[a % kSram]} << 8 | sram[(a + 1) % kSram]; }
     };
+    // What a display ID does to pixels without overlay.
+    struct Plain {
+        enum Kind { kOther, kIndex, kDirect12, kDirect24 } kind = kOther;
+        u32 shift = 0, mask = 0;
+        const u32* table = nullptr;
+    };
     // Colour mapper: a mode for each display ID, and the colour map.
     struct Xmap5 {
         u32 address = 0, phase = 0;
@@ -102,6 +108,7 @@ private:
         void write(u32 reg, u32 value, bool narrow);
         u32 read(u32 reg);
         u32 map(u32 pixel, u32 mode_word) const;
+        Plain plain(u32 did) const;
     };
     struct Bt457 {
         u8 address = 0;
