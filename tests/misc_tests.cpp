@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Andy Taylor
 #include <cmath>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "cpu/r4000/disasm.h"
@@ -389,4 +390,25 @@ TEST(worker_pool_covers_the_range_once) {
             for (auto& s : seen) CHECK_EQ(s.load(), 1u);
         }
     }
+}
+
+// Two threads with work for the same helpers (a picture being drawn in the
+// background while a frame is turned into pixels): each job is done whole,
+// every part once.
+TEST(worker_pool_does_every_job_whole_for_several_callers) {
+    WorkerPool pool(3);
+    std::atomic<unsigned> wrong{0};
+    auto caller = [&] {
+        std::vector<std::atomic<unsigned>> done(64);
+        for (unsigned n = 1; n <= 20000; ++n) {
+            pool.run(64, [&](unsigned begin, unsigned end) {
+                for (unsigned i = begin; i < end; ++i) ++done[i];
+            });
+            for (auto& d : done) wrong += d != n;
+        }
+    };
+    std::thread other(caller);
+    caller();
+    other.join();
+    CHECK_EQ(wrong.load(), 0u);
 }

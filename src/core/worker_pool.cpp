@@ -34,7 +34,9 @@ bool WorkerPool::take(unsigned& begin, unsigned& end) {
 }
 
 void WorkerPool::run(unsigned count, const std::function<void(unsigned, unsigned)>& fn) {
-    if (threads_.empty() || count < 2) {
+    // One job at a time: another caller's meanwhile (or one from inside a
+    // job) is done by that caller alone.
+    if (threads_.empty() || count < 2 || taken_.exchange(true, std::memory_order_acquire)) {
         if (count) fn(0, count);
         return;
     }
@@ -56,6 +58,7 @@ void WorkerPool::run(unsigned count, const std::function<void(unsigned, unsigned
     }
     done_.wait(lock, [this] { return busy_ == 0; });
     job_ = nullptr;
+    taken_.store(false, std::memory_order_release);
 }
 
 void WorkerPool::loop() {

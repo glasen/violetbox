@@ -5,6 +5,7 @@
 // calling thread takes a share too and returns when the whole range is done.
 #pragma once
 
+#include <atomic>
 #include <condition_variable>
 #include <functional>
 #include <mutex>
@@ -22,7 +23,8 @@ public:
     WorkerPool& operator=(const WorkerPool&) = delete;
 
     // Calls fn(begin, end) over [0, count) in pieces, at once on several
-    // threads; fn must be safe to run concurrently on disjoint pieces.
+    // threads; fn must be safe to run concurrently on disjoint pieces, and
+    // must not throw. May itself be called from several threads.
     void run(unsigned count, const std::function<void(unsigned begin, unsigned end)>& fn);
 
     // One pool for the process, sized to the host (at most 8 threads in all).
@@ -32,6 +34,7 @@ private:
     void loop();
     bool take(unsigned& begin, unsigned& end);  // the next piece of the job, with mutex_ held
 
+    std::atomic<bool> taken_{false};  // a job is being shared out
     std::vector<std::thread> threads_;
     std::mutex mutex_;
     std::condition_variable start_, done_;
