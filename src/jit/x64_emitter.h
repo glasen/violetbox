@@ -254,6 +254,11 @@ public:
     void add_rsp(s32 imm) { alu_imm(Alu::Add, rsp, imm); }
     void sub_rsp(s32 imm) { alu_imm(Alu::Sub, rsp, imm); }
 
+    // The code from here on will be placed elsewhere: `far` bytes further away
+    // from the code before it than it is here. (Nothing falls through.)
+    void split(s64 far) { split_ = n_, far_ = far; }
+    std::size_t split_at() const { return split_; }
+
     // Branches: jcc/jmp with a rel32 to be patched; returns the patch site.
     std::size_t jcc(Cond c) {
         byte(0x0F), byte(0x80 + static_cast<unsigned>(c));
@@ -267,17 +272,18 @@ public:
     }
     // Jumps back to an earlier position.
     void jmp_to(std::size_t target) {
-        if (n_ + 2 - target <= 128) {
+        const s64 far = target < split_ && n_ >= split_ ? far_ : 0;
+        if (!far && n_ + 2 - target <= 128) {
             byte(0xEB);
             return byte(static_cast<u8>(static_cast<s64>(target) - static_cast<s64>(n_ + 1)));
         }
         byte(0xE9);
-        u32v(static_cast<u32>(static_cast<s64>(target) - static_cast<s64>(n_ + 4)));
+        u32v(static_cast<u32>(static_cast<s64>(target) - static_cast<s64>(n_ + 4) - far));
     }
     // A jump to `target`, this code being placed at `base`.
     void jmp_abs(const u8* target, const u8* base) {
         byte(0xE9);
-        u32v(static_cast<u32>(target - (base + n_ + 4)));
+        u32v(static_cast<u32>(target - (base + n_ + 4) - (n_ >= split_ ? far_ : 0)));
     }
     // LEA r, [rip + rel32], bound like a jump; returns the patch site.
     std::size_t lea_rip(Reg r) {
@@ -287,7 +293,7 @@ public:
     }
     // Points the jump ending at `site` to the current position.
     void bind(std::size_t site) {
-        const u32 rel = static_cast<u32>(n_ - site);
+        const u32 rel = static_cast<u32>(static_cast<s64>(n_ - site) + (site <= split_ && n_ >= split_ ? far_ : 0));
         for (int i = 0; i < 4; ++i) buf_[site - 4 + i] = static_cast<u8>(rel >> (8 * i));
     }
 
@@ -367,6 +373,8 @@ private:
 
     std::unique_ptr<u8[]> buf_;
     std::size_t cap_, n_ = 0;
+    std::size_t split_ = ~std::size_t{0};
+    s64 far_ = 0;
 };
 
 }  // namespace sg::jit::x64

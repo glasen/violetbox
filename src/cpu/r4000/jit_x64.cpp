@@ -2466,6 +2466,7 @@ bool R4000::jit_compile(Block& b) {
     // to another block of the region or the code that links or returns.
     std::vector<std::size_t> label(rb.size(), 0);
     std::vector<std::vector<std::size_t>> to_label(rb.size()), to_tail(rb.size());
+    std::vector<std::function<void()>> block_ends;  // the parts that seldom run, emitted after the region
     for (std::size_t k = 0; k < rb.size(); ++k) {
         cur = rb[k], cur_k = k, page_offset = cur->offset;
         const Block& blk = *cur;
@@ -2709,46 +2710,66 @@ bool R4000::jit_compile(Block& b) {
         // learn it (see jit_jr_miss()).
         const bool ends_jr = blk.count >= 2 && (blk.ops[blk.count - 2].inst >> 26) == 0 &&
                              ((blk.ops[blk.count - 2].inst & 63) == 0x08 || (blk.ops[blk.count - 2].inst & 63) == 0x09);
+        std::size_t same_page = 0;
         if (ends_jr) {
             e.mov(rcx, rax);
             e.alu(Alu::Xor, rcx, kPc);
             e.shift_imm(Shift::Shr, rcx, 12, true);
-            const std::size_t other_page = e.jcc(Cond::Ne);
-            if (pc_in_rax) store_next();
-            e.lea(kArg0, m_cpu);
-            e.mov_imm64(kArg1, reinterpret_cast<u64>(&blocks_[block_index(blk.host)]));
-            e.mov_imm64(kArg2, reinterpret_cast<u64>(&blocks_[block_index(b.host)]));
-            e.mov_imm64(rax, reinterpret_cast<u64>(&R4000::jit_jr_miss));
-            e.call(rax);
-            e.mov(rdx, kTime);
-            e.alu_imm(Alu::Sub, rdx, static_cast<s32>(blk.count));
-            e.mov(rax, m_pc);
-            to_finish.push_back(e.lea_rip(r11));  // the call may have changed it
-            e.bind(other_page);
+            same_page = e.jcc(Cond::E);
         }
         // Anywhere else (another page, or a jump through a register): look up
         // the fetch translation and the block as run_block() would.
         e.jmp_abs(jit_lookup_stub_[addr64], base);
 
-        // In another mode: the same, with that mode's tables.
-        for (std::size_t site : to_relink) e.bind(site);
-        if (!to_relink.empty()) {
-            flush(dirty_end);
-            e.mov(rdx, kTime);
-            e.alu_imm(Alu::Sub, rdx, static_cast<s32>(blk.count));
-            to_finish.push_back(emit_relink());
-        }
+        block_ends.push_back([&, k, same_page, pc_in_rax, dirty_end, to_finish_dirty = std::move(to_finish_dirty),
+                              to_finish = std::move(to_finish), to_relink = std::move(to_relink),
+                              to_finish_direct = std::move(to_finish_direct)]() mutable {
+            const Block& ended = *rb[k];
+            auto store_pc = [&] {
+                e.mov(m_pc, rax);
+                e.lea(rcx, Mem{rax, 4});
+                e.mov(m_npc, rcx);
+            };
+            if (same_page) {
+                e.bind(same_page);
+                if (pc_in_rax) store_pc();
+                e.lea(kArg0, m_cpu);
+                e.mov_imm64(kArg1, reinterpret_cast<u64>(&blocks_[block_index(ended.host)]));
+                e.mov_imm64(kArg2, reinterpret_cast<u64>(&blocks_[block_index(b.host)]));
+                e.mov_imm64(rax, reinterpret_cast<u64>(&R4000::jit_jr_miss));
+                e.call(rax);
+                e.mov(rdx, kTime);
+                e.alu_imm(Alu::Sub, rdx, static_cast<s32>(ended.count));
+                e.mov(rax, m_pc);
+                to_finish.push_back(e.lea_rip(r11));  // the call may have changed it
+                e.jmp_abs(jit_lookup_stub_[addr64], base);
+            }
 
-        // Completed the block.
-        for (std::size_t site : to_finish_dirty) e.bind(site);
-        flush(dirty_end);
-        for (std::size_t site : to_finish) e.bind(site);
-        if (pc_in_rax) store_next();
-        for (std::size_t site : to_finish_direct) e.bind(site);
-        set_time(blk.count);
-        e.mov_imm32(rax, blk.count);
-        to_tail[k].push_back(e.jmp());
+            // In another mode: the same, with that mode's tables.
+            if (!to_relink.empty()) {
+                for (std::size_t site : to_relink) e.bind(site);
+                flush(dirty_end);
+                e.mov(rdx, kTime);
+                e.alu_imm(Alu::Sub, rdx, static_cast<s32>(ended.count));
+                to_finish.push_back(emit_relink());
+            }
+
+            // Completed the block.
+            for (std::size_t site : to_finish_dirty) e.bind(site);
+            flush(dirty_end);
+            for (std::size_t site : to_finish) e.bind(site);
+            if (pc_in_rax) store_pc();
+            for (std::size_t site : to_finish_direct) e.bind(site);
+            set_time(ended.count);
+            e.mov_imm32(rax, ended.count);
+            to_tail[k].push_back(e.jmp());
+        });
     }
+
+    // What follows seldom runs and goes to the buffer's other area.
+    const u8* const cold_base = jit_buf_->next(jit::ExecBuffer::kCold);
+    e.split(cold_base - (base + e.size()));
+    for (auto& emit_end : block_ends) emit_end();
 
     // Inline operations that need their handler after all: it runs, then
     // the checks after it, then back to where the inline form ends.
@@ -2812,8 +2833,10 @@ bool R4000::jit_compile(Block& b) {
     e.pop(r15), e.pop(r14), e.pop(r13), e.pop(r12), e.pop(rbp), e.pop(rbx);
     e.ret();
 
-    const void* fn = jit_buf_->add(e.code(), e.size());
-    if (fn != base) return false;  // full
+    const std::size_t hot = e.split_at();
+    if (jit_buf_->add(e.code() + hot, e.size() - hot, jit::ExecBuffer::kCold) != cold_base) return false;  // full
+    const void* fn = jit_buf_->add(e.code(), hot);
+    if (fn != base) return false;
     b.code = reinterpret_cast<JitFn>(const_cast<void*>(fn));
     b.jit_region = rb.size() > 1;
     b.region = JitRegion{};

@@ -44,15 +44,17 @@ void* map_aligned(int fd, std::size_t size, int prot, std::size_t align) {
 // Puts the buffer's next piece, before any code goes there, in one large
 // page: with small ones, running code spread over many of them costs the
 // host's instruction TLB dearly. Where the kernel will not, small ones do.
-void ExecBuffer::prepare(std::size_t end) {
-    while (prepared_ < end && prepared_ + kLargePage <= size_) {
-        for (std::size_t at = 0; at < kLargePage; at += 4096) write_[prepared_ + at] = 0;  // only pages in use are joined
-        if (madvise(write_ + prepared_, kLargePage, MADV_COLLAPSE) != 0 ||
-            madvise(exec_ + prepared_, kLargePage, MADV_COLLAPSE) != 0) {
-            prepared_ = size_;  // it would refuse the others too
+void ExecBuffer::prepare(Area area, std::size_t end) {
+    const std::size_t limit = area == kHot ? hot_size() : size_ - hot_size();
+    std::size_t& done = prepared_[area];
+    while (done < end && done + kLargePage <= limit) {
+        const std::size_t piece = begin(area) + done;
+        for (std::size_t at = 0; at < kLargePage; at += 4096) write_[piece + at] = 0;  // only pages in use are joined
+        if (madvise(write_ + piece, kLargePage, MADV_COLLAPSE) != 0 || madvise(exec_ + piece, kLargePage, MADV_COLLAPSE) != 0) {
+            prepared_[kHot] = prepared_[kCold] = size_;  // it would refuse the others too
             return;
         }
-        prepared_ += kLargePage;
+        done += kLargePage;
     }
 }
 #endif
@@ -112,11 +114,11 @@ ExecBuffer::~ExecBuffer() {
 #endif
 }
 
-const void* ExecBuffer::add(const u8* code, std::size_t size) {
-    const std::size_t start = (used_ + kAlign - 1) & ~(kAlign - 1);
-    if (!ok() || start + size > size_) return nullptr;
+const void* ExecBuffer::add(const u8* code, std::size_t size, Area area) {
+    const std::size_t used = this->start(area) + size, start = begin(area) + this->start(area);
+    if (!ok() || used > (area == kHot ? hot_size() : size_ - hot_size())) return nullptr;
 #if defined(__linux__)
-    if (start + size > prepared_) prepare(start + size);
+    if (used > prepared_[area]) prepare(area, used);
 #endif
 #if defined(__APPLE__)
 #if defined(__aarch64__)
@@ -139,7 +141,7 @@ const void* ExecBuffer::add(const u8* code, std::size_t size) {
     __builtin___clear_cache(reinterpret_cast<char*>(exec_ + start), reinterpret_cast<char*>(exec_ + start + size));
 #endif
 #endif
-    used_ = start + size;
+    used_[area] = used;
     return exec_ + start;
 }
 

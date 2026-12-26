@@ -23,19 +23,26 @@ public:
 
     bool ok() const { return exec_ != nullptr; }
     // Copies `size` bytes of code in and returns its executable address, or
-    // nullptr when the buffer is full.
-    const void* add(const u8* code, std::size_t size);
+    // nullptr when the buffer is full. Code that seldom runs can go to an
+    // area of its own, which keeps the rest close together in the host's
+    // instruction cache.
+    enum Area : unsigned { kHot, kCold };
+    const void* add(const u8* code, std::size_t size, Area area = kHot);
     // Where the next add() will place its code.
-    const u8* next() const { return exec_ + ((used_ + kAlign - 1) & ~(kAlign - 1)); }
+    const u8* next(Area area = kHot) const { return exec_ + begin(area) + start(area); }
     // Discards all code; addresses returned earlier become invalid.
-    void clear() { used_ = 0; }
+    void clear() { used_[kHot] = used_[kCold] = 0; }
 
 private:
     static constexpr std::size_t kAlign = 16;
     static constexpr std::size_t kLargePage = std::size_t{2} << 20;
-    std::size_t size_ = 0, used_ = 0;
-    std::size_t prepared_ = 0;  // Linux: what lies below is in large pages, if they are to be had
-    void prepare(std::size_t end);
+    std::size_t size_ = 0, used_[2]{};
+    std::size_t hot_size() const { return size_ / 2 & ~(kLargePage - 1); }
+    std::size_t begin(Area area) const { return area == kHot ? 0 : hot_size(); }
+    std::size_t start(Area area) const { return (used_[area] + kAlign - 1) & ~(kAlign - 1); }
+    // Linux: of each area, how much is in large pages, if they are to be had.
+    std::size_t prepared_[2]{};
+    void prepare(Area area, std::size_t end);
     u8* write_ = nullptr;
     u8* exec_ = nullptr;
     [[maybe_unused]] int fd_ = -1;  // Linux: the memfd behind both views
