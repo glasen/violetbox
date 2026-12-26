@@ -68,7 +68,7 @@ private:
     QLineEdit* share_;
     QCheckBox* share_read_only_;
     QListWidget* forwards_;
-    QComboBox *timing_, *log_, *wheel_;
+    QComboBox *timing_, *log_, *wheel_, *look_;
     QCheckBox *idle_, *scsi_, *jit_, *cache_, *audio_, *audio_in_, *graphics_gpu_;
 };
 

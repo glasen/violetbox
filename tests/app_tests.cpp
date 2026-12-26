@@ -116,6 +116,9 @@ TEST(settings_round_trip_and_validation) {
     CHECK(app::set_option(s, "mouse_auto_capture", "0", error));
     CHECK(app::set_option(s, "wheel_keys", "arrows", error));
     CHECK(!app::set_option(s, "wheel_keys", "1", error));
+    CHECK_STR(s.look, std::string("irix"));  // the default
+    CHECK(app::set_option(s, "look", "native", error));
+    CHECK(!app::set_option(s, "look", "motif", error));
     CHECK(app::set_option(s, "console", "serial", error));
     CHECK(!app::set_option(s, "console", "d", error));
     CHECK(s.quick_scsi_scan);  // the default
@@ -145,6 +148,7 @@ TEST(settings_round_trip_and_validation) {
     CHECK(!loaded.jit);
     CHECK(!loaded.mouse_auto_capture);
     CHECK_STR(loaded.wheel_keys, std::string("arrows"));
+    CHECK_STR(loaded.look, std::string("native"));
     CHECK_STR(loaded.console, std::string("serial"));
     CHECK(!loaded.quick_scsi_scan);
     CHECK(loaded.graphics_gpu);
