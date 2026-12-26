@@ -141,6 +141,7 @@ void usage(const char* argv0) {
                  "                   implies --headless and, unless --timing is given, free\n"
                  "  --test-device    fit the bare-metal test device (console, host clock, exit code)\n"
                  "  --test-run-config N  value the test device reports in its run configuration register\n"
+                 "  --look irix|native  how the Qt window is drawn: as on IRIX (default) or as the desktop's own\n"
                  "  --log LEVEL      trace|debug|info|warn|error (default warn)\n"
                  "In the window, the Machine and Media menus hold the same choices; Ctrl-C quits.\n",
                  sg::mips::R4000::jit_available()
@@ -279,7 +280,7 @@ int main(int argc, char** argv) {
     // serial number, which is not one, nor is --foreground.
     int real_args = 0;
     for (int i = 1; i < argc; ++i)
-        if (!std::strcmp(argv[i], "--ui")) ++i;
+        if (!std::strcmp(argv[i], "--ui") || !std::strcmp(argv[i], "--look")) ++i;
         else if (std::strncmp(argv[i], "-psn_", 5) != 0 && std::strcmp(argv[i], "--foreground") != 0) ++real_args;
     for (int i = 1; i < argc; ++i) {
         const char* a = argv[i];
@@ -301,6 +302,7 @@ int main(int argc, char** argv) {
                        {"--cpu-mhz", "cpu_mhz"}, {"--graphics", "graphics"},
                        {"--graphics-rev", "graphics_rev"}, {"--console", "console"}, {"--timing", "timing"},
 
+                       {"--look", "look"},
                        {"--log", "log"}};
         static const struct {
             const char* flag;

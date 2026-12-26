@@ -20,8 +20,10 @@
 #include <filesystem>
 
 #include "app/proms.h"
+#include "app/qt/irix_style.h"
 #include "app/qt/run_gui_qt.h"
 #include "app/qt/settings_dialog.h"
+#include "app/qt/window_frame.h"
 
 namespace sg::app {
 
@@ -45,10 +47,13 @@ MainWindow::MainWindow(Settings settings, const GuiOptions& options)
     : options_(options), settings_(std::move(settings)), emulation_(settings_), screen_(new ScreenWidget(emulation_)) {
     settings_path_ = str(options.settings_file.empty() ? user_file("settings.ini") : options.settings_file);
     setWindowTitle(kName);
+    if (settings_.look == "irix") WindowFrame::attach(this);
     setCentralWidget(screen_);
     for (unsigned port = 0; port < 2; ++port)
         terminals_[port] = new QtTerminalWindow(QString("%1 - Serial Port %2").arg(kName).arg(port + 1),
                                                 [this, port](const std::string& s) { emulation_.serial_input(port, s); }, this);
+    if (settings_.look == "irix")
+        for (auto* t : terminals_) WindowFrame::attach(t);
     create_menus();
     create_status_bar();
 
@@ -165,6 +170,7 @@ void MainWindow::create_menus() {
     view->addSeparator();
     view->addAction("Save Screenshot...", this, &MainWindow::save_screenshot);
 
+    menuBar()->addSeparator();
     QMenu* help = menuBar()->addMenu("Help");
     help->addAction("Keyboard and Mouse", this, [this] {
         QMessageBox::information(this, "Keyboard and Mouse",
@@ -212,6 +218,10 @@ void MainWindow::show_media() {
 // --- Status --------------------------------------------------------------------
 
 void MainWindow::create_status_bar() {
+    if (settings_.look == "irix") {
+        statusBar()->setSizeGripEnabled(false);  // the window's frame is there to resize it
+        statusBar()->setContentsMargins(6, 0, 6, 0);
+    }
     auto label = [this](const char* tip) {
         auto* l = new QLabel;
         l->setToolTip(tip);
@@ -419,10 +429,13 @@ void MainWindow::changeEvent(QEvent* event) {
 // One pixel of the machine is one of the screen, if it fits there.
 void MainWindow::original_size() {
     if (isFullScreen() || isMaximized()) showNormal();
-    const QSize bars(0, menuBar()->sizeHint().height() + (show_bar_->isChecked() ? statusBar()->sizeHint().height() : 0));
+    menuBar()->ensurePolished();
+    const QMargins frame = contentsMargins();  // with the IRIX look
+    const QSize bars(frame.left() + frame.right(),
+                     frame.top() + frame.bottom() + menuBar()->heightForWidth(1280) + (show_bar_->isChecked() ? statusBar()->sizeHint().height() : 0));
     QSizeF size = QSizeF(1280, 1024) / devicePixelRatioF();
     if (const QScreen* s = screen()) {
-        const QSizeF room = s->availableSize() - bars - QSize(0, 40);  // and a title bar
+        const QSizeF room = s->availableSize() - bars - QSize(0, frame.isNull() ? 40 : 0);  // and a title bar
         if (size.width() > room.width() || size.height() > room.height()) size.scale(room, Qt::KeepAspectRatio);
     }
     resize(size.toSize() + bars);
@@ -483,14 +496,18 @@ int run_gui_qt(Settings settings, const GuiOptions& options, volatile std::sig_a
     QApplication app(argc, argv);
     QApplication::setApplicationName(kName);
     QApplication::setQuitOnLastWindowClosed(false);
-    app.setStyle(new Style);
-
     if (!options.power_on && options.settings_file.empty()) {
         const std::string path = user_file("settings.ini");
         Settings saved;
         std::string error;
         if (!std::filesystem::exists(path)) settings = first_run_settings();
         else if (load_settings(path, saved, error)) settings = saved;
+    }
+    if (settings.look == "irix") {
+        IrixStyle::apply(app);
+        WindowFrame::attach_to_all();
+    } else {
+        app.setStyle(new Style);
     }
     MainWindow window(std::move(settings), options);
     window.show();

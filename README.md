@@ -283,6 +283,7 @@ Main options (`siliconghost --help` lists them all):
 | `--graphics-rev N` | the board revision the Newport reports, 0-7 (default 0); drivers pick timings and cursor offsets by it |
 | `--headless` | no window: both serial ports use the terminal |
 | `--ui qt\|imgui` | which window: Qt 6 (the default where built in) or Dear ImGui |
+| `--look irix\|native` | how the Qt window is drawn: as the IRIX desktop drew its windows (default), or as this computer's other windows |
 | `--foreground` | keep the window's messages on the terminal instead of in the background |
 | `--settings FILE` | start from a settings file saved by the window |
 | `--version` | print the version and exit |
@@ -388,6 +389,10 @@ Dear ImGui one described above. Both have the same functions and share
   cursor (as IRIX's X server does), its pointer is steered to the place of the
   host's. Elsewhere the machine is told how far the host's pointer moved.
   Ctrl+Alt+G and the setting for capturing on entry do not apply.
+- **Look:** it is drawn as the IRIX desktop drew its windows, frame included. A
+  double click on the menu button at the upper left closes a window, as it did
+  there. `--look native` or *Settings*, *Performance* gives it the look of this
+  computer's other windows, from the next start.
 - **Dialogs** for settings and files are ordinary desktop windows.
 - **View menu:** Original Size shows one pixel of the machine as one of the
   screen, and Save Screenshot writes a PNG file.

@@ -106,6 +106,7 @@ struct Settings {
     // The wheel, for a system whose mouse driver has none (IRIX), as keys:
     // "off" (none), "arrows" (Up and Down) or "pages" (Page Up and Down).
     std::string wheel_keys = "off";
+    std::string look = "irix";  // how the Qt window is drawn: "irix" or "native"
     std::string log = "warn";
     // Command line only, never saved: a bare-metal program to run instead of
     // the PROM, and the test device it can talk to the host through.
