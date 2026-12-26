@@ -800,6 +800,7 @@ namespace {
 // Loops that run only a few times are never looked at closely.
 constexpr unsigned kIdleSpan = 5;
 constexpr u64 kMaxIdleLoopInstructions = 4096 * kIdleSpan;  // in a span
+constexpr unsigned kIdleTouchedCooldown = 31;
 constexpr unsigned kIdleCooldown = 1024;  // visits to ignore after a loop proved not idle
 }  // namespace
 
@@ -851,26 +852,40 @@ void R4000::take_snapshot(LoopEntry& e, u64 period, unsigned nstores) {
     e.have_snapshot = true;
 }
 
+u64 R4000::regs_hash() const {
+    u64 a = hi, b = lo;
+    for (unsigned i = 0; i < 32; i += 2) {
+        a = std::rotl(a, 7) + gpr[i];
+        b = std::rotl(b, 11) ^ gpr[i + 1];
+    }
+    return a * 0x9E3779B97F4A7C15ull ^ b;
+}
+
 // Called when a branch to an earlier address is taken; see set_idle_skip().
 void R4000::loop_visit(LoopEntry& e, u64 target) {
     if (!idle_skip_) return;
     if (e.branch_pc != cur_pc_) {
-        // Most loops end before long: stores are logged, which costs time,
-        // for one that is still running at the next visit. And logging ends
-        // when the loop it was switched on for must have been compared.
+        // Most loops end before long: they are looked at if still running
+        // at the next visit. And logging ends when the loop it was switched
+        // on for must have been compared.
         e.branch_pc = cur_pc_;
         e.cooldown = kIdleSpan - 1;
         e.have_snapshot = false;
-        e.log_epoch = kNever;
+        e.log_epoch = e.epoch = kNever;
+        e.moving = 0;
         if (time_fp_ - log_since_fp_ > 4 * kMaxIdleLoopInstructions * weight_) log_stores_ = false;
         return;
     }
     const u64 period = time_fp_ - e.time_fp;
     const u64 stores = store_count_ - e.store_pos;
     const bool logged = log_stores_ && e.log_epoch == log_epoch_;  // every store since the last visit
-    const bool same = e.epoch == change_epoch_ && e.weight_epoch == weight_epoch_ &&
-                      logged && period <= kMaxIdleLoopInstructions * weight_ && stores <= (1u << kStoreLogBits);
-    if (!log_stores_) {
+    const u64 hash = regs_hash();
+    const bool first = e.epoch == kNever;
+    const bool still = e.epoch == change_epoch_ && e.weight_epoch == weight_epoch_ && hash == e.regs_hash &&
+                       period <= kMaxIdleLoopInstructions * weight_;
+    const bool same = still && logged && stores <= (1u << kStoreLogBits);
+    const bool touched = e.epoch != change_epoch_;
+    if (still && !log_stores_) {
         log_stores_ = true;
         log_since_fp_ = time_fp_;
         ++log_epoch_;
@@ -879,12 +894,21 @@ void R4000::loop_visit(LoopEntry& e, u64 target) {
     e.epoch = change_epoch_;
     e.weight_epoch = weight_epoch_;
     e.store_pos = store_count_;
-    e.log_epoch = log_epoch_;
+    e.log_epoch = log_stores_ ? log_epoch_ : kNever;
+    e.regs_hash = hash;
     e.cooldown = kIdleSpan - 1;
     if (!same) {
         e.have_snapshot = false;
+        // Registers that change, or side effects, again and again: a loop
+        // that makes progress. (One with side effects may yet stop having
+        // them, and is looked at again sooner.)
+        if (!still && !first && ++e.moving >= 4) {
+            e.cooldown = touched ? kIdleTouchedCooldown : kIdleCooldown;
+            if (!touched) promote_loop(target);
+        }
         return;
     }
+    e.moving = 0;
     const unsigned n = static_cast<unsigned>(stores);
     if (snapshot_matches(e, period, n)) {
         idle_period_fp_ = period;
@@ -1107,7 +1131,7 @@ void R4000::address_error(u64 vaddr, Access acc) {
     raise(acc == Access::Store ? Exc::AdES : Exc::AdEL);
 }
 
-void R4000::tlb_exception(Exc code, u64 vaddr, bool refill, bool xtlb) {
+void R4000::tlb_exception(Exc code, u64 vaddr, Access acc, bool refill, bool xtlb) {
     badvaddr_ = vaddr;
     context_ = (context_ & ~0x7FFFFFull) | ((vaddr >> 9) & 0x7FFFF0ull);
     if (r10k_)  // R in 36:35, BadVPN2 (vaddr 43:13) in 34:4
@@ -1115,6 +1139,14 @@ void R4000::tlb_exception(Exc code, u64 vaddr, bool refill, bool xtlb) {
     else
         xcontext_ = (xcontext_ & ~0x1FFFFFFFFull) | (((vaddr >> 62) & 3) << 31) | ((vaddr >> 9) & 0x7FFFFFF0ull);
     entryhi_ = (entryhi_ & 0xFF) | (vaddr & vpn2_mask_);
+    if (refill && !(status_ & sr::EXL)) {
+        refill_.vaddr = vaddr;
+        refill_.acc = acc;
+        refill_.mode = mode_;
+        refill_.addr64 = addr64_;
+        refill_.raised = true;
+        refill_.written = false;
+    }
     raise(code, refill, xtlb);
 }
 
@@ -1298,8 +1330,9 @@ unsigned R4000::tlb_find(u64 vaddr) const {
     const unsigned slot = tlb_hint_slot(vaddr);
     if (const unsigned n = tlb_count_[slot]) {
         const unsigned hint = tlb_hint_[slot];
-        if (n == 1 && !tlb_[hint].mask && matches(tlb_[hint])) {
-            found = hint;
+        const TlbEntry& e = tlb_[hint];
+        if (n == 1 && e.present && !e.mask && tlb_hint_slot(e.hi) == slot) {  // the only one it can be
+            if (matches(e)) found = hint;
         } else {
             for (found = 0; found < tlb_entries_ && !matches(tlb_[found]);) ++found;
             return found;
@@ -1322,18 +1355,18 @@ bool R4000::tlb_lookup(u64 vaddr, Access acc, bool xtlb, u64& paddr) {
         const u64 entry_lo = e.lo[(vaddr & (offset_mask + 1)) ? 1 : 0];
         if (!(entry_lo & 2)) {  // V
             if constexpr (kRaise)
-                tlb_exception(acc == Access::Store ? Exc::TLBS : Exc::TLBL, vaddr, false, xtlb);
+                tlb_exception(acc == Access::Store ? Exc::TLBS : Exc::TLBL, vaddr, acc, false, xtlb);
             return false;
         }
         if (acc == Access::Store && !(entry_lo & 4)) {  // D
-            if constexpr (kRaise) tlb_exception(Exc::Mod, vaddr, false, xtlb);
+            if constexpr (kRaise) tlb_exception(Exc::Mod, vaddr, acc, false, xtlb);
             return false;
         }
         paddr = ((((entry_lo >> 6) & pfn_mask_) << 12) & ~offset_mask) | (vaddr & offset_mask);
         if constexpr (kRaise) tlb_match_ = &e;
         return true;
     }
-    if constexpr (kRaise) tlb_exception(acc == Access::Store ? Exc::TLBS : Exc::TLBL, vaddr, true, xtlb);
+    if constexpr (kRaise) tlb_exception(acc == Access::Store ? Exc::TLBS : Exc::TLBL, vaddr, acc, true, xtlb);
     return false;
 }
 
@@ -1403,6 +1436,13 @@ bool R4000::lookup_slow(u64 vaddr, Access acc, u8*& host, u64& paddr) {
         if (is_store) store_code_ = host ? bus_.code_flag(host) : nullptr;
         return true;
     }
+    fill_fast(vaddr, acc, host, ppage);
+    return true;
+}
+
+// Enters a translation just made in the soft TLB (`tlb_match_`: the TLB
+// entry it came from, if any).
+SG_FORCEINLINE void R4000::fill_fast(u64 vaddr, Access acc, u8* host, u64 ppage) {
     FastEntry& e = fast_[mode_][static_cast<unsigned>(acc)][(vaddr >> 12) & (kFastEntries - 1)];
     if (vaddr >= 0x80000000ull && vaddr < k32BitCompatBase) wide_cached_ |= 1u << mode_;
     if (tlb_match_) tlb_match_->cached |= static_cast<u16>(1u << (mode_ * 3 + static_cast<unsigned>(acc)));
@@ -1410,8 +1450,24 @@ bool R4000::lookup_slow(u64 vaddr, Access acc, u8*& host, u64& paddr) {
     e.host = host;
     e.ppage = ppage;
     e.code = host ? bus_.code_flag(host) : nullptr;
-    if (is_store) store_code_ = e.code;
-    return true;
+    if (acc == Access::Store) store_code_ = e.code;
+}
+
+void R4000::refill_done() {
+    const Refill r = refill_;
+    refill_.raised = refill_.written = false;
+    if (mode_ != r.mode || watch_ || uncached_store_check_) return;
+    // As tlb_lookup() finds it, the address being known to be a mapped one.
+    if (addr64_ != r.addr64 || tlb_find(r.vaddr) != r.index) return;
+    const u64 offset_mask = (tlb_[r.index].mask >> 1) | 0xFFF;
+    const u64 entry_lo = tlb_[r.index].lo[(r.vaddr & (offset_mask + 1)) ? 1 : 0];
+    const u64 needed = r.acc == Access::Store ? 6 : 2;  // V, and D for a store
+    if ((entry_lo & needed) != needed) return;
+    const u64 paddr = ((((entry_lo >> 6) & pfn_mask_) << 12) & ~offset_mask) | (r.vaddr & offset_mask);
+    if (paddr >= opts_.uncached_only_base && paddr < opts_.uncached_only_end) return;
+    const u64 ppage = paddr & ~u64{0xFFF};
+    tlb_match_ = &tlb_[r.index];
+    fill_fast(r.vaddr, r.acc, r.acc == Access::Store ? bus_.host_write_ptr(ppage) : bus_.host_read_ptr(ppage), ppage);
 }
 
 // On success `host` is the host pointer to the 4 KiB page (nullptr for MMIO)
@@ -2125,17 +2181,23 @@ struct R4000::Ops {
     static void tlbwr(R4000& c, const Op& o) {
         if (!c.cop0_usable()) return c.execute_cop0(o.inst);
         c.touch();
-        c.tlb_write(c.random());
+        const unsigned index = c.random();
+        c.tlb_write(index);
+        c.refill_.index = index;
+        c.refill_.written = true;
         c.io_ = !c.io_quiet();
     }
     static void eret(R4000& c, const Op& o) {
         if (!c.cop0_usable() || (c.status_ & sr::ERL)) return c.execute_cop0(o.inst);
         c.touch();
-        c.io_ = true;
         c.set_pc(c.epc_);
         c.status_ &= ~sr::EXL;
         c.update_mode();
         c.llbit_ = false;
+        // The run loops need to look only at an interrupt now let through
+        // or an event that moved closer.
+        c.io_ = c.interrupt_pending() || c.safe_time() < c.safe_ || c.perf_active_;
+        if (c.refill_.raised && c.refill_.written) c.refill_done();
     }
 
     // FPU (COP1) operations and the FPU loads and stores, straight to their

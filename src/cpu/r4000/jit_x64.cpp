@@ -182,11 +182,29 @@ bool R4000::jit_compile(Block& b) {
             miss.push_back(s.jcc(Cond::Ne));
             s.jmp(Mem{rdi, link_entry, rcx});
         }
+        // The same when a handler has changed the mode (an exception, ERET):
+        // the soft TLB's tables and the mode to compare with follow it.
+        const std::size_t relink_at = s.size();
+        s.cmp8_imm(Mem{kCpu, offset_of(this, &perf_active_)}, 0);  // events may have moved closer
+        miss.push_back(s.jcc(Cond::Ne));
+        s.cmp8_imm(m_next_delay, 0);
+        miss.push_back(s.jcc(Cond::Ne));
+        s.mov(rcx, m_mode, false);
+        s.mov(m_entry_mode, rcx, false);
+        s.imul_imm(kTlb, rcx, 3 * kTableBytes);
+        s.alu(Alu::Add, kTlb, kCpu);
+        s.alu_imm(Alu::Add, kTlb, offset_of(this, &fast_[0][static_cast<unsigned>(Access::Load)][0]));
+        s.cmp8_imm(Mem{kCpu, offset_of(this, &addr64_)}, 0);
+        const std::size_t wide = s.jcc(Cond::Ne);
+        s.jmp_to(lookup_at[0]);
+        s.bind(wide);
+        s.jmp_to(lookup_at[1]);
         for (std::size_t site : miss) s.bind(site);
         s.jmp(r11);
         const u8* at = static_cast<const u8*>(jit_buf_->add(s.code(), s.size()));
         if (!at) return false;
         for (unsigned a = 0; a < 2; ++a) jit_lookup_stub_[a] = at + lookup_at[a];
+        jit_relink_stub_ = at + relink_at;
         jit_stub_generation_ = jit_generation_;
     }
     const u8* const base = jit_buf_->next();  // where this translation will go
@@ -2130,6 +2148,7 @@ bool R4000::jit_compile(Block& b) {
         u32 completed;
         u64 flush;  // cached registers to write back
         std::size_t k;  // in rb[k]
+        bool relink = false;  // control went elsewhere, with nothing to check first
     };
     std::vector<Exit> exits;
     auto exit_if = [&](Cond c, u32 completed, u64 mask) { exits.push_back({e.jcc(c), completed, mask, cur_k}); };
@@ -2145,6 +2164,7 @@ bool R4000::jit_compile(Block& b) {
         pc_plus(rax, 4 * i + 4);
         e.alu(Alu::Cmp, rax, m_pc);
         exit_if(Cond::Ne, i + 1, 0);
+        exits.back().relink = true;
     };
     // The same after the handler of a delay slot that ends its block. The
     // branch has chosen where to go on: a way there written for one target
@@ -2163,6 +2183,7 @@ bool R4000::jit_compile(Block& b) {
             e.alu(Alu::Cmp, rax, m_mode, false);
         }
         exit_if(Cond::Ne, completed, 0);
+        exits.back().relink = true;
     };
     // The delay slot ran without bookkeeping: move on to the branch's choice.
     // (A branch emitted inline leaves next_delay_ clear; one run by its
@@ -2393,6 +2414,14 @@ bool R4000::jit_compile(Block& b) {
         }
         return true;
     };
+    // On to the block at m_pc in whatever mode, with the budget in rdx, or
+    // to the site returned if there is no translation to enter.
+    auto emit_relink = [&] {
+        e.mov(rax, m_pc);
+        const std::size_t back = e.lea_rip(r11);
+        e.jmp_abs(jit_relink_stub_, base);
+        return back;
+    };
     // The bookkeeping of run_block(), then the handler, for ops[i]; `mask`:
     // the cached registers to write back first.
     auto emit_handler = [&](u32 i, bool delay_slot, const Op& op, u64 mask) {
@@ -2614,7 +2643,7 @@ bool R4000::jit_compile(Block& b) {
         // Elsewhere in the page the translation is known to be the same;
         // beyond, the fetch soft-TLB must map the pc as run_block() would
         // find it.
-        std::vector<std::size_t> to_finish_dirty, to_finish;
+        std::vector<std::size_t> to_finish_dirty, to_finish, to_relink;
         auto flag_checks = [&] {
             e.movzx8(rax, m_io);
             e.alu8(Alu::Or, rax, m_invalidated);
@@ -2623,7 +2652,7 @@ bool R4000::jit_compile(Block& b) {
             to_finish_dirty.push_back(e.jcc(Cond::Ne));
             e.mov(rax, m_entry_mode, false);
             e.alu(Alu::Cmp, rax, m_mode, false);
-            to_finish_dirty.push_back(e.jcc(Cond::Ne));
+            to_relink.push_back(e.jcc(Cond::Ne));
         };
         if (last_handler) flag_checks();
         e.mov(rdx, kTime);
@@ -2698,6 +2727,15 @@ bool R4000::jit_compile(Block& b) {
         // the fetch translation and the block as run_block() would.
         e.jmp_abs(jit_lookup_stub_[addr64], base);
 
+        // In another mode: the same, with that mode's tables.
+        for (std::size_t site : to_relink) e.bind(site);
+        if (!to_relink.empty()) {
+            flush(dirty_end);
+            e.mov(rdx, kTime);
+            e.alu_imm(Alu::Sub, rdx, static_cast<s32>(blk.count));
+            to_finish.push_back(emit_relink());
+        }
+
         // Completed the block.
         for (std::size_t site : to_finish_dirty) e.bind(site);
         flush(dirty_end);
@@ -2733,17 +2771,27 @@ bool R4000::jit_compile(Block& b) {
         e.jmp_to(c.resume);
     }
 
+    std::vector<std::vector<std::size_t>> to_elsewhere(rb.size());
     for (const Exit& x : exits) {
         e.bind(x.site);
         flush(x.flush);
         e.mov_imm32(rax, x.completed);
-        to_tail[x.k].push_back(e.jmp());
+        (x.relink ? to_elsewhere : to_tail)[x.k].push_back(e.jmp());
     }
     // Tell run_block() which block (its slot, and the block that belongs
     // there) and entry pc the count belongs to.
     std::vector<std::size_t> to_epilogue;
     for (std::size_t k = 0; k < rb.size(); ++k) {
-        if (to_tail[k].empty()) continue;
+        if (to_tail[k].empty() && to_elsewhere[k].empty()) continue;
+        if (!to_elsewhere[k].empty()) {  // on to where a handler went, or out with the count after all
+            for (std::size_t site : to_elsewhere[k]) e.bind(site);
+            e.mov(m_scratch, rax);
+            e.mov(rdx, kTime);
+            e.alu(Alu::Sub, rdx, rax);
+            const std::size_t back = emit_relink();
+            e.bind(back);
+            e.mov(rax, m_scratch);
+        }
         for (std::size_t site : to_tail[k]) e.bind(site);
         e.mov_imm64(rcx, reinterpret_cast<u64>(&blocks_[block_index(rb[k]->host)]));
         e.mov(Mem{kCpu, offset_of(this, &jit_block_)}, rcx);

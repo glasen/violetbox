@@ -493,7 +493,7 @@ private:
     // Exceptions
     void raise(Exc code, bool tlb_refill = false, bool xtlb = false, unsigned ce = 0);
     void address_error(u64 vaddr, Access acc);
-    void tlb_exception(Exc code, u64 vaddr, bool refill, bool xtlb);
+    void tlb_exception(Exc code, u64 vaddr, Access acc, bool refill, bool xtlb);
     // An interrupt, or a delayed Watch exception whose EXL / ERL wait is over.
     bool interrupt_pending() const {
         return ((cause_ & status_ & sr::IM_MASK) != 0 && (status_ & (sr::IE | sr::EXL | sr::ERL)) == sr::IE) ||
@@ -525,6 +525,17 @@ private:
     template <bool kRaise>
     bool tlb_lookup(u64 vaddr, Access acc, bool xtlb, u64& paddr);
     bool lookup_slow(u64 vaddr, Access acc, u8*& host, u64& paddr);
+    void fill_fast(u64 vaddr, Access acc, u8* host, u64 ppage);
+    // The access a TLB refill exception stopped, and the entry TLBWR wrote
+    // for it: ERET enters the translation in the soft TLB, for the access
+    // to find when it is made again.
+    struct Refill {
+        u64 vaddr = 0;
+        Access acc = Access::Load;
+        unsigned mode = 0, index = 0;
+        bool addr64 = false, raised = false, written = false;
+    } refill_;
+    void refill_done();
     // The cache algorithm an access at `vaddr` uses (Config.K0, xkphys bits
     // 61:59 or the TLB entry's C field); 2 (uncached) for unmapped uncached space.
     unsigned cache_algorithm(u64 vaddr) const;
@@ -655,6 +666,7 @@ private:
     // Block-end code every translation shares (per addressing mode): enter
     // a block's translation, and look a pc's block up then enter it.
     const u8* jit_enter_stub_[2]{};
+    const u8* jit_relink_stub_ = nullptr;  // the same after a change of mode
     const u8* jit_lookup_stub_[2]{};
     u32 jit_stub_generation_ = 0;  // the code buffer generation holding them
     // For each slot of blocks_, what translated code needs to go on into its
@@ -709,7 +721,8 @@ private:
     // in a small direct-mapped table.
     // While a loop is being checked, every RAM store is logged (address and
     // size) in a ring; an iteration's stores are the entries made since its
-    // loop's previous visit. Logging is switched on by a visit and off when
+    // loop's previous visit. Logging costs time, so it is switched on by a
+    // visit that finds the registers as the previous one did, and off when
     // a loop proves to make progress; log_epoch_ counts the times it was
     // switched on, so a visit knows whether the log covers the whole time
     // since the previous one.
@@ -727,7 +740,9 @@ private:
         u64 store_pos = 0;  // store_count_ at the previous visit
         u64 log_epoch = 0;  // log_epoch_ at the previous visit
         u64 period_fp = 0;  // length of the iteration the snapshot belongs to
+        u64 regs_hash = 0;  // of the registers at the previous visit
         unsigned cooldown = 0;  // visits to let pass without a look
+        unsigned moving = 0;    // visits that found other registers or side effects
         bool have_snapshot = false;  // in snaps_[snap], while that is still its own
         u8 snap = 0;
     };
@@ -758,6 +773,7 @@ private:
         loop_visit(e, target);
     }
     void loop_visit(LoopEntry& e, u64 target);
+    u64 regs_hash() const;
     void promote_loop(u64 target);
     static constexpr unsigned kLoopTableBits = 8;
     bool idle_skip_ = true;

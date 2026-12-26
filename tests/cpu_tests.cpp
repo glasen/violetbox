@@ -1002,6 +1002,101 @@ TEST(cpu_block_cache_and_jit_match_interpreter_on_random_mapped_accesses) {
     CHECK(faults > 1000);
 }
 
+// A user program on more pages than the TLB holds, with a page table and a
+// refill handler as an operating system has them: every engine must miss,
+// refill and go on in the same places. Missing and read-only pages go to the
+// general handler, which skips the access and asks for a software interrupt,
+// due as soon as ERET is back in user mode.
+TEST(cpu_block_cache_and_jit_match_interpreter_on_random_user_programs_with_refills) {
+    constexpr u64 kUser = 0x40000000, kTable = 0x200000;  // Context points there for kUser
+    constexpr unsigned kLength = 400, kPages = 98;
+    constexpr u32 tlbwr = 0x42000006;
+    u64 interrupts = 0;
+    for (u32 seed = 1; seed <= 60; ++seed) {
+        u64 x = seed * 0x9E3779B97F4A7C15ull + 1;
+        auto rnd = [&](u32 n) {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            return static_cast<u32>(x % n);
+        };
+        auto val = [&] { return t0 + rnd(8); };
+        const unsigned pages = seed % 3 ? kPages : 40;  // now and then few enough to stay
+        std::vector<u32> prog{ADDIU(s4, zero, 40)};
+        auto set_base = [&](unsigned r) {
+            const u32 at_page = static_cast<u32>(kUser) + (2 + rnd(pages - 2)) * 0x1000 + 8 * rnd(256);
+            prog.push_back(LUI(r, at_page >> 16));
+            prog.push_back(ORI(r, r, at_page & 0xFFFF));
+        };
+        for (unsigned r = s0; r < s4; ++r) set_base(r);
+        static constexpr unsigned kOps[] = {0x23, 0x2B, 0x23, 0x2B, 0x25, 0x20, 0x28, 0x29};
+        while (prog.size() + 8 < kLength) {
+            const unsigned base = s0 + rnd(4);
+            const u32 what = rnd(12);
+            if (what < 6) {
+                prog.push_back(I(kOps[rnd(std::size(kOps))], base, val(), static_cast<s32>(4 * rnd(64))));
+            } else if (what < 9) {
+                set_base(base);
+                // The kernel's memory, which its handlers have just used: refused.
+                if (!rnd(4)) prog.push_back(I(rnd(2) ? 0x23 : 0x2B, s5, val(), 0x700));
+            } else if (what < 10) {
+                prog.push_back(BNE(val(), val(), static_cast<s32>(1 + rnd(4))));
+                prog.push_back(I(rnd(2) ? 0x2B : 0x23, base, val(), 4));
+            } else {
+                prog.push_back(R(0x21, val(), val(), val()));
+            }
+        }
+        while (prog.size() < kLength - 5) prog.push_back(NOP);
+        prog.push_back(ADDIU(s4, s4, -1));
+        prog.push_back(BNE(s4, zero, 1 - static_cast<s32>(prog.size() + 1)));
+        prog.push_back(NOP);
+        prog.push_back(BEQ(zero, zero, -1));
+        prog.push_back(NOP);
+        std::vector<u32> table;
+        for (unsigned page = 0; page < kPages; ++page) {
+            const u32 frame = page < 2 ? 3 + page : 0x100 + rnd(0x40);
+            table.push_back((frame << 6) | (3u << 3) | (page < 2 || rnd(8) ? 4u : 0u) | (page < 2 || rnd(10) ? 2u : 0u));
+        }
+        auto run = [&](Engine engine) {
+            Rig t;
+            use_engine(t, engine);
+            t.cpu.set_idle_skip(false);
+            for (unsigned i = 1; i < 16; ++i) t.cpu.gpr[i] = sext32(i * 0x01234567u * seed);
+            t.cpu.gpr[s5] = 0xFFFFFFFF80000000ull;
+            for (u64 a = 0; a < 0x40000; a += 4) t.w32(0x100000 + a, static_cast<u32>(a * 0x01010101u ^ seed));
+            for (u32 i = 0; i < prog.size(); ++i) t.w32(0x3000 + 0xE00 + 4 * i, prog[i]);  // on both of its pages
+            for (unsigned i = 0; i < kPages; ++i) t.w32(kTable + 8 * i + 4, table[i]);
+            t.load({MFC0(k0, cop0::Context), LW(k1, 4, k0), LW(k0, 12, k0), MTC0(k1, cop0::EntryLo0), MTC0(k0, cop0::EntryLo1),
+                    NOP, tlbwr, ERET},
+                   0x000);
+            t.load({MFC0(k0, cop0::Cause), ANDI(k0, k0, 0x7C), BEQ(k0, zero, 7), NOP, MFC0(k0, cop0::EPC), ADDIU(k0, k0, 4),
+                    MTC0(k0, cop0::EPC), ADDIU(k1, zero, 0x100), MTC0(k1, cop0::Cause), ERET,
+                    MTC0(zero, cop0::Cause), LUI(k0, 0x8000), LW(k1, 0x700, k0), ADDIU(k1, k1, 1), SW(k1, 0x700, k0), ERET},
+                   0x180);
+            for (unsigned i = 0; i < 48; ++i) {  // nothing mapped
+                t.cpu.cp0_write(cop0::Index, i);
+                t.cpu.cp0_write(cop0::EntryHi, 0xFFFFFFFFC0000000ull + 0x2000 * i);
+                t.load({TLBWI}, 0x800);
+                t.cpu.set_pc(0xFFFFFFFF80000800ull);
+                t.steps(1);
+            }
+            t.cpu.cp0_write(cop0::Context, 0xFFFFFFFF80000000ull);
+            t.cpu.cp0_write(cop0::EntryHi, 5);
+            t.cpu.cp0_write(cop0::Status, (2u << 3) | sr::IE | 0x100u);
+            t.cpu.set_pc(kUser + 0xE00);
+            t.cpu.run_until(60000);
+            interrupts += t.r32(0x700);
+            return capture(t, 0x100000, 0x40000);
+        };
+        const CpuState reference = run(Engine::Interpreter);
+        if (!(run(Engine::Blocks) == reference) || !(run(Engine::Jit) == reference)) {
+            CHECK_EQ(seed, 0u);  // report the failing seed
+            break;
+        }
+    }
+    CHECK(interrupts > 1000);
+}
+
 // The same moves in user mode, where each is refused.
 TEST(cpu_jit_refuses_cp0_moves_in_user_mode) {
     for (const bool refused : {true, false}) {
@@ -1421,15 +1516,17 @@ TEST(cpu_jit_fpu_rounding_and_conversions_match_interpreter) {
     }
 }
 
-TEST(cpu_block_cache_and_jit_match_interpreter_on_random_fpu_programs) {
-    check_random_fpu_programs();
+TEST(cpu_block_cache_and_jit_match_interpreter_on_random_fpu_programs_with_fma) { check_random_fpu_programs(); }
+
+TEST(cpu_block_cache_and_jit_match_interpreter_on_random_fpu_programs_without_fma) {
     R4000::set_jit_fma(false);
     check_random_fpu_programs();
     R4000::set_jit_fma(true);
 }
 
-TEST(cpu_block_cache_and_jit_match_interpreter_on_random_mips4_fpu_programs) {
-    check_random_fpu_programs(true);
+TEST(cpu_block_cache_and_jit_match_interpreter_on_random_mips4_fpu_programs_with_fma) { check_random_fpu_programs(true); }
+
+TEST(cpu_block_cache_and_jit_match_interpreter_on_random_mips4_fpu_programs_without_fma) {
     R4000::set_jit_fma(false);
     check_random_fpu_programs(true);
     R4000::set_jit_fma(true);
