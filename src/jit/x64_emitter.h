@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Andy Taylor
 // Minimal x86-64 machine-code emitter: the instructions the dynamic
-// recompiler needs, with memory operands of the form [base + disp32].
+// recompiler needs, with memory operands of the form [base + index + disp].
 #pragma once
 
 #include <cstddef>
@@ -17,6 +17,7 @@ enum Reg : unsigned { rax, rcx, rdx, rbx, rsp, rbp, rsi, rdi, r8, r9, r10, r11, 
 struct Mem {
     Reg base;
     s32 disp;
+    Reg index = rsp;  // none
 };
 
 enum class Alu : unsigned { Add = 0, Or = 1, And = 4, Sub = 5, Xor = 6, Cmp = 7 };
@@ -43,6 +44,12 @@ public:
     void mov(Reg dst, Reg src) { op_rr(true, 0x89, src, dst); }
     void mov32(Reg dst, Reg src) { op_rr(false, 0x89, src, dst); }  // zero-extends
     void mov_imm64(Reg dst, u64 imm) {
+        if (imm >> 32 == 0) return mov_imm32(dst, static_cast<u32>(imm));
+        if (static_cast<u64>(static_cast<s64>(static_cast<s32>(imm))) == imm) {  // sign-extended
+            rex(true, 0, dst);
+            byte(0xC7), byte(0xC0 | (dst & 7));
+            return u32v(static_cast<u32>(imm));
+        }
         rex(true, 0, dst);
         byte(0xB8 + (dst & 7));
         u64v(imm);
@@ -70,6 +77,8 @@ public:
         op_mem(false, 0xC6, Reg(0), m);
         byte(imm);
     }
+    void jmp(Mem m) { op_mem(false, 0xFF, Reg(4), m); }
+    void lea(Reg dst, Mem m, bool w = true) { op_mem(w, 0x8D, dst, m); }
     void movsxd(Reg dst, Reg src) { op_rr(true, 0x63, dst, src); }
     void movsxd(Reg dst, Mem m) { op_mem(true, 0x63, dst, m); }
 
@@ -78,9 +87,11 @@ public:
     void alu(Alu op, Reg dst, Reg src, bool w = true) { op_rr(w, 0x01 + (static_cast<unsigned>(op) << 3), src, dst); }
     void alu_imm(Alu op, Reg dst, s32 imm, bool w = true) {
         rex_opt(w, 0, dst);
-        byte(0x81);
+        const bool small = imm >= -128 && imm < 128;
+        byte(small ? 0x83 : 0x81);
         byte(0xC0 | (static_cast<unsigned>(op) << 3) | (dst & 7));
-        u32v(static_cast<u32>(imm));
+        if (small) byte(static_cast<u8>(imm));
+        else u32v(static_cast<u32>(imm));
     }
     void alu8(Alu op, Reg dst, Mem m) { op_mem(false, 0x02 + (static_cast<unsigned>(op) << 3), dst, m); }  // r8, [m]
     void shift_imm(Shift op, Reg r, u8 n, bool w) {
@@ -99,7 +110,7 @@ public:
         byte(0x0F), byte(0xAF), byte(0xC0 | ((dst & 7) << 3) | (src & 7));
     }
     void imul(Reg dst, Mem m) {  // 64-bit, low half
-        rex(true, dst, m.base);
+        rex(true, dst, m.base, m.index);
         byte(0x0F);
         modrm_mem(0xAF, dst, m);
     }
@@ -127,17 +138,17 @@ public:
         byte(0x0F), byte(0xB6), byte(0xC0 | ((dst & 7) << 3) | (src & 7));
     }
     void movzx8(Reg dst, Mem m) {  // dst32 <- byte [m]
-        rex_opt(false, dst, m.base);
+        rex_opt(false, dst, m.base, m.index);
         byte(0x0F);
         modrm_mem(0xB6, dst, m);
     }
     void movsx8(Reg dst, Mem m) {  // dst64 <- sign-extended byte [m]
-        rex(true, dst, m.base);
+        rex(true, dst, m.base, m.index);
         byte(0x0F);
         modrm_mem(0xBE, dst, m);
     }
     void movzx16(Reg dst, Mem m) {  // dst32 <- word [m]
-        rex_opt(false, dst, m.base);
+        rex_opt(false, dst, m.base, m.index);
         byte(0x0F);
         modrm_mem(0xB7, dst, m);
     }
@@ -155,8 +166,10 @@ public:
     }
     // op qword/dword [m], imm32
     void alu_imm(Alu op, Mem m, s32 imm, bool w = true) {
-        op_mem(w, 0x81, Reg(static_cast<unsigned>(op)), m);
-        u32v(static_cast<u32>(imm));
+        const bool small = imm >= -128 && imm < 128;
+        op_mem(w, small ? 0x83 : 0x81, Reg(static_cast<unsigned>(op)), m);
+        if (small) byte(static_cast<u8>(imm));
+        else u32v(static_cast<u32>(imm));
     }
     // One-operand multiply and divide of rax (rdx:rax) by r (w: 64-bit).
     void mul(Reg r, bool w) { group3(4, r, w); }
@@ -178,6 +191,10 @@ public:
         byte(0xC1), byte(0xC0 | (r & 7)), byte(8);
     }
     void test_imm(Reg r, u32 imm) {  // 32-bit
+        if (imm < 0x80 && r <= rbx) {  // the low byte (the sign flag is clear either way)
+            byte(0xF6), byte(0xC0 | r), byte(imm);
+            return;
+        }
         rex_opt(false, 0, r);
         byte(0xF7), byte(0xC0 | (r & 7));
         u32v(imm);
@@ -220,12 +237,12 @@ public:
     void fmsub231(bool dbl, unsigned dst, unsigned a, unsigned b) { fma(dbl, 0xBB, dst, a, b); }
     void fnmadd231(bool dbl, unsigned dst, unsigned a, unsigned b) { fma(dbl, 0xBD, dst, a, b); }
     void ldmxcsr(Mem m) {
-        rex_opt(false, 0, m.base);
+        rex_opt(false, 0, m.base, m.index);
         byte(0x0F);
         modrm_mem(0xAE, Reg(2), m);
     }
     void stmxcsr(Mem m) {
-        rex_opt(false, 0, m.base);
+        rex_opt(false, 0, m.base, m.index);
         byte(0x0F);
         modrm_mem(0xAE, Reg(3), m);
     }
@@ -246,6 +263,10 @@ public:
     }
     // Jumps back to an earlier position.
     void jmp_to(std::size_t target) {
+        if (n_ + 2 - target <= 128) {
+            byte(0xEB);
+            return byte(static_cast<u8>(static_cast<s64>(target) - static_cast<s64>(n_ + 1)));
+        }
         byte(0xE9);
         u32v(static_cast<u32>(static_cast<s64>(target) - static_cast<s64>(n_ + 4)));
     }
@@ -289,20 +310,26 @@ private:
         room(8);
         for (int i = 0; i < 8; ++i) buf_[n_++] = static_cast<u8>(v >> (8 * i));
     }
-    void rex(bool w, unsigned reg, unsigned rm) { byte(0x40 | (w << 3) | ((reg >> 3) << 2) | (rm >> 3)); }
-    void rex_opt(bool w, unsigned reg, unsigned rm) {
-        if (w || reg >= 8 || rm >= 8) rex(w, reg, rm);
+    void rex(bool w, unsigned reg, unsigned rm, unsigned index = 0) {
+        byte(0x40 | (w << 3) | ((reg >> 3) << 2) | ((index >> 3) << 1) | (rm >> 3));
     }
-    // op reg, [base + disp32]
+    void rex_opt(bool w, unsigned reg, unsigned rm, unsigned index = 0) {
+        if (w || reg >= 8 || rm >= 8 || index >= 8) rex(w, reg, rm, index);
+    }
+    // op reg, [base + index + disp]
     void op_mem(bool w, unsigned opcode, Reg reg, Mem m) {
-        rex_opt(w, reg, m.base);
+        rex_opt(w, reg, m.base, m.index);
         modrm_mem(opcode, reg, m);
     }
     void modrm_mem(unsigned opcode, Reg reg, Mem m) {
         byte(opcode);
-        byte(0x80 | ((reg & 7) << 3) | (m.base & 7));
-        if ((m.base & 7) == rsp) byte(0x24);  // SIB: base only
-        u32v(static_cast<u32>(m.disp));
+        // No displacement (not with rbp or r13 as the base), 8 or 32 bits.
+        const unsigned mod = m.disp == 0 && (m.base & 7) != rbp ? 0 : m.disp >= -128 && m.disp < 128 ? 1 : 2;
+        const bool sib = m.index != rsp || (m.base & 7) == rsp;
+        byte((mod << 6) | ((reg & 7) << 3) | (sib ? 4u : m.base & 7u));
+        if (sib) byte(((m.index & 7) << 3) | (m.base & 7));
+        if (mod == 1) byte(static_cast<u8>(m.disp));
+        else if (mod == 2) u32v(static_cast<u32>(m.disp));
     }
     // [prefix] [REX] 0F op /r, register direct (reg field `reg`, rm field `rm`).
     void xmm_rr(unsigned prefix, bool w, unsigned op, unsigned reg, unsigned rm) {
@@ -319,7 +346,7 @@ private:
     }
     void xmm_mem(unsigned prefix, unsigned op, unsigned x, Mem m) {
         byte(prefix);
-        rex_opt(false, x, m.base);
+        rex_opt(false, x, m.base, m.index);
         byte(0x0F);
         modrm_mem(op, Reg(x), m);
     }

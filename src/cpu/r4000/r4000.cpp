@@ -144,28 +144,32 @@ void R4000::set_jit(bool enabled) {
 
 void R4000::jit_flush() {
     for (Block& b : blocks_) {
-        b.code = nullptr;
+        b.code = b.other.code = nullptr;
         b.jit_host = nullptr;
         b.runs = 0;
     }
+    for (auto& links : jit_links_) std::fill(links.begin(), links.end(), JitLink{});
     if (jit_buf_) jit_buf_->clear();
     jit_ops_.clear();
     ++jit_generation_;  // kept translations are gone too
 }
 
 void R4000::keep_translation(Block& b) {
-    if (!b.code || !b.jit_host) return;
+    if (!b.jit_host) return;
     auto& v = jit_victims_[static_cast<std::size_t>(&b - blocks_.data())];
-    for (unsigned i = kJitVictims - 1; i > 0; --i) v[i] = v[i - 1];
-    JitVictim& k = v[0];
-    k.host = b.jit_host;
-    k.code = b.code;
-    k.generation = jit_generation_;
-    k.count = b.count;
-    k.addr64 = b.jit_addr64;
-    k.is_region = b.jit_region;
-    k.region = b.region;
-    for (u32 i = 0; i < b.count; ++i) k.words[i] = b.ops[i].inst;
+    for (unsigned mode = 0; mode < 2; ++mode, b.swap_modes()) {
+        if (!b.code) continue;
+        for (unsigned i = kJitVictims - 1; i > 0; --i) v[i] = v[i - 1];
+        JitVictim& k = v[0];
+        k.host = b.jit_host;
+        k.code = b.code;
+        k.generation = jit_generation_;
+        k.count = b.count;
+        k.addr64 = b.jit_addr64;
+        k.is_region = b.jit_region;
+        k.region = b.region;
+        for (u32 i = 0; i < b.count; ++i) k.words[i] = b.ops[i].inst;
+    }
 }
 
 u64 R4000::jit_region_hash(const u8* page, const JitRegion& r) {
@@ -188,6 +192,8 @@ void R4000::reuse_translation(Block& b) {
         // A region also needs its other blocks unchanged.
         if (same && k.is_region) same = jit_region_hash(b.host - b.offset, k.region) == k.region.hash;
         if (!same) continue;
+        if (b.code && b.jit_addr64 == k.addr64) continue;
+        if (b.code) b.swap_modes();  // one for each addressing mode
         b.code = k.code;
         b.jit_addr64 = k.addr64;
         b.jit_region = k.is_region;
@@ -196,7 +202,6 @@ void R4000::reuse_translation(Block& b) {
         b.runs = kJitThreshold;
         k.code = nullptr;
         ++jit_reuses_;
-        return;
     }
 }
 
@@ -245,6 +250,9 @@ void R4000::reset() {
     count_offset_ = 0u - static_cast<u32>(cycles() >> 1);  // Count restarts at 0
     tlb_.fill(TlbEntry{});
     for (unsigned i = tlb_entries_; i < kTlbEntries; ++i) tlb_[i].present = false;
+    tlb_count_.fill(0);
+    tlb_large_ = 0;
+    for (unsigned i = 0; i < tlb_entries_; ++i) tlb_index(i, true);
 
     if (r10k_) {
         // 32 KiB 2-way primary caches (I: 64-byte lines, D: 32-byte), the
@@ -409,11 +417,12 @@ void R4000::build_block(Block& b, const u8* host, u32 page_offset) {
     b.jr_n = 0;
     b.hot = false;
     b.runs = 0;
-    b.code = nullptr;
+    b.code = b.other.code = nullptr;
     b.jit_region = false;
     decode_ops(b, host, page_offset);
     if (u8* flag = bus_.code_flag(host)) *flag = 1;  // writes to this page now drop its blocks
     if (jit_buf_) reuse_translation(b);
+    jit_publish(b);
 }
 
 void R4000::decode_ops(Block& b, const u8* host, u32 page_offset) {
@@ -545,7 +554,7 @@ void R4000::invalidate_code_page(const u8* page) {
     if (u8* flag = bus_.code_flag(page)) *flag = 0;
     for (u32 off = 0; off < 0x1000; off += 4) {
         Block& b = blocks_[block_index(page + off)];
-        if (b.host >= page && b.host < page + 0x1000) b.host = nullptr;
+        if (b.host >= page && b.host < page + 0x1000) b.host = nullptr, jit_publish(b);
     }
     block_invalidated_ = true;
 }
@@ -585,6 +594,13 @@ void R4000::run_block(u64 cycle, const u64* limit) {
     const unsigned mode = mode_;
     const u64 vpage = pc >> 12;
     const FastEntry& fe = fast_[mode][static_cast<unsigned>(Access::Fetch)][vpage & (kFastEntries - 1)];
+    if (SG_UNLIKELY(fe.tag != (vpage | asid_tag_)) && !next_delay_ && !(pc & 3)) {
+        // No translation at hand: if the fetch will succeed, get it now.
+        u64 paddr;
+        u8* host;
+        if (translate<false>(pc, Access::Fetch, paddr) && !(paddr >= opts_.uncached_only_base && paddr < opts_.uncached_only_end))
+            lookup_slow(pc, Access::Fetch, host, paddr);
+    }
     if (SG_UNLIKELY(next_delay_ || (pc & 3) || fe.tag != (vpage | asid_tag_) || fe.host == nullptr)) {
         step_inline();  // delay slot on a new page, misaligned or untranslated pc, uncached fetch
         return;
@@ -626,6 +642,10 @@ void R4000::run_block(u64 cycle, const u64* limit) {
             check_irq = false;
             time_fp_ = run_delay_loop(*blk, time_fp_, safe);
         }
+        if (SG_UNLIKELY(blk->jit_addr64 != addr64_) && (blk->code || blk->other.code)) {
+            blk->swap_modes();
+            if (!blk->code) blk->runs = kJitThreshold - 1;
+        }
         if (jit_buf_ && !start && !blk->code && blk->delay.test == DelayLoop::None && ++blk->runs == kJitThreshold) {
             if (!jit_compile(*blk)) {
                 jit_flush();  // the code buffer is full: start afresh
@@ -634,6 +654,7 @@ void R4000::run_block(u64 cycle, const u64* limit) {
             }
             if (blk->code) {
                 blk->jit_host = blk->host;
+                jit_publish(*blk);
                 ++jit_compiles_;
             }
         }
@@ -674,6 +695,9 @@ void R4000::run_block(u64 cycle, const u64* limit) {
                     safe = safe_time();
                 }
                 leave = pc != ipc || block_invalidated_ || idle_ready_ || (io_ && fetch_moved(jit_entry_pc_, *blk));
+                // Where an access stopped it, it will do so again: the rest of
+                // the block is run as one of its own, translated in its turn.
+                if (io_ && !leave && !next_delay_ && i < blk->count) leave = true;
             }
         }
         for (; !leave && i < blk->count; ++i, ipc += 4) {
@@ -830,13 +854,25 @@ void R4000::take_snapshot(LoopEntry& e, u64 period, unsigned nstores) {
 // Called when a branch to an earlier address is taken; see set_idle_skip().
 void R4000::loop_visit(LoopEntry& e, u64 target) {
     if (!idle_skip_) return;
+    if (e.branch_pc != cur_pc_) {
+        // Most loops end before long: stores are logged, which costs time,
+        // for one that is still running at the next visit. And logging ends
+        // when the loop it was switched on for must have been compared.
+        e.branch_pc = cur_pc_;
+        e.cooldown = kIdleSpan - 1;
+        e.have_snapshot = false;
+        e.log_epoch = kNever;
+        if (time_fp_ - log_since_fp_ > 4 * kMaxIdleLoopInstructions * weight_) log_stores_ = false;
+        return;
+    }
     const u64 period = time_fp_ - e.time_fp;
     const u64 stores = store_count_ - e.store_pos;
     const bool logged = log_stores_ && e.log_epoch == log_epoch_;  // every store since the last visit
-    const bool same = e.branch_pc == cur_pc_ && e.epoch == change_epoch_ && e.weight_epoch == weight_epoch_ &&
+    const bool same = e.epoch == change_epoch_ && e.weight_epoch == weight_epoch_ &&
                       logged && period <= kMaxIdleLoopInstructions * weight_ && stores <= (1u << kStoreLogBits);
     if (!log_stores_) {
         log_stores_ = true;
+        log_since_fp_ = time_fp_;
         ++log_epoch_;
     }
     e.time_fp = time_fp_;
@@ -846,7 +882,6 @@ void R4000::loop_visit(LoopEntry& e, u64 target) {
     e.log_epoch = log_epoch_;
     e.cooldown = kIdleSpan - 1;
     if (!same) {
-        e.branch_pc = cur_pc_;
         e.have_snapshot = false;
         return;
     }
@@ -877,7 +912,8 @@ void R4000::promote_loop(u64 target) {
     if (b.host != host || b.hot) return;
     b.hot = true;
     if (b.code) {
-        b.code = nullptr;
+        b.code = b.other.code = nullptr;
+        jit_publish(b);
         b.jit_host = nullptr;
         b.runs = kJitThreshold - 1;
     }
@@ -895,6 +931,7 @@ void R4000::skip_idle(u64 limit_cycle) {
     if (iterations == 0) return;
     const u64 advance = iterations * idle_period_fp_;
     time_fp_ += advance;
+    log_since_fp_ += advance;
     for (LoopEntry& e : loops_) e.time_fp += advance;  // keep visit times consistent
     idle_skipped_fp_ += advance;
 }
@@ -1164,8 +1201,8 @@ void R4000::flush_fast_tlb_entry(TlbEntry& e) {
         return;
     }
     const u64 first = (e.hi >> 12) & ~(pages - 1);
-    for (unsigned t = 0; t < kNumModes * 3; ++t) {
-        if (!(cached & (1u << t))) continue;
+    for (unsigned left = cached; left; left &= left - 1) {
+        const unsigned t = static_cast<unsigned>(std::countr_zero(left));
         auto& table = fast_[t / 3][t % 3];
         for (u64 p = 0; p < pages; ++p) table[(first + p) & (kFastEntries - 1)] = FastEntry{};
     }
@@ -1252,19 +1289,35 @@ bool R4000::translate(u64 vaddr, Access acc, u64& paddr) {
     return false;
 }
 
-template <bool kRaise>
-bool R4000::tlb_lookup(u64 vaddr, Access acc, bool xtlb, u64& paddr) {
+unsigned R4000::tlb_find(u64 vaddr) const {
     const u64 asid = entryhi_ & 0xFF;
     auto matches = [&](const TlbEntry& e) {
         return ((vaddr ^ e.hi) & vpn2_mask_ & ~e.mask) == 0 && e.present && (e.global || (e.hi & 0xFF) == asid);
     };
-    u8& hint = tlb_hint_[tlb_hint_slot(vaddr)];
-    unsigned i = hint;
-    if (!r10k_ || !matches(tlb_[i]))
-        for (i = 0; i < tlb_entries_ && !matches(tlb_[i]);) ++i;
+    unsigned found = tlb_entries_;
+    const unsigned slot = tlb_hint_slot(vaddr);
+    if (const unsigned n = tlb_count_[slot]) {
+        const unsigned hint = tlb_hint_[slot];
+        if (n == 1 && !tlb_[hint].mask && matches(tlb_[hint])) {
+            found = hint;
+        } else {
+            for (found = 0; found < tlb_entries_ && !matches(tlb_[found]);) ++found;
+            return found;
+        }
+    }
+    for (u64 large = tlb_large_; large; large &= large - 1) {
+        const unsigned i = static_cast<unsigned>(std::countr_zero(large));
+        if (i >= found) break;
+        if (matches(tlb_[i])) return i;
+    }
+    return found;
+}
+
+template <bool kRaise>
+bool R4000::tlb_lookup(u64 vaddr, Access acc, bool xtlb, u64& paddr) {
+    const unsigned i = tlb_find(vaddr);
     if (i < tlb_entries_) {
         TlbEntry& e = tlb_[i];
-        if constexpr (kRaise) hint = static_cast<u8>(i);
         const u64 offset_mask = (e.mask >> 1) | 0xFFF;
         const u64 entry_lo = e.lo[(vaddr & (offset_mask + 1)) ? 1 : 0];
         if (!(entry_lo & 2)) {  // V
@@ -1289,14 +1342,10 @@ unsigned R4000::cache_algorithm(u64 vaddr) const {
         return vaddr < 0xFFFFFFFFA0000000ull ? config_ & kConfigK0 : 2;  // kseg0, kseg1
     if ((vaddr >> 62) == 2) return static_cast<unsigned>(vaddr >> 59) & 7;  // xkphys
     if (mode_ == kKernelErl && vaddr < 0x80000000ull) return 2;              // ERL: kuseg unmapped
-    const u64 asid = entryhi_ & 0xFF;
-    for (const TlbEntry& e : tlb_) {
-        if (((vaddr ^ e.hi) & vpn2_mask_ & ~e.mask) != 0 || !e.present) continue;
-        if (!e.global && (e.hi & 0xFF) != asid) continue;
-        const u64 entry_lo = e.lo[(vaddr & (((e.mask >> 1) | 0xFFF) + 1)) ? 1 : 0];
-        return static_cast<unsigned>(entry_lo >> 3) & 7;
-    }
-    return 2;
+    const unsigned i = tlb_find(vaddr);
+    if (i == tlb_entries_) return 2;
+    const TlbEntry& e = tlb_[i];
+    return static_cast<unsigned>(e.lo[(vaddr & (((e.mask >> 1) | 0xFFF) + 1)) ? 1 : 0] >> 3) & 7;
 }
 
 void R4000::set_uncached_store_check(bool on) {
@@ -2072,6 +2121,23 @@ struct R4000::Ops {
 
     static void other(R4000& c, const Op& o) { c.execute(o.inst); }
 
+    // The two that every TLB refill runs, straight to what they do.
+    static void tlbwr(R4000& c, const Op& o) {
+        if (!c.cop0_usable()) return c.execute_cop0(o.inst);
+        c.touch();
+        c.tlb_write(c.random());
+        c.io_ = !c.io_quiet();
+    }
+    static void eret(R4000& c, const Op& o) {
+        if (!c.cop0_usable() || (c.status_ & sr::ERL)) return c.execute_cop0(o.inst);
+        c.touch();
+        c.io_ = true;
+        c.set_pc(c.epc_);
+        c.status_ &= ~sr::EXL;
+        c.update_mode();
+        c.llbit_ = false;
+    }
+
     // FPU (COP1) operations and the FPU loads and stores, straight to their
     // implementation rather than through execute() again.
     static bool cop1_usable(R4000& c) {
@@ -2293,6 +2359,10 @@ R4000::Handler R4000::decode(u32 w, bool& plain) {
         case 0x0D: return pure(Ops::ori, f_rt(w));
         case 0x0E: return pure(Ops::xori, f_rt(w));
         case 0x0F: return pure(Ops::lui, f_rt(w));
+        case 0x10:
+            if ((w & 0x0200003Fu) == 0x02000006u) return Ops::tlbwr;
+            if ((w & 0x0200003Fu) == 0x02000018u) return Ops::eret;
+            return Ops::other;
         case 0x11:  // COP1
             switch (f_rs(w)) {
                 case 0x00: return Ops::mfc1;
@@ -2536,6 +2606,7 @@ void R4000::tlb_write(unsigned index) {
     }
     TlbEntry& e = tlb_[index];
     flush_fast_tlb_entry(e);  // the mapping being replaced
+    tlb_index(index, false);
     // The R10000 passes EntryLo through FrameMask (bits 15:0 clear PFN bits 33:18).
     const u64 frame = r10k_ ? ~(u64{framemask_} << 18) : ~u64{0};
     e.mask = pagemask_;
@@ -2549,19 +2620,19 @@ void R4000::tlb_write(unsigned index) {
     // invalidated (even wired ones) and Status.TS is set; TS is cleared by
     // a write that finds none.
     bool shadowed = false;
-    for (unsigned i = 0; i < tlb_entries_; ++i) {
+    const bool alone = !e.mask && !tlb_large_ && !tlb_count_[tlb_hint_slot(e.hi)];  // no other can match
+    for (unsigned i = alone ? tlb_entries_ : 0; i < tlb_entries_; ++i) {
         TlbEntry& o = tlb_[i];
         if (((o.hi ^ e.hi) & vpn2_mask_ & ~(o.mask | e.mask)) != 0 || i == index || !o.present) continue;
         if (!o.global && !e.global && ((o.hi ^ e.hi) & 0xFF) != 0) continue;
         flush_fast_tlb_entry(o);
         if (!r10k_) continue;
+        tlb_index(i, false);
         o.present = false;
         shadowed = true;
     }
-    if (r10k_) {
-        status_ = shadowed ? (status_ | sr::TS) : (status_ & ~sr::TS);
-        tlb_hint_[tlb_hint_slot(entryhi_)] = static_cast<u8>(index);  // the access that missed comes next
-    }
+    if (r10k_) status_ = shadowed ? (status_ | sr::TS) : (status_ & ~sr::TS);
+    tlb_index(index, true);
 }
 
 void R4000::tlb_read() {
@@ -2575,15 +2646,8 @@ void R4000::tlb_read() {
 }
 
 void R4000::tlb_probe() {
-    const u64 asid = entryhi_ & 0xFF;
-    for (unsigned i = 0; i < tlb_entries_; ++i) {
-        const TlbEntry& e = tlb_[i];
-        if (e.present && ((entryhi_ ^ e.hi) & vpn2_mask_ & ~e.mask) == 0 && (e.global || (e.hi & 0xFF) == asid)) {
-            index_ = i;
-            return;
-        }
-    }
-    index_ = 0x80000000u;
+    const unsigned i = tlb_find(entryhi_);
+    index_ = i < tlb_entries_ ? i : 0x80000000u;
 }
 
 // ---------------------------------------------------------------------------

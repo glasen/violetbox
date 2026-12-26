@@ -38,7 +38,7 @@ using namespace sg::jit::x64;
 
 // Registers live across the whole function (callee-saved). The mode at
 // entry is kept at [rsp].
-constexpr Reg kCpu = rbx;   // R4000*
+constexpr Reg kCpu = rbx;   // the middle of the R4000's guest registers, for short offsets to them all
 constexpr Reg kTime = r12;  // the instructions that may still start, from the current block's first
 constexpr Reg kPc = r14;    // pc at entry (blocks are shared by aliases)
 constexpr Reg kTlb = rbp;   // this mode's soft-TLB load table (fetch before it, store after it)
@@ -85,9 +85,10 @@ inline unsigned f_sa(u32 i) { return (i >> 6) & 31; }
 
 }  // namespace
 
+// From kCpu to a member.
 template <typename T>
 static s32 offset_of(const R4000* cpu, const T* member) {
-    return static_cast<s32>(reinterpret_cast<const u8*>(member) - reinterpret_cast<const u8*>(cpu));
+    return static_cast<s32>(reinterpret_cast<const u8*>(member) - reinterpret_cast<const u8*>(&cpu->gpr[16]));
 }
 
 bool R4000::jit_compile_supported() { return true; }
@@ -121,7 +122,8 @@ bool R4000::jit_compile(Block& b) {
     e.push(rbx), e.push(rbp), e.push(r12), e.push(r13), e.push(r14), e.push(r15);
     if (kSaveSiDi) e.push(rsi), e.push(rdi);
     e.sub_rsp(8 + kShadow);
-    e.mov(kCpu, kArg0);
+    const Mem m_cpu{kCpu, offset_of(this, reinterpret_cast<const u8*>(this))};  // the R4000 itself
+    e.lea(kCpu, Mem{kArg0, -m_cpu.disp});
     e.mov(kPc, kArg1);
     e.mov(kTime, kArg2);
     e.mov(rax, m_mode, false);
@@ -131,69 +133,60 @@ bool R4000::jit_compile(Block& b) {
     e.imul_imm(kTlb, rax, 3 * kTableBytes);
     e.alu(Alu::Add, kTlb, kCpu);
     e.alu_imm(Alu::Add, kTlb, offset_of(this, &fast_[0][static_cast<unsigned>(Access::Load)][0]));
+    const std::size_t to_body = e.jmp();
+    // Other translations come in here, with the pc in rax and the budget in
+    // rdx, or go back to r11 if the block does not fit in it. The prologue
+    // must be the same everywhere.
     const std::size_t top = e.size();
-    // Linked blocks enter here, so the prologue must be the same everywhere.
     if (jit_link_offset_ == 0) jit_link_offset_ = top;
     if (top != jit_link_offset_) return false;
-    // The block-end code the translations share, once per buffer of code.
-    // The enter stub runs the translation of the block at rsi for pc rax if
-    // it fits in the budget rdx; the lookup stub first finds the block as
-    // run_block() would, through the fetch soft-TLB. Either goes back to r11
-    // when it can't, with rax, rdx and r11 as they were.
+    e.alu_imm(Alu::Cmp, rdx, static_cast<s32>(b.count));
+    const std::size_t fits = e.jcc(Cond::Ge);
+    e.jmp(r11);
+    e.bind(fits);
+    e.mov(kTime, rdx);
+    e.mov(kPc, rax);
+    e.bind(to_body);
+    // Code the translations share, once per buffer of code: finds the block
+    // at pc rax as run_block() would, through the fetch soft-TLB, and goes
+    // on into its translation, or back to r11 if there is none, with rax,
+    // rdx and r11 as they were.
+    constexpr s32 link_key = offsetof(JitLink, key), link_entry = offsetof(JitLink, entry);
+    static_assert(sizeof(JitLink) == 16);
     if (jit_stub_generation_ != jit_generation_) {
         Emitter s;
         std::vector<std::size_t> miss;
-        std::size_t enter_at[2], lookup_at[2];
-        for (unsigned a = 0; a < 2; ++a) {
-            enter_at[a] = s.size();
-            s.mov(rdi, Mem{rsi, static_cast<s32>(offsetof(Block, code))});
-            s.test(rdi, rdi);
-            miss.push_back(s.jcc(Cond::E));
-            s.cmp8_imm(Mem{rsi, static_cast<s32>(offsetof(Block, jit_addr64))}, static_cast<s32>(a));
-            miss.push_back(s.jcc(Cond::Ne));
-            s.mov(rcx, Mem{rsi, static_cast<s32>(offsetof(Block, count))}, false);
-            s.alu(Alu::Cmp, rdx, rcx);
-            miss.push_back(s.jcc(Cond::L));
-            s.mov(kTime, rdx);
-            s.mov(kPc, rax);
-            s.alu_imm(Alu::Add, rdi, static_cast<s32>(top));
-            s.jmp(rdi);
-        }
+        std::size_t lookup_at[2];
         for (unsigned a = 0; a < 2; ++a) {
             lookup_at[a] = s.size();
             s.test_imm(rax, 3);
             miss.push_back(s.jcc(Cond::Ne));
             s.mov(rcx, rax);
+            s.mov32(rsi, rax);
             s.shift_imm(Shift::Shr, rcx, 12, true);  // tag
-            s.mov(rsi, rcx);
+            s.shift_imm(Shift::Shr, rsi, 7, false);
             s.alu(Alu::Or, rcx, m_asid_tag);
-            s.alu_imm(Alu::And, rsi, kFastEntries - 1, false);
-            s.shift_imm(Shift::Shl, rsi, 5, false);
-            s.alu(Alu::Add, rsi, kTlb);  // the load entry; the fetch table precedes it
-            s.alu(Alu::Cmp, rcx, Mem{rsi, static_cast<s32>(offsetof(FastEntry, tag)) - kTableBytes});
+            s.alu_imm(Alu::And, rsi, (kFastEntries - 1) << 5, false);
+            // The entry in the fetch table, which precedes the loads'.
+            s.alu(Alu::Cmp, rcx, Mem{kTlb, static_cast<s32>(offsetof(FastEntry, tag)) - kTableBytes, rsi});
             miss.push_back(s.jcc(Cond::Ne));
-            s.mov(rsi, Mem{rsi, static_cast<s32>(offsetof(FastEntry, host)) - kTableBytes});
-            s.test(rsi, rsi);
-            miss.push_back(s.jcc(Cond::E));
-            s.mov(rcx, rax);
+            s.mov(rsi, Mem{kTlb, static_cast<s32>(offsetof(FastEntry, host)) - kTableBytes, rsi});
+            s.mov32(rcx, rax);
             s.alu_imm(Alu::And, rcx, 0xFFF, false);
-            s.alu(Alu::Add, rsi, rcx);  // host address of the instruction
-            s.mov(rcx, rsi);
-            s.shift_imm(Shift::Shr, rcx, 2, true);
-            s.alu_imm(Alu::And, rcx, (1u << kBlockBits) - 1, false);
-            s.imul_imm(rcx, rcx, static_cast<s32>(sizeof(Block)));
-            s.mov_imm64(rdi, reinterpret_cast<u64>(blocks_.data()));
-            s.alu(Alu::Add, rcx, rdi);
-            s.alu(Alu::Cmp, rsi, Mem{rcx, static_cast<s32>(offsetof(Block, host))});
+            s.alu(Alu::Add, rsi, rcx);  // the key (no block's if there is no host page)
+            s.mov32(rcx, rsi);
+            s.shift_imm(Shift::Shl, rcx, 2, false);
+            s.alu_imm(Alu::And, rcx, ((1u << kBlockBits) - 1) << 4, false);  // block_index() * sizeof(JitLink)
+            s.mov_imm64(rdi, reinterpret_cast<u64>(jit_links_[a].data()));
+            s.alu(Alu::Cmp, rsi, Mem{rdi, link_key, rcx});
             miss.push_back(s.jcc(Cond::Ne));
-            s.mov(rsi, rcx);
-            s.jmp_to(enter_at[a]);
+            s.jmp(Mem{rdi, link_entry, rcx});
         }
         for (std::size_t site : miss) s.bind(site);
         s.jmp(r11);
         const u8* at = static_cast<const u8*>(jit_buf_->add(s.code(), s.size()));
         if (!at) return false;
-        for (unsigned a = 0; a < 2; ++a) jit_enter_stub_[a] = at + enter_at[a], jit_lookup_stub_[a] = at + lookup_at[a];
+        for (unsigned a = 0; a < 2; ++a) jit_lookup_stub_[a] = at + lookup_at[a];
         jit_stub_generation_ = jit_generation_;
     }
     const u8* const base = jit_buf_->next();  // where this translation will go
@@ -285,12 +278,14 @@ bool R4000::jit_compile(Block& b) {
         }
     };
     auto read = [&](Reg dst, unsigned g, bool w64 = true) {  // 32-bit reads zero-extend
+        if (g == 0) return e.mov_imm32(dst, 0);
         if (!cached(g)) return e.mov(dst, gpr_at(g), w64);
         ensure(g);
         if (w64) e.mov(dst, host_of[g]);
         else e.mov32(dst, host_of[g]);
     };
     auto alu_g = [&](Alu op, Reg dst, unsigned g, bool w64 = true) {
+        if (g == 0) return e.alu_imm(op, dst, 0, w64);
         if (!cached(g)) return e.alu(op, dst, gpr_at(g), w64);
         ensure(g);
         e.alu(op, dst, host_of[g], w64);
@@ -320,6 +315,31 @@ bool R4000::jit_compile(Block& b) {
         e.movsxd(host_of[g], rax);
         loaded |= u64{1} << g;
         dirty |= u64{1} << g;
+    };
+    // Guest register g plus an immediate into dst; the flags may be lost.
+    auto add_imm = [&](Reg dst, unsigned g, s32 imm, bool w64) {
+        if (g && cached(g) && imm) {
+            ensure(g);
+            return e.lea(dst, Mem{host_of[g], imm}, w64);
+        }
+        read(dst, g, w64);
+        if (imm) e.alu_imm(Alu::Add, dst, imm, w64);
+    };
+    // The register to work out guest register g's new value in, for set().
+    auto target = [&](unsigned g) { return cached(g) ? host_of[g] : rax; };
+    auto set = [&](unsigned g, Reg r) {  // r = target(g)
+        if (!cached(g)) return e.mov(gpr_at(g), r);
+        loaded |= u64{1} << g;
+        dirty |= u64{1} << g;
+    };
+    // cmp a, b for guest registers a and b, setting the flags only.
+    auto compare = [&](unsigned a, unsigned b_g) {
+        ensure(a), ensure(b_g);
+        Reg h = rcx;
+        if (a && cached(a)) h = host_of[a];
+        else read(rcx, a);
+        if (b_g == 0) e.test(h, h);  // (as cmp h, 0: carry and overflow are clear)
+        else alu_g(Alu::Cmp, h, b_g);
     };
     // A 64-bit shift of guest register a into d, in d's cache register where
     // it has one; by cl when `by_cl`.
@@ -447,11 +467,11 @@ bool R4000::jit_compile(Block& b) {
         e.mov(m_time, rax);
     };
     auto pc_plus = [&](Reg dst, s64 bytes) {  // dst = entry pc + bytes
-        e.mov(dst, kPc);
-        if (bytes) e.alu_imm(Alu::Add, dst, static_cast<s32>(bytes));
+        if (bytes) e.lea(dst, Mem{kPc, static_cast<s32>(bytes)});
+        else e.mov(dst, kPc);
     };
     auto call_handler = [&](const Op& op) {
-        e.mov(kArg0, kCpu);
+        e.lea(kArg0, m_cpu);
         e.mov_imm64(kArg1, reinterpret_cast<u64>(jit_op(b, op)));
         e.mov_imm64(rax, reinterpret_cast<u64>(op.fn));
         e.call(rax);
@@ -469,14 +489,42 @@ bool R4000::jit_compile(Block& b) {
     const Mem m_scratch{kCpu, offset_of(this, &jit_scratch_)};
     const s32 log_host = offset_of(this, &store_log_[0].host);
     const s32 log_size = offset_of(this, &store_log_[0].size);
-    const s32 log_value = offset_of(this, &store_log_[0].value);
     auto write_nz = [&](unsigned g, Reg src) {  // r0 stays zero
         if (g) write(g, src);
     };
     // 64-bit operations are reserved instructions in user and supervisor
     // mode with 32-bit addressing (ops64_enabled()).
+    // What the operations before this one in the block have checked or done
+    // already: nothing that runs in between, short of leaving the block, can
+    // change it. (A handler can, and CTC1 for `trap_off`. An operation that
+    // goes to its handler for one of the FPU's checks may still complete:
+    // see `colds`.)
+    struct Known {
+        bool ops64 = false, mips4 = false, fpu = false, trap_off = false, touched = false;
+        // What jit_pages_[] hold: pages last accessed through these base
+        // registers. `align`: base + offset is a multiple of it.
+        struct Page {
+            unsigned base = 0;  // 0: nothing
+            bool store = false;  // looked up for a store, which allows loads too
+            unsigned align = 1;
+            s32 offset = 0;
+        };
+        std::array<Page, kJitPages> pages{};
+        unsigned next_page = 0;
+    } known;
+    // After an inline operation: base registers it changed.
+    auto note_writes = [&](u32 w) {
+        const u32 writes = jit_writes(w);
+        for (Known::Page& p : known.pages) {
+            if (!p.base || !((writes >> p.base) & 1)) continue;
+            const unsigned opc = w >> 26;
+            if ((opc == 0x09 || opc == 0x19) && f_rs(w) == p.base) p.offset -= static_cast<s16>(w & 0xFFFF);  // moved on a little
+            else p.base = 0;
+        }
+    };
     auto need64 = [&](std::vector<std::size_t>& slow) {
-        if (addr64) return;
+        if (addr64 || known.ops64) return;
+        known.ops64 = true;
         e.mov(rax, m_entry_mode, false);
         e.alu_imm(Alu::Sub, rax, kSupervisor, false);
         e.alu_imm(Alu::Cmp, rax, kUser - kSupervisor, false);
@@ -486,6 +534,8 @@ bool R4000::jit_compile(Block& b) {
     // mode without Status.XX (mips4_enabled()).
     const Mem m_status_top{kCpu, offset_of(this, &status_) + 3};
     auto need_mips4 = [&](std::vector<std::size_t>& slow) {
+        if (known.mips4) return;
+        known.mips4 = true;
         e.mov(rax, m_entry_mode, false);
         e.alu_imm(Alu::Sub, rax, kSupervisor, false);
         e.alu_imm(Alu::Cmp, rax, kUser - kSupervisor, false);
@@ -650,13 +700,21 @@ bool R4000::jit_compile(Block& b) {
     constexpr u32 kCauseMask = 0x0003F000u | kFcrLazyI, kCauseInexact = 0x1000u, kFlagInexact = 0x4u;
     const Mem m_lazy_a{kCpu, offset_of(this, &fp_lazy_a_)}, m_lazy_b{kCpu, offset_of(this, &fp_lazy_b_)},
         m_lazy_c{kCpu, offset_of(this, &fp_lazy_c_)}, m_lazy_w{kCpu, offset_of(this, &fp_lazy_w_)};
-    auto fp_usable = [&](std::vector<std::size_t>& slow) {
+    auto test_usable = [&] {  // ZF: it is
         e.mov(rax, m_status, false);
         e.alu_imm(Alu::And, rax, static_cast<s32>(sr::CU1 | sr::FR), false);
         e.alu_imm(Alu::Cmp, rax, static_cast<s32>(sr::CU1 | (fr ? sr::FR : 0)), false);
+    };
+    auto fp_usable = [&](std::vector<std::size_t>& slow) {
+        if (known.fpu) return;
+        known.fpu = true;
+        test_usable();
         slow.push_back(e.jcc(Cond::Ne));
     };
-    auto touch_ = [&] { e.alu_imm(Alu::Add, m_change_epoch, 1); };
+    auto touch_ = [&] {  // (only whether anything did between two visits to a loop's branch matters)
+        if (!known.touched) e.alu_imm(Alu::Add, m_change_epoch, 1);
+        known.touched = true;
+    };
     // `r` holds a zero or a normal number (else slow); rcx is clobbered.
     auto fp_ordinary = [&](Reg r, bool dbl, std::vector<std::size_t>& slow) {
         e.mov(rcx, r);
@@ -695,6 +753,8 @@ bool R4000::jit_compile(Block& b) {
     };
     auto fp_commit_exact = [&] { e.alu_imm(Alu::And, m_fcr31, static_cast<s32>(~kCauseMask), false); };
     auto fp_trap_off = [&](std::vector<std::size_t>& slow) {  // the inexact trap off (any rounding)
+        if (known.trap_off) return;
+        known.trap_off = true;
         e.test8_imm(m_fcr31, 0x80);
         slow.push_back(e.jcc(Cond::Ne));
     };
@@ -794,6 +854,7 @@ bool R4000::jit_compile(Block& b) {
                 return true;
             case 0x06:  // CTC1: FCR31 written, unless that raises an exception
                 fp_usable(slow);
+                known.trap_off = false;
                 if (fs == 31) {
                     ensure(ft);
                     read(rax, ft, false);
@@ -1387,7 +1448,195 @@ bool R4000::jit_compile(Block& b) {
         }
         return false;
     };
-    auto emit_memory = [&](u32 w, std::vector<std::size_t>& slow) -> bool {
+    // Moves to and from the CP0 registers a TLB refill, an interrupt or a
+    // system call goes through, where they do nothing the run loops would
+    // have to look at (see execute_cop0()). In kernel mode only.
+    auto emit_cop0 = [&](u32 w, std::vector<std::size_t>& slow) -> bool {
+        if ((w >> 26) != 0x10) return false;
+        const unsigned rs = f_rs(w), rt = f_rt(w), reg = f_rd(w);
+        auto kernel = [&] {
+            e.mov(rax, m_entry_mode, false);
+            e.alu_imm(Alu::Sub, rax, kSupervisor, false);
+            e.alu_imm(Alu::Cmp, rax, kUser - kSupervisor, false);
+            slow.push_back(e.jcc(Cond::Be));
+        };
+        if (rs <= 0x01) {  // MFC0, DMFC0
+            const u32* r32 = nullptr;
+            const u64* r64 = nullptr;
+            switch (reg) {
+                case cop0::Index: r32 = &index_; break;
+                case cop0::EntryLo0: r64 = &entrylo0_; break;
+                case cop0::EntryLo1: r64 = &entrylo1_; break;
+                case cop0::Context: r64 = &context_; break;
+                case cop0::PageMask: r32 = &pagemask_; break;
+                case cop0::BadVAddr: r64 = &badvaddr_; break;
+                case cop0::EntryHi: r64 = &entryhi_; break;
+                case cop0::Status: r32 = &status_; break;
+                case cop0::Cause: r32 = &cause_; break;
+                case cop0::EPC: r64 = &epc_; break;
+                case cop0::PRId: r32 = &prid_; break;
+                case cop0::Config: r32 = &config_; break;
+                case cop0::XContext: r64 = &xcontext_; break;
+                case cop0::ErrorEPC: r64 = &errorepc_; break;
+                default: return false;
+            }
+            kernel();
+            const Mem m{kCpu, r32 ? offset_of(this, r32) : offset_of(this, r64)};
+            if (rs == 0x00) e.movsxd(rax, m);
+            else e.mov(rax, m, r64 != nullptr);
+            write_nz(rt, rax);
+            return true;
+        }
+        if (rs != 0x04 && rs != 0x05) return false;  // MTC0, DMTC0
+        auto value = [&] {  // into rax
+            kernel();
+            ensure(rt);
+            if (rs == 0x04) movsxd_g(rax, rt);
+            else read(rax, rt);
+        };
+        switch (reg) {
+            case cop0::EntryLo0:
+            case cop0::EntryLo1:
+                value();
+                e.alu(Alu::And, rax, Mem{kCpu, offset_of(this, &entrylo_mask_)});
+                e.mov(Mem{kCpu, offset_of(this, reg == cop0::EntryLo0 ? &entrylo0_ : &entrylo1_)}, rax);
+                break;
+            case cop0::EPC:
+                value();
+                e.mov(Mem{kCpu, offset_of(this, &epc_)}, rax);
+                break;
+            case cop0::Index: {
+                const Mem m{kCpu, offset_of(this, &index_)};
+                value();
+                e.alu_imm(Alu::And, rax, 0x3F, false);
+                e.mov(rcx, m, false);
+                e.alu_imm(Alu::And, rcx, static_cast<s32>(0x80000000u), false);
+                e.alu(Alu::Or, rax, rcx, false);
+                e.mov(m, rax, false);
+                break;
+            }
+            case cop0::EntryHi: {  // the same address space: translations stay as they are
+                const Mem m{kCpu, offset_of(this, &entryhi_)};
+                value();
+                e.alu(Alu::And, rax, Mem{kCpu, offset_of(this, &entryhi_mask_)});
+                e.mov(rcx, rax);
+                e.alu(Alu::Xor, rcx, m);
+                e.test_imm(rcx, 0xFF);
+                slow.push_back(e.jcc(Cond::Ne));
+                e.mov(m, rax);
+                break;
+            }
+            case cop0::Status: {  // only interrupt enables change, and none is pending with the new ones
+                if (r10k_) return false;  // its performance counters look at every write
+                value();
+                e.mov(rcx, m_status, false);
+                e.alu(Alu::Xor, rcx, rax, false);
+                e.test_imm(rcx, ~(sr::IE | sr::IM_MASK));
+                slow.push_back(e.jcc(Cond::Ne));
+                e.mov(rcx, rax);
+                e.alu_imm(Alu::And, rcx, static_cast<s32>(sr::IE | sr::EXL | sr::ERL), false);
+                e.alu_imm(Alu::Cmp, rcx, static_cast<s32>(sr::IE), false);
+                const std::size_t off = e.jcc(Cond::Ne);
+                e.mov(rcx, rax);
+                e.alu(Alu::And, rcx, Mem{kCpu, offset_of(this, &cause_)}, false);
+                e.test_imm(rcx, sr::IM_MASK);
+                slow.push_back(e.jcc(Cond::Ne));
+                e.bind(off);
+                e.mov(m_status, rax, false);
+                break;
+            }
+            default: return false;
+        }
+        touch_();
+        return true;
+    };
+    // The end of a load from host address p, and of a store to the one in rcx.
+    auto finish_load = [&](u32 w, unsigned size, bool fp, unsigned freg, Mem p) {
+        const unsigned opc = w >> 26, rt = f_rt(w);
+        if (fp) {
+            e.mov(rax, p, size == 8);
+            if (size == 8) e.bswap64(rax);
+            else e.bswap32(rax);
+            fp_write_gpr(freg, size == 8, rax);
+            touch_();
+            return true;
+        }
+        if (rt == 0) return true;  // the access still happens, for its exceptions
+        const Reg d_reg = target(rt);
+        switch (opc) {
+            case 0x20: e.movsx8(d_reg, p); return set(rt, d_reg), true;
+            case 0x24: e.movzx8(d_reg, p); return set(rt, d_reg), true;
+            case 0x21:
+            case 0x25:
+                e.movzx16(rax, p);
+                e.rol16_8(rax);
+                if (opc == 0x21) e.movsx16(rax, rax);
+                else e.movzx16(rax, rax);
+                break;
+            case 0x37:
+                e.mov(d_reg, p);
+                e.bswap64(d_reg);
+                return set(rt, d_reg), true;
+            default:
+                e.mov(rax, p, false);
+                e.bswap32(rax);
+                if (opc == 0x23 || opc == 0x30) {
+                    sext32_to(rt);
+                    return true;
+                }
+                break;  // LWU leaves it zero-extended
+        }
+        write(rt, rax);
+        return true;
+    };
+    auto finish_store = [&](u32 w, unsigned size, bool fp, unsigned freg) {
+        const unsigned opc = w >> 26, rt = f_rt(w);
+        // log_store(), while stores are logged
+        e.cmp8_imm(Mem{kCpu, offset_of(this, &log_stores_)}, 0);
+        const std::size_t unlogged = e.jcc(Cond::E);
+        e.mov(rdx, m_store_count, false);
+        e.alu_imm(Alu::Add, m_store_count, 1);
+        e.alu_imm(Alu::And, rdx, (1u << kStoreLogBits) - 1, false);
+        e.imul_imm(rdx, rdx, static_cast<s32>(sizeof(StoreRec)));
+        e.mov(Mem{kCpu, log_host, rdx}, rcx);
+        e.mov_store_imm32(Mem{kCpu, log_size, rdx}, size);
+        e.bind(unlogged);
+        if (fp) fp_read_gpr(rax, freg, size == 8);
+        else read(rax, rt, size == 8);
+        switch (size) {
+            case 1: e.mov8(Mem{rcx, 0}, rax); break;
+            case 2:
+                e.rol16_8(rax);
+                e.mov16(Mem{rcx, 0}, rax);
+                break;
+            case 8:
+                e.bswap64(rax);
+                e.mov(Mem{rcx, 0}, rax);
+                break;
+            default:
+                e.bswap32(rax);
+                e.mov(Mem{rcx, 0}, rax, false);
+                break;
+        }
+        if (opc == 0x38 && rt) write_imm(rt, 1);
+        if (fp) touch_();
+        return true;
+    };
+    // Whether another access through base register `reg`, for which a page
+    // looked up for a load (or a `store`) will do, follows ops[i].
+    auto page_wanted = [&](const Block& blk, u32 i, unsigned reg, bool store) {
+        for (u32 j = i + 1; j < blk.count; ++j) {
+            const u32 w = blk.ops[j].inst;
+            const unsigned opc = w >> 26;
+            const bool st = opc == 0x28 || opc == 0x29 || opc == 0x2B || opc == 0x3F || opc == 0x39 || opc == 0x3D;
+            const bool ld = opc == 0x20 || opc == 0x21 || (opc >= 0x23 && opc <= 0x25) || opc == 0x27 || opc == 0x37 ||
+                            opc == 0x31 || opc == 0x35;
+            if ((ld || (st && store)) && f_rs(w) == reg) return true;
+            if (((jit_writes(w) >> reg) & 1) && !((opc == 0x09 || opc == 0x19) && f_rs(w) == reg)) return false;
+        }
+        return false;
+    };
+    auto emit_memory = [&](u32 w, const Block& blk, u32 i, std::vector<std::size_t>& slow) -> bool {
         const unsigned opc = w >> 26, rs = f_rs(w), rt = f_rt(w);
         unsigned size;
         bool is_store = false, merge = false, w64 = false, fp = false;
@@ -1419,6 +1668,8 @@ bool R4000::jit_compile(Block& b) {
             case 0x21:
             case 0x25: size = 2; break;  // LH, LHU
             case 0x23: size = 4; break;  // LW
+            case 0x30: size = 4; break;  // LL
+            case 0x38: size = 4, is_store = true; break;  // SC
             case 0x27: size = 4, w64 = true; break;  // LWU
             case 0x37: size = 8, w64 = true; break;  // LD
             case 0x28: size = 1, is_store = true; break;  // SB
@@ -1435,27 +1686,122 @@ bool R4000::jit_compile(Block& b) {
         if (w64) need64(slow);
         if (indexed) need_mips4(slow);
         if (fp) fp_usable(slow);
+        const Mem m_llbit{kCpu, offset_of(this, &llbit_)};
+        if (opc == 0x38) {  // the link gone: the handler
+            e.cmp8_imm(m_llbit, 0);
+            slow.push_back(e.jcc(Cond::E));
+        }
         // Operands are loaded before the paths split, so both agree.
         ensure(rs);
         if (((is_store || merge) && !fp) || indexed) ensure(rt);
         const s32 table = is_store ? kTableBytes : 0;
-        read(rax, rs);
-        if (indexed) alu_g(Alu::Add, rax, rt);
-        else if (w & 0xFFFF) e.alu_imm(Alu::Add, rax, static_cast<s16>(w & 0xFFFF));
+        if (indexed) read(rax, rs), alu_g(Alu::Add, rax, rt);
+        else add_imm(rax, rs, static_cast<s16>(w & 0xFFFF), addr64);
         if (!addr64) e.movsxd(rax, rax);
-        if (size > 1 && !merge) {
+        // An access like those before it: their page's lookup may do.
+        const bool simple = !merge && !indexed && opc != 0x30 && opc != 0x38 && rs != 0;
+        const s32 offset = static_cast<s16>(w & 0xFFFF);
+        Known::Page* near = nullptr;
+        if (simple)
+            for (Known::Page& p : known.pages)
+                if (p.base == rs) near = &p;
+        const bool aligned = near && near->align >= size && ((offset - near->offset) & static_cast<s32>(size - 1)) == 0;
+        if (size > 1 && !merge && !aligned) {
             e.test_imm(rax, size - 1);
             slow.push_back(e.jcc(Cond::Ne));
         }
+        auto page_mem = [&](const Known::Page* p) {
+            const std::size_t k = static_cast<std::size_t>(p - known.pages.data());
+            return std::pair<Mem, Mem>{Mem{kCpu, offset_of(this, &jit_pages_[k].page)}, Mem{kCpu, offset_of(this, &jit_pages_[k].to_host)}};
+        };
+        if (near && (near->store || !is_store)) {
+            const auto [m_page, m_to_host] = page_mem(near);
+            e.mov(rcx, rax);
+            e.alu_imm(Alu::And, rcx, -0x1000);
+            e.alu(Alu::Cmp, rcx, m_page);
+            // Another page after all: the whole lookup, out of line, which
+            // leaves the host address in rax too.
+            alt_paths.push_back({{e.jcc(Cond::Ne)},
+                                 [this, &e, table, is_store, m_asid_tag](std::vector<std::size_t>& s) {
+                                     e.mov(rcx, rax);
+                                     e.mov32(rdx, rax);
+                                     e.shift_imm(Shift::Shr, rcx, 12, true);
+                                     e.shift_imm(Shift::Shr, rdx, 7, false);
+                                     e.alu(Alu::Or, rcx, m_asid_tag);
+                                     e.alu_imm(Alu::And, rdx, (kFastEntries - 1) << 5, false);
+                                     auto entry = [&](std::size_t field) { return Mem{kTlb, table + static_cast<s32>(field), rdx}; };
+                                     e.alu(Alu::Cmp, rcx, entry(offsetof(FastEntry, tag)));
+                                     s.push_back(e.jcc(Cond::Ne));
+                                     e.alu_imm(Alu::And, rax, 0xFFF, false);
+                                     e.mov(rcx, entry(offsetof(FastEntry, host)));
+                                     e.test(rcx, rcx);
+                                     s.push_back(e.jcc(Cond::E));
+                                     if (is_store) {
+                                         e.mov(rdx, entry(offsetof(FastEntry, code)));
+                                         e.cmp8_imm(Mem{rdx, 0}, 0);
+                                         s.push_back(e.jcc(Cond::Ne));
+                                     }
+                                     e.alu(Alu::Add, rax, rcx);
+                                 },
+                                 0});
+            e.alu(Alu::Add, rax, m_to_host);
+            alt_paths.back().join = e.size();
+            if (!aligned && size > near->align) near->align = size, near->offset = offset;
+            if (is_store) {
+                e.mov(rcx, rax);
+                return finish_store(w, size, fp, freg);
+            }
+            return finish_load(w, size, fp, freg, Mem{rax, 0});
+        }
+        // A lookup worth keeping?
+        Known::Page* keep = nullptr;
+        if (simple && page_wanted(blk, i, rs, is_store)) {
+            keep = near ? near : &known.pages[known.next_page++ % kJitPages];
+            if (!near || !aligned) *keep = Known::Page{rs, is_store, size, offset};
+            keep->store = is_store;
+        }
         e.mov(rcx, rax);
+        e.mov32(rdx, rax);
         e.shift_imm(Shift::Shr, rcx, 12, true);  // tag
-        e.mov(rdx, rcx);
+        e.shift_imm(Shift::Shr, rdx, 7, false);
         e.alu(Alu::Or, rcx, m_asid_tag);
-        e.alu_imm(Alu::And, rdx, kFastEntries - 1, false);
-        e.shift_imm(Shift::Shl, rdx, 5, false);
-        e.alu(Alu::Add, rdx, kTlb);  // the entry, less `table`
-        e.alu(Alu::Cmp, rcx, Mem{rdx, table + static_cast<s32>(offsetof(FastEntry, tag))});
+        static_assert(sizeof(FastEntry) == 1 << 5);
+        e.alu_imm(Alu::And, rdx, (kFastEntries - 1) << 5, false);
+        auto entry = [&](std::size_t field) { return Mem{kTlb, table + static_cast<s32>(field), rdx}; };
+        e.alu(Alu::Cmp, rcx, entry(offsetof(FastEntry, tag)));
         slow.push_back(e.jcc(Cond::Ne));
+        if (keep) {
+            const auto [m_page, m_to_host] = page_mem(keep);
+            const Reg h = is_store ? rcx : rdx;
+            if (is_store) {
+                e.mov(rcx, entry(offsetof(FastEntry, host)));
+                e.test(rcx, rcx);
+                slow.push_back(e.jcc(Cond::E));
+                e.mov(rdx, entry(offsetof(FastEntry, code)));
+                e.cmp8_imm(Mem{rdx, 0}, 0);
+                slow.push_back(e.jcc(Cond::Ne));
+                e.mov(rdx, rax);
+                e.alu_imm(Alu::And, rdx, -0x1000);
+                e.mov(m_page, rdx);
+                e.alu(Alu::Sub, rcx, rdx);
+            } else {
+                e.mov(rdx, entry(offsetof(FastEntry, host)));
+                e.test(rdx, rdx);
+                slow.push_back(e.jcc(Cond::E));
+                e.mov(rcx, rax);
+                e.alu_imm(Alu::And, rcx, -0x1000);
+                e.mov(m_page, rcx);
+                e.alu(Alu::Sub, rdx, rcx);
+            }
+            e.mov(m_to_host, h);
+            if (!is_store) return finish_load(w, size, fp, freg, Mem{rdx, 0, rax});
+            e.alu(Alu::Add, rcx, rax);
+            return finish_store(w, size, fp, freg);
+        }
+        if (opc == 0x30) {  // LL: the address and the physical page, for the link
+            e.mov(m_scratch, rax);
+            e.mov(rcx, entry(offsetof(FastEntry, ppage)));
+        }
         e.alu_imm(Alu::And, rax, 0xFFF, false);
         // Merges: rcx = the shift, 8 * the byte index (counted from the other
         // end for the right-hand forms); rax = offset of the containing unit.
@@ -1467,21 +1813,21 @@ bool R4000::jit_compile(Block& b) {
             e.alu_imm(Alu::And, rax, static_cast<s32>(0xFFF & ~(size - 1)), false);
         };
         if (!is_store) {
-            e.mov(rdx, Mem{rdx, static_cast<s32>(offsetof(FastEntry, host))});
+            e.mov(rdx, entry(offsetof(FastEntry, host)));
             e.test(rdx, rdx);
             slow.push_back(e.jcc(Cond::E));
-            if (merge) merge_shift();
-            e.alu(Alu::Add, rdx, rax);
-            if (fp) {
-                e.mov(rax, Mem{rdx, 0}, size == 8);
-                if (size == 8) e.bswap64(rax);
-                else e.bswap32(rax);
-                fp_write_gpr(freg, size == 8, rax);
-                touch_();
-                return true;
+            if (opc == 0x30) {
+                e.alu(Alu::Add, rcx, rax);
+                e.shift_imm(Shift::Shr, rcx, 4, true);
+                e.mov(Mem{kCpu, offset_of(this, &lladdr_)}, rcx, false);
+                e.mov(rcx, m_scratch);
+                e.mov(Mem{kCpu, offset_of(this, &llvaddr_)}, rcx);
+                e.mov_store_imm8(m_llbit, 1);
             }
+            if (merge) merge_shift(), e.alu(Alu::Add, rdx, rax);
+            const Mem p = merge ? Mem{rdx, 0} : Mem{rdx, 0, rax};
+            if (!merge) return finish_load(w, size, fp, freg, p);
             if (rt == 0) return true;  // the access still happens, for its exceptions
-            const Mem p{rdx, 0};
             if (merge) {
                 const bool d = size == 8;
                 e.mov(rax, p, d);
@@ -1523,38 +1869,12 @@ bool R4000::jit_compile(Block& b) {
                 write(rt, rax);
                 return true;
             }
-            switch (opc) {
-                case 0x20: e.movsx8(rax, p); break;
-                case 0x24: e.movzx8(rax, p); break;
-                case 0x21:
-                case 0x25:
-                    e.movzx16(rax, p);
-                    e.rol16_8(rax);
-                    if (opc == 0x21) e.movsx16(rax, rax);
-                    else e.movzx16(rax, rax);
-                    break;
-                case 0x37:
-                    e.mov(rax, p);
-                    e.bswap64(rax);
-                    break;
-                default:
-                    e.mov(rax, p, false);
-                    e.bswap32(rax);
-                    if (opc == 0x23) {
-                        sext32_to(rt);
-                        return true;
-                    }
-                    break;  // LWU leaves it zero-extended
-            }
-            write(rt, rax);
-            return true;
         }
-        e.mov(rcx, Mem{rdx, table + static_cast<s32>(offsetof(FastEntry, host))});
+        e.mov(rcx, entry(offsetof(FastEntry, host)));
         e.test(rcx, rcx);
         slow.push_back(e.jcc(Cond::E));
-        e.mov(rdx, Mem{rdx, table + static_cast<s32>(offsetof(FastEntry, code))});
-        e.movzx8(rdx, Mem{rdx, 0});
-        e.test(rdx, rdx);
+        e.mov(rdx, entry(offsetof(FastEntry, code)));
+        e.cmp8_imm(Mem{rdx, 0}, 0);
         slow.push_back(e.jcc(Cond::Ne));  // translated code lives in this page
         if (merge) {  // merge_store(): (m & keep) | value, in memory byte order
             const bool d = size == 8;
@@ -1585,39 +1905,7 @@ bool R4000::jit_compile(Block& b) {
             return true;
         }
         e.alu(Alu::Add, rcx, rax);  // the host address
-        // log_store(), while stores are logged
-        e.cmp8_imm(Mem{kCpu, offset_of(this, &log_stores_)}, 0);
-        const std::size_t unlogged = e.jcc(Cond::E);
-        e.mov(rdx, m_store_count);
-        e.mov(rax, rdx);
-        e.alu_imm(Alu::Add, rax, 1);
-        e.mov(m_store_count, rax);
-        e.alu_imm(Alu::And, rdx, (1u << kStoreLogBits) - 1, false);
-        e.imul_imm(rdx, rdx, static_cast<s32>(sizeof(StoreRec)));
-        e.alu(Alu::Add, rdx, kCpu);
-        e.mov(Mem{rdx, log_host}, rcx);
-        e.mov_store_imm32(Mem{rdx, log_size}, size);
-        e.mov_store_imm(Mem{rdx, log_value}, 0);
-        e.bind(unlogged);
-        if (fp) fp_read_gpr(rax, freg, size == 8);
-        else read(rax, rt, size == 8);
-        switch (size) {
-            case 1: e.mov8(Mem{rcx, 0}, rax); break;
-            case 2:
-                e.rol16_8(rax);
-                e.mov16(Mem{rcx, 0}, rax);
-                break;
-            case 8:
-                e.bswap64(rax);
-                e.mov(Mem{rcx, 0}, rax);
-                break;
-            default:
-                e.bswap32(rax);
-                e.mov(Mem{rcx, 0}, rax, false);
-                break;
-        }
-        if (fp) touch_();
-        return true;
+        return finish_store(w, size, fp, freg);
     };
 
     // Register operations, inline; others of the kind call their handler
@@ -1662,8 +1950,7 @@ bool R4000::jit_compile(Block& b) {
             return h;
         };
         auto set_flag = [&](Cond c, unsigned dest) {
-            e.setcc(c, rax);
-            e.movzx8(rax, rax);
+            e.setcc(c, rax);  // (eax is zero)
             write(dest, rax);
         };
         // MTHI, MTLO, MULT(U) and DIV(U) write HI/LO rather than rd.
@@ -1749,6 +2036,22 @@ bool R4000::jit_compile(Block& b) {
                     break;
                 case 0x21:  // ADDU
                 case 0x23:  // SUBU
+                    if (rt == 0 && rs) {  // a move
+                        if (!cached(rd)) {
+                            movsxd_g(rax, rs);
+                            write(rd, rax);
+                        } else {
+                            movsxd_g(host_of[rd], rs);
+                            set(rd, host_of[rd]);
+                        }
+                        break;
+                    }
+                    if (funct == 0x21 && rs && rt && cached(rs) && cached(rt)) {
+                        ensure(rs), ensure(rt);
+                        e.lea(rax, Mem{host_of[rs], 0, host_of[rt]}, false);
+                        alu32_store(rd);
+                        break;
+                    }
                     read(rax, rs, false);
                     alu_g(funct == 0x21 ? Alu::Add : Alu::Sub, rax, rt, false);
                     alu32_store(rd);
@@ -1757,6 +2060,11 @@ bool R4000::jit_compile(Block& b) {
                 case 0x25:  // OR
                 case 0x26:  // XOR
                 case 0x27: {  // NOR
+                    if (funct == 0x25 && rt == 0) {  // a move
+                        read(target(rd), rs);
+                        set(rd, target(rd));
+                        break;
+                    }
                     const Reg r = alu64(funct == 0x24 ? Alu::And : funct == 0x26 ? Alu::Xor : Alu::Or, rd, rs, rt,
                                         true, 0, true);
                     if (funct == 0x27) {
@@ -1771,10 +2079,8 @@ bool R4000::jit_compile(Block& b) {
                 }
                 case 0x2A:  // SLT
                 case 0x2B:  // SLTU
-                    ensure(rt);
-                    read(rcx, rs);
                     e.alu(Alu::Xor, rax, rax, false);
-                    alu_g(Alu::Cmp, rcx, rt);
+                    compare(rs, rt);
                     set_flag(funct == 0x2A ? Cond::L : Cond::B, rd);
                     break;
                 default: done = false; break;
@@ -1782,8 +2088,11 @@ bool R4000::jit_compile(Block& b) {
         } else {
             switch (opc) {
                 case 0x09:  // ADDIU
-                    read(rax, rs, false);
-                    e.alu_imm(Alu::Add, rax, simm, false);
+                    if (rs == 0) {
+                        write_imm(rt, simm);
+                        break;
+                    }
+                    add_imm(rax, rs, simm, false);
                     alu32_store(rt);
                     break;
                 case 0x0A:  // SLTI
@@ -1796,6 +2105,10 @@ bool R4000::jit_compile(Block& b) {
                 case 0x0C:  // ANDI
                 case 0x0D:  // ORI
                 case 0x0E:  // XORI
+                    if (opc != 0x0C && rs == 0) {
+                        write_imm(rt, zimm);
+                        break;
+                    }
                     alu64(opc == 0x0C ? Alu::And : opc == 0x0D ? Alu::Or : Alu::Xor, rt, rs, 0, false, zimm, false);
                     break;
                 case 0x0F: write_imm(rt, static_cast<s32>(static_cast<u32>(zimm) << 16)); break;  // LUI
@@ -1923,9 +2236,11 @@ bool R4000::jit_compile(Block& b) {
                 switch (rt) {
                     case 0x00: case 0x02: kind = kSign, not_taken = Cond::Ge; break;  // BLTZ(L)
                     case 0x01: case 0x03: kind = kSign, not_taken = Cond::L; break;   // BGEZ(L)
+                    case 0x10: case 0x12: kind = kSign, not_taken = Cond::Ge; break;  // BLTZAL(L)
+                    case 0x11: case 0x13: kind = kSign, not_taken = Cond::L; break;   // BGEZAL(L)
                     default: return false;
                 }
-                likely = rt >= 2;
+                likely = (rt & 2) != 0;
                 break;
             case 0x11:  // BC1F, BC1T, BC1FL, BC1TL
                 if (rs != 0x08 || ((rt >> 2) != 0 && !mips4_)) return false;  // condition codes 1-7: R5000
@@ -1968,12 +2283,17 @@ bool R4000::jit_compile(Block& b) {
             e.test8_imm(m, mask);
             to_not_taken = e.jcc(not_taken);
         } else if (kind == kCompare) {
-            read(rcx, rs);
-            alu_g(Alu::Cmp, rcx, rt);
+            compare(rs, rt);
             to_not_taken = e.jcc(not_taken);
         } else if (kind == kSign) {
-            read(rcx, rs);
-            e.test(rcx, rcx);
+            if (opc == 0x01 && (rt & 0x10)) {  // the link, taken or not
+                read(rcx, rs);
+                pc_plus(rax, 4 * i + 8);
+                write(31, rax);
+                e.test(rcx, rcx);
+            } else {
+                compare(rs, 0);
+            }
             to_not_taken = e.jcc(not_taken);
         }
 
@@ -2034,7 +2354,7 @@ bool R4000::jit_compile(Block& b) {
             set_time(i + 1);
             flush(dirty);  // the loop bookkeeping compares registers
             e.mov(kArg1, rcx);  // the target (before rcx may become the first argument)
-            e.mov(kArg0, kCpu);
+            e.lea(kArg0, m_cpu);
             e.mov_imm64(rax, reinterpret_cast<u64>(&R4000::jit_backward_branch));
             e.call(rax);
             e.movzx8(rax, m_idle_ready);
@@ -2112,6 +2432,8 @@ bool R4000::jit_compile(Block& b) {
         std::size_t k = 0;  // in rb[k]
         std::optional<s64> to;  // a delay slot on the way to this pc delta only
         std::vector<AltPath> alts;
+        bool fpu = false, trap_off = false;  // checked by this operation for those after it
+        unsigned pages = 0;                  // bit per jit_pages_[] entry those after it may use
     };
     std::vector<Cold> colds;
     // Each block of the region in turn: its code, then the way out of it,
@@ -2124,6 +2446,7 @@ bool R4000::jit_compile(Block& b) {
         label[k] = k == 0 ? body : e.size();
         for (std::size_t site : to_label[k]) e.bind(site);
         if (k > 0) loaded = alloc, dirty = written;  // as every way in leaves them
+        known = Known{};
         successors.clear();
         synced = true;
         bool last_handler = false;  // the last op ran its handler in the straight line
@@ -2143,6 +2466,7 @@ bool R4000::jit_compile(Block& b) {
             decode(w, plain);
             if (plain) {
                 emit_plain(op);
+                note_writes(w);
                 if (delay_slot && leave) leave_delay_slot(branch_by_handler);
                 synced = delay_slot;
                 return false;
@@ -2151,19 +2475,25 @@ bool R4000::jit_compile(Block& b) {
             // is placed after the region's code, out of the straight line.
             Cold cold;
             cold.dirty_before = dirty;
+            const Known before = known;
             alt_paths.clear();
-            const bool fast = emit_alu(w, cold.slow) || emit_fpu(w, cold.slow) || emit_memory(w, cold.slow);
+            const bool fast = emit_alu(w, cold.slow) || emit_fpu(w, cold.slow) || emit_cop0(w, cold.slow) ||
+                              emit_memory(w, blk, i, cold.slow);
             cold.alts = std::move(alt_paths);
             if (fast) {
                 if (delay_slot && leave) leave_delay_slot(branch_by_handler);
                 cold.i = i, cold.delay_slot = delay_slot, cold.op = &op, cold.loaded_after = loaded, cold.k = k, cold.to = to;
                 cold.resume = e.size();
+                note_writes(w);
+                for (unsigned p = 0; p < kJitPages; ++p) cold.pages |= known.pages[p].base ? 1u << p : 0;
+                cold.fpu = known.fpu && !before.fpu, cold.trap_off = known.trap_off && !before.trap_off;
                 colds.push_back(std::move(cold));
                 synced = delay_slot;
                 return false;
             }
             emit_handler(i, delay_slot, op, dirty);
             loaded = dirty = 0;
+            known = Known{};
             synced = true;
             return true;
         };
@@ -2211,11 +2541,13 @@ bool R4000::jit_compile(Block& b) {
             if (direct.active) {
                 // The delay slot on each path, then straight on.
                 direct.active = false;
+                const Known at_branch = known;
                 const u64 fall = 4 * static_cast<u64>(blk.count);
                 last_handler = emit_op(i, true, direct.taken);
                 link_direct(direct.taken, blk.count, last_handler);
                 e.bind(direct.not_taken);
                 loaded = direct.loaded, dirty = direct.dirty;
+                known = at_branch;
                 if (direct.likely) {
                     link_direct(static_cast<s64>(fall), blk.count - 1, false);
                 } else {
@@ -2237,6 +2569,8 @@ bool R4000::jit_compile(Block& b) {
             if (!delay_slot && is_branch_word(op.inst) && emit_branch(op, i)) {
                 synced = true;
                 branch_by_handler = false;
+                known.touched = false;  // a loop's visit may lie between
+                note_writes(op.inst);
                 continue;
             }
             // A branch run by its handler sets next_delay_, which its delay
@@ -2317,7 +2651,9 @@ bool R4000::jit_compile(Block& b) {
             else to_label[to].push_back(e.jmp());
             e.bind(other);
         }
-        if (!last_handler) {
+        // (With no handler last the flags are clear, as each handler's checks
+        // left them, unless the block ended at a branch.)
+        if (!last_handler && is_branch_word(blk.ops[blk.count - 1].inst)) {
             flag_checks();
             e.mov(rax, m_pc);
         }
@@ -2331,11 +2667,11 @@ bool R4000::jit_compile(Block& b) {
             e.alu(Alu::Cmp, rax, rcx);
             const std::size_t next = e.jcc(Cond::Ne);
             const u8* const host = page_host + static_cast<u32>(static_cast<s64>(page_offset) + delta);
-            e.mov_imm64(rsi, reinterpret_cast<u64>(&blocks_[block_index(host)]));
             e.mov_imm64(rcx, reinterpret_cast<u64>(host));
-            e.alu(Alu::Cmp, rcx, Mem{rsi, static_cast<s32>(offsetof(Block, host))});
+            e.mov_imm64(rsi, reinterpret_cast<u64>(&jit_links_[addr64][block_index(host)]));
+            e.alu(Alu::Cmp, rcx, Mem{rsi, link_key});
             to_finish.push_back(e.jcc(Cond::Ne));
-            e.jmp_abs(jit_enter_stub_[addr64], base);
+            e.jmp(Mem{rsi, link_entry});
             e.bind(next);
         }
         // A jump through a register to a place in the page with no link:
@@ -2347,7 +2683,7 @@ bool R4000::jit_compile(Block& b) {
             e.alu(Alu::Xor, rcx, kPc);
             e.shift_imm(Shift::Shr, rcx, 12, true);
             const std::size_t other_page = e.jcc(Cond::Ne);
-            e.mov(kArg0, kCpu);
+            e.lea(kArg0, m_cpu);
             e.mov_imm64(kArg1, reinterpret_cast<u64>(&blocks_[block_index(blk.host)]));
             e.mov_imm64(kArg2, reinterpret_cast<u64>(&blocks_[block_index(b.host)]));
             e.mov_imm64(rax, reinterpret_cast<u64>(&R4000::jit_jr_miss));
@@ -2387,6 +2723,11 @@ bool R4000::jit_compile(Block& b) {
         if (c.i + 1 == cur->count) {
             if (c.delay_slot) slot_exit_checks(c.i + 1, c.to);
             else exit_checks(c.i);
+        } else {  // the operations after it rely on its checks: leave if they fail
+            for (unsigned p = 0; p < kJitPages; ++p)  // translations may have gone
+                if ((c.pages >> p) & 1) e.mov_store_imm(Mem{kCpu, offset_of(this, &jit_pages_[p].page)}, JitPage::kNone);
+            if (c.fpu) test_usable(), exit_if(Cond::Ne, c.i + 1, 0);
+            if (c.trap_off) e.test8_imm(m_fcr31, 0x80), exit_if(Cond::Ne, c.i + 1, 0);
         }
         restore(c.loaded_after);  // as the inline path leaves them
         e.jmp_to(c.resume);

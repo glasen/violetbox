@@ -366,6 +366,18 @@ private:
         bool hot = false;         // the head of a loop that keeps running: translated as a large region
         DelayLoop delay;          // the block is a delay loop (never translated)
         JitRegion region;
+        // The same for the other addressing mode, if the block runs in both.
+        struct {
+            JitFn code = nullptr;
+            bool region_code = false;
+            JitRegion region;
+        } other;
+        void swap_modes() {
+            std::swap(code, other.code);
+            std::swap(jit_region, other.region_code);
+            std::swap(region, other.region);
+            jit_addr64 = !jit_addr64;
+        }
         const u8* jit_host = nullptr;  // the block the code was translated from (kept when `host` is dropped)
         // Where its jump through a register (JR, JALR) went within the page,
         // seen while it was interpreted: likely successors for a translation.
@@ -384,6 +396,8 @@ private:
         bool self_loop = false;
     };
     static JitPlan jit_plan(const Block& b);
+    // The guest registers an instruction translated inline writes (a mask).
+    static u32 jit_writes(u32 inst);
     // A translation's region: the block and up to kJitRegionBlocks - 1 more
     // of its page that it reaches through branches with a fixed target or
     // by falling through, decoded into `members`; `region` lists them all,
@@ -643,13 +657,34 @@ private:
     const u8* jit_enter_stub_[2]{};
     const u8* jit_lookup_stub_[2]{};
     u32 jit_stub_generation_ = 0;  // the code buffer generation holding them
+    // For each slot of blocks_, what translated code needs to go on into its
+    // block, close together (the blocks are 700 bytes apart, so that looking
+    // there missed the host's caches and TLB): the block's host address while
+    // it has a translation for the addressing mode, and where that starts for
+    // a jump from other translated code.
+    struct JitLink {
+        static constexpr u64 kNone = 2;  // (instructions are 4 bytes)
+        u64 key = kNone;
+        const u8* entry = nullptr;
+    };
+    std::vector<JitLink> jit_links_[2] = {std::vector<JitLink>(1u << kBlockBits), std::vector<JitLink>(1u << kBlockBits)};
+    void jit_publish(const Block& b) {  // whenever a slot's host or code changes
+        const std::size_t slot = static_cast<std::size_t>(&b - blocks_.data());
+        for (const bool other : {false, true}) {
+            const JitFn code = other ? b.other.code : b.code;
+            JitLink& l = jit_links_[b.jit_addr64 != other][slot];
+            if (!b.host || !code) l.key = JitLink::kNone;
+            else l = {reinterpret_cast<uintptr_t>(b.host), reinterpret_cast<const u8*>(code) + jit_link_offset_};
+        }
+    }
     static void jit_backward_branch(R4000* cpu, u64 target) { cpu->backward_branch(target); }
     // Translated code jumped through a register (in `jr`, the slot of the
     // block doing it) to a place in its page it had no link for: learn it,
     // and have the translation (in `head`'s slot) made again to include it.
     static void jit_jr_miss(R4000* cpu, Block* jr, Block* head) {
         if (note_jr(*jr, static_cast<u32>(cpu->pc & 0xFFF)) && head->code && head->jit_host == head->host) {
-            head->code = nullptr;
+            head->code = head->other.code = nullptr;
+            cpu->jit_publish(*head);
             head->jit_host = nullptr;
             head->runs = kJitThreshold - 1;
         }
@@ -682,7 +717,7 @@ private:
     struct StoreRec {
         const u8* host = nullptr;
         unsigned size = 0;
-        u64 value = 0;  // at the end of the iteration (snapshots only)
+        u64 value = 0;  // at the end of the iteration (snapshots only; not set in the log)
     };
     struct LoopEntry {
         u64 branch_pc = ~u64{0};
@@ -706,7 +741,8 @@ private:
     };
     static constexpr unsigned kLoopSnapshots = 8;
     void log_store(const u8* host, unsigned size) {
-        store_log_[store_count_ & ((1u << kStoreLogBits) - 1)] = {host, size, 0};
+        StoreRec& r = store_log_[store_count_ & ((1u << kStoreLogBits) - 1)];
+        r.host = host, r.size = size;
         ++store_count_;
     }
     bool snapshot_matches(const LoopEntry& e, u64 period, unsigned nstores) const;
@@ -727,6 +763,15 @@ private:
     bool idle_skip_ = true;
     u64 change_epoch_ = 0;  // bumped by every side effect
     u64 jit_scratch_ = 0;   // translated code's spill slot
+    // Pages translated code has just looked up, for the next accesses near
+    // them: the virtual page, and what to add to an address in it for the
+    // host's.
+    static constexpr unsigned kJitPages = 4;
+    struct JitPage {
+        static constexpr u64 kNone = 1;
+        u64 page = kNone, to_host = 0;
+    };
+    std::array<JitPage, kJitPages> jit_pages_{};
     // The operands (raw bits) and the instruction of the operation whose
     // Cause.I is pending (see kFcrLazyI).
     u64 fp_lazy_a_ = 0, fp_lazy_b_ = 0, fp_lazy_c_ = 0;
@@ -738,6 +783,7 @@ private:
     u64 store_count_ = 0;
     u64 log_epoch_ = 0;
     bool log_stores_ = false;
+    u64 log_since_fp_ = 0;  // when logging was switched on
     // Fields translated code uses come before the large arrays, so they lie
     // within reach of a single load or store on every host.
     bool idle_ready_ = false;  // confirmed spin: skip once the branch has executed
@@ -775,10 +821,23 @@ private:
     bool llbit_ = false;
     u64 random_base_ = 0;
     std::array<TlbEntry, kTlbEntries> tlb_{};
-    // R10000, where no two entries match the same address: the entry that
-    // last matched in each 8 KiB pair of pages (hashed), tried first.
+    // Finding the entry for an address without going through all of them:
+    // for each 8 KiB pair of pages (hashed) how many entries of 4 KiB pages
+    // there are and which one was used last, and the entries of larger pages.
     static constexpr unsigned kTlbHints = 1024;
-    std::array<u8, kTlbHints> tlb_hint_{};
+    std::array<u8, kTlbHints> tlb_hint_{}, tlb_count_{};
+    u64 tlb_large_ = 0;  // bit per entry
+    void tlb_index(unsigned i, bool add) {  // entry i is about to go, or has come
+        const TlbEntry& e = tlb_[i];
+        if (!e.present) return;
+        const unsigned slot = tlb_hint_slot(e.hi);
+        if (e.mask) tlb_large_ = add ? tlb_large_ | (u64{1} << i) : tlb_large_ & ~(u64{1} << i);
+        else if (add) ++tlb_count_[slot], tlb_hint_[slot] = static_cast<u8>(i);
+        else --tlb_count_[slot];
+    }
+    // The first entry that matches an address in the current address space,
+    // or tlb_entries_.
+    unsigned tlb_find(u64 vaddr) const;
     static unsigned tlb_hint_slot(u64 vaddr) { return static_cast<unsigned>(vaddr >> 13) & (kTlbHints - 1); }
     TlbEntry* tlb_match_ = nullptr;  // the entry the last successful tlb_lookup used; null: unmapped space
 

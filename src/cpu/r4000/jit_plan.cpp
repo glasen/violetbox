@@ -82,7 +82,9 @@ Uses inline_uses(u32 w) {
                 case 0x2B: return {bit(rs) | bit(rt), bit(rd)};
                 default: return {};
             }
-        case 0x01: return (rt < 4 || (rt >= 0x08 && rt <= 0x0E)) ? Uses{bit(rs), 0} : Uses{};
+        case 0x01: return (rt < 4 || (rt >= 0x08 && rt <= 0x0E)) ? Uses{bit(rs), 0}
+                          : rt >= 0x10 && rt < 0x14          ? Uses{bit(rs), bit(31)}
+                                                             : Uses{};
         case 0x03: return {0, bit(31)};
         case 0x04:
         case 0x05:
@@ -102,6 +104,8 @@ Uses inline_uses(u32 w) {
         case 0x0D:
         case 0x0E: return {bit(rs), bit(rt)};
         case 0x0F: return {0, bit(rt)};
+        case 0x10:  // MFC0, DMFC0, MTC0, DMTC0 (x86-64)
+            return rs <= 0x01 ? Uses{0, bit(rt)} : rs == 0x04 || rs == 0x05 ? Uses{bit(rt), 0} : Uses{};
         case 0x11:  // MFC1, DMFC1, CFC1, MTC1, DMTC1, CTC1; MOVZ.fmt, MOVN.fmt read rt
             if (rs == 0x00 || rs == 0x01 || rs == 0x02) return {0, bit(rt)};
             if (rs == 0x04 || rs == 0x05 || rs == 0x06) return {bit(rt), 0};
@@ -109,6 +113,8 @@ Uses inline_uses(u32 w) {
             return {};
         case 0x13:  // COP1X indexed loads and stores: base + index
             return (w & 0x36) == 0 ? Uses{bit(rs) | bit(rt), 0} : Uses{};
+        case 0x30: return {bit(rs), bit(rt)};            // LL (x86-64)
+        case 0x38: return {bit(rs) | bit(rt), bit(rt)};  // SC (x86-64)
         case 0x20:
         case 0x21:
         case 0x23:
@@ -145,6 +151,8 @@ bool branch_offset(u32 w, s64& delta) {
 }
 
 }  // namespace
+
+u32 R4000::jit_writes(u32 inst) { return inline_uses(inst).writes; }
 
 R4000::JitPlan R4000::jit_plan(const Block& b) { return jit_plan(std::vector<const Block*>{&b}); }
 

@@ -804,6 +804,227 @@ TEST(cpu_block_cache_and_jit_match_interpreter_on_random_programs_across_pages) 
     check_random_programs(60, 1500, 0x1E00);
 }
 
+// Kernel code: moves to and from CP0 with software interrupts coming and
+// going, the FPU's register mode changing under FPU operations, LL and SC,
+// and branches that link.
+TEST(cpu_block_cache_and_jit_match_interpreter_on_random_kernel_programs) {
+    constexpr u64 kData = 0x10000;
+    constexpr unsigned kLength = 300;
+    unsigned interrupts = 0;
+    for (u32 seed = 1; seed <= 100; ++seed) {
+        u64 x = seed * 0x9E3779B97F4A7C15ull + 1;
+        auto rnd = [&](u32 n) {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            return static_cast<u32>(x % n);
+        };
+        // s0: the data, s1: the loop counter, s3-s7: values for Status and Cause
+        auto src = [&] { return rnd(16); };
+        auto dst = [&] { return rnd(3) ? 1 + rnd(15) : 31; };
+        static constexpr unsigned kRead[] = {cop0::Index, cop0::EntryLo0, cop0::EntryLo1, cop0::Context, cop0::PageMask,
+                                             cop0::BadVAddr, cop0::EntryHi, cop0::Status, cop0::Cause, cop0::EPC,
+                                             cop0::PRId, cop0::Config, cop0::XContext, cop0::ErrorEPC, cop0::Count,
+                                             cop0::LLAddr, cop0::Random};
+        static constexpr unsigned kWrite[] = {cop0::Index, cop0::EntryLo0, cop0::EntryLo1, cop0::EPC, cop0::EntryHi, cop0::Context};
+        const u32 dmove = 1u << 21;  // MFC0, MTC0 to DMFC0, DMTC0
+        std::vector<u32> prog{ADDIU(s1, zero, 24)};
+        while (prog.size() + 14 < kLength) {
+            switch (rnd(9)) {
+                case 0:
+                case 1: prog.push_back(MFC0(rnd(12) ? dst() : 0u, kRead[rnd(std::size(kRead))]) | (rnd(2) ? dmove : 0)); break;
+                case 2: prog.push_back(MTC0(src(), kWrite[rnd(std::size(kWrite))]) | (rnd(2) ? dmove : 0)); break;
+                case 3: prog.push_back(MTC0(s3 + rnd(3), cop0::Status) | (rnd(4) ? 0 : dmove)); break;
+                case 4: prog.push_back(MTC0(rnd(3) ? s7 : 0u, cop0::Cause)); break;
+                case 5: {
+                    const s32 at = static_cast<s32>(rnd(64) * 4);
+                    if (rnd(3)) prog.push_back(I(0x30, s0, dst(), at));          // LL
+                    if (rnd(3)) prog.push_back(I(0x0D, src(), dst(), 0x55));
+                    if (rnd(3)) prog.push_back(I(0x38, s0, dst(), at));          // SC
+                    break;
+                }
+                case 6: {  // BLTZAL, BGEZAL, BLTZALL, BGEZALL
+                    prog.push_back(I(0x01, src(), 0x10 + rnd(4), static_cast<s32>(1 + rnd(5))));
+                    prog.push_back(rnd(2) ? MFC0(dst(), kRead[rnd(std::size(kRead))]) : I(0x09, src(), dst(), 3));
+                    break;
+                }
+                case 7: {  // FPU, in either register mode
+                    prog.push_back((0x11u << 26) | (rnd(2) ? 0x00u : 0x04u) << 21 | dst() << 16 | rnd(16) << 11);  // MFC1, MTC1
+                    prog.push_back((0x11u << 26) | 0x10u << 21 | rnd(16) << 16 | rnd(16) << 11 | rnd(16) << 6);  // ADD.S
+                    prog.push_back((0x11u << 26) | 0x11u << 21 | (2 * rnd(8)) << 11 | (2 * rnd(8)) << 6 | 0x06);                // MOV.D
+                    break;
+                }
+                default: prog.push_back(rnd(2) ? R(0x25, src(), src(), dst()) : I(0x09, src(), dst(), static_cast<s32>(rnd(4096)))); break;
+            }
+        }
+        while (prog.size() < kLength - 10) prog.push_back(NOP);
+        for (const unsigned a : {s4, s6}) {  // another register mode and another interrupt each time round
+            prog.push_back(R(0x26, a, a + 1, a));
+            prog.push_back(R(0x26, a, a + 1, a + 1));
+            prog.push_back(R(0x26, a, a + 1, a));
+        }
+        prog.push_back(ADDIU(s1, s1, -1));
+        prog.push_back(BNE(s1, zero, 1 - static_cast<s32>(prog.size() + 1)));
+        prog.push_back(NOP);
+        prog.push_back(BEQ(zero, zero, -1));
+        prog.push_back(NOP);
+        struct State {
+            CpuState cpu;
+            std::array<u64, 32> cp0{};
+            bool operator==(const State&) const = default;
+        };
+        auto run = [&](Engine engine) {
+            Rig t;
+            use_engine(t, engine);
+            t.cpu.set_idle_skip(false);
+            for (unsigned i = 1; i < 16; ++i) t.cpu.gpr[i] = i * 0x0123456789ABCDEFull * seed;
+            t.cpu.gpr[s0] = 0xFFFFFFFF80000000ull + kData;
+            t.cpu.gpr[s3] = sr::CU1 | sr::IE | sr::IM_MASK;
+            t.cpu.gpr[s4] = sr::CU1 | sr::IM_MASK;
+            t.cpu.gpr[s5] = sr::CU1 | sr::FR | sr::IE | (1u << 8);
+            t.cpu.gpr[s6] = 0x100;  // a software interrupt
+            t.cpu.gpr[s7] = 0x200;
+            for (u64 a = 0; a < 0x100; a += 4) t.w32(kData + a, static_cast<u32>(a * 0x01010101u ^ seed));
+            for (u32 i = 0; i < prog.size(); ++i) t.w32(0x1000 + 4 * i, prog[i]);
+            // Exceptions: counted in k1, software interrupts cleared; after
+            // anything else but an interrupt, on after the instruction.
+            t.load({MFC0(k0, cop0::Cause), ADDIU(k1, k1, 1), ANDI(k0, k0, 0x7C), BEQ(k0, zero, 4), NOP, MFC0(k0, cop0::EPC),
+                    ADDIU(k0, k0, 4), MTC0(k0, cop0::EPC), MTC0(zero, cop0::Cause), ERET},
+                   0x180);
+            t.cpu.cp0_write(cop0::Status, sr::CU1);
+            t.cpu.set_pc(0xFFFFFFFF80001000ull);
+            t.cpu.run_until(60000);
+            State s{capture(t, kData, 0x100)};
+            for (unsigned r = 0; r < 32; ++r) s.cp0[r] = t.cpu.cp0_read(r);
+            return s;
+        };
+        const State reference = run(Engine::Interpreter);
+        interrupts += static_cast<unsigned>(reference.cpu.gpr[k1]);
+        if (!(run(Engine::Blocks) == reference) || !(run(Engine::Jit) == reference)) {
+            CHECK_EQ(seed, 0u);  // report the failing seed
+            break;
+        }
+    }
+    CHECK(interrupts > 1000);
+}
+
+// Runs of accesses through the same few base registers, around the borders of
+// mapped pages: some pages read-only or missing, some addresses misaligned,
+// the bases moving and the TLB entries changing in between.
+TEST(cpu_block_cache_and_jit_match_interpreter_on_random_mapped_accesses) {
+    constexpr u64 kData = 0x10000;  // eight frames, also the virtual address
+    constexpr unsigned kLength = 300;
+    u64 faults = 0;
+    for (u32 seed = 1; seed <= 200; ++seed) {
+        u64 x = seed * 0x9E3779B97F4A7C15ull + 1;
+        auto rnd = [&](u32 n) {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            return static_cast<u32>(x % n);
+        };
+        auto lo = [&] { return ((0x10u + rnd(8)) << 6) | (3u << 3) | (rnd(4) ? 4u : 0u) | (rnd(8) ? 2u : 0u) | 1u; };
+        auto val = [&] { return t0 + rnd(8); };
+        std::vector<u32> prog{ADDIU(s4, zero, 24)};
+        auto set_base = [&](unsigned r) {
+            prog.push_back(LUI(r, 1));
+            prog.push_back(ORI(r, r, 0x1000 * (1 + rnd(7)) - 0x20 + 8 * rnd(8)));
+        };
+        auto map = [&](unsigned pair) {
+            prog.push_back(ADDIU(at, zero, static_cast<s32>(pair)));
+            prog.push_back(MTC0(at, cop0::Index));
+            prog.push_back(LUI(at, 1));
+            prog.push_back(ORI(at, at, 0x2000 * pair));
+            prog.push_back(MTC0(at, cop0::EntryHi));
+            prog.push_back(ORI(at, zero, lo()));
+            prog.push_back(MTC0(at, cop0::EntryLo0));
+            prog.push_back(ORI(at, zero, lo()));
+            prog.push_back(MTC0(at, cop0::EntryLo1));
+            prog.push_back(TLBWI);
+        };
+        for (unsigned r = s0; r < s4; ++r) set_base(r);
+        for (unsigned pair = 0; pair < 4; ++pair) map(pair);
+        static constexpr struct {
+            unsigned op, size;
+        } kAccess[] = {{0x20, 1}, {0x24, 1}, {0x21, 2}, {0x25, 2}, {0x23, 4}, {0x27, 4}, {0x37, 8}, {0x31, 4}, {0x35, 8}, {0x22, 1},
+                       {0x26, 1}, {0x28, 1}, {0x29, 2}, {0x2B, 4}, {0x2B, 4}, {0x3F, 8}, {0x3F, 8}, {0x39, 4}, {0x3D, 8}, {0x2A, 1}};
+        while (prog.size() + 24 < kLength) {
+            const unsigned base = s0 + rnd(rnd(3) ? 2 : 4);
+            const u32 what = rnd(40);
+            if (what < 30) {
+                const auto a = kAccess[rnd(std::size(kAccess))];
+                const s32 off = static_cast<s32>(a.size * rnd(64 / a.size)) - 32 + (rnd(30) ? 0 : 1);
+                const bool fp = a.op == 0x31 || a.op == 0x35 || a.op == 0x39 || a.op == 0x3D;
+                prog.push_back(I(a.op, base, fp ? 2 * rnd(8) : a.op < 0x28 && !rnd(60) ? base : val(), off));
+            } else if (what < 34) {
+                prog.push_back(I(rnd(2) ? 0x09 : 0x19, base, base, rnd(10) ? 8 * (static_cast<s32>(rnd(9)) - 4) : 4));
+            } else if (what < 35) {
+                prog.push_back(I(0x01, val(), 0x10 + rnd(4), static_cast<s32>(1 + rnd(5))));  // a linked branch
+                prog.push_back(I(0x23, base, val(), 0));
+            } else if (what < 37) {
+                prog.push_back(BNE(val(), val(), static_cast<s32>(1 + rnd(5))));
+                prog.push_back(I(rnd(2) ? 0x2B : 0x23, base, val(), 4));
+            } else if (what < 38) {
+                if (rnd(2)) map(rnd(4));
+                else prog.push_back(I(rnd(2) ? 0x0D : 0x0E, base, base, 1 << rnd(3)));  // misaligned, or aligned again
+            } else {
+                set_base(base);
+            }
+        }
+        while (prog.size() < kLength - 4) prog.push_back(NOP);
+        prog.push_back(ADDIU(s4, s4, -1));
+        prog.push_back(BNE(s4, zero, 1 - static_cast<s32>(prog.size() + 1)));
+        prog.push_back(NOP);
+        prog.push_back(BEQ(zero, zero, -1));
+        prog.push_back(NOP);
+        auto run = [&](Engine engine) {
+            Rig t;
+            use_engine(t, engine);
+            t.cpu.set_idle_skip(false);
+            for (unsigned i = 1; i < 16; ++i) t.cpu.gpr[i] = i * 0x0123456789ABCDEFull * seed;
+            for (u64 a = 0; a < 0x8000; a += 4) t.w32(kData + a, static_cast<u32>(a * 0x01010101u ^ seed));
+            for (u32 i = 0; i < prog.size(); ++i) t.w32(0x1000 + 4 * i, prog[i]);
+            // Refused accesses are counted in k1 and skipped.
+            for (const u64 vector : {0x000, 0x080, 0x180})
+                t.load({MFC0(k0, cop0::EPC), ADDIU(k1, k1, 1), ADDIU(k0, k0, 4), MTC0(k0, cop0::EPC), ERET}, vector);
+            t.cpu.cp0_write(cop0::Status, sr::CU1 | sr::FR);
+            t.cpu.set_pc(0xFFFFFFFF80001000ull);
+            t.cpu.run_until(40000);
+            return capture(t, kData, 0x8000);
+        };
+        const CpuState reference = run(Engine::Interpreter);
+        faults += reference.gpr[k1];
+        if (!(run(Engine::Blocks) == reference) || !(run(Engine::Jit) == reference)) {
+            CHECK_EQ(seed, 0u);  // report the failing seed
+            break;
+        }
+    }
+    CHECK(faults > 1000);
+}
+
+// The same moves in user mode, where each is refused.
+TEST(cpu_jit_refuses_cp0_moves_in_user_mode) {
+    for (const bool refused : {true, false}) {
+        Rig t;
+        use_engine(t, Engine::Jit);
+        t.cpu.cp0_write(cop0::EntryHi, 0x10000);
+        t.cpu.cp0_write(cop0::EntryLo0, (0x4u << 6) | (3u << 3) | 7u);
+        t.cpu.cp0_write(cop0::EntryLo1, (0x5u << 6) | (3u << 3) | 7u);
+        t.load({TLBWI});
+        t.steps(1);
+        t.load({MFC0(t0, cop0::PRId), ADDIU(t1, t1, 1), MTC0(t1, cop0::EntryLo0), BNE(t1, t2, -4), NOP, BEQ(zero, zero, -1), NOP}, 0x4000);
+        t.load({MFC0(k0, cop0::EPC), ADDIU(k1, k1, 1), ADDIU(k0, k0, 4), MTC0(k0, cop0::EPC), ERET}, 0x180);
+        t.cpu.gpr[t2] = 100;
+        t.cpu.cp0_write(cop0::Status, (2u << 3) | (refused ? 0 : sr::CU0));
+        t.cpu.set_pc(0x10000);
+        t.cpu.run_until(20000);
+        CHECK_EQ(t.cpu.gpr[t1], 100u);
+        CHECK_EQ(t.cpu.gpr[k1], refused ? 200u : 0u);
+        CHECK_EQ(t.cpu.gpr[t0], refused ? 0u : t.cpu.cp0_read(cop0::PRId));
+        CHECK_EQ(t.cpu.cp0_read(cop0::EntryLo0), refused ? (0x4u << 6) | (3u << 3) | 7u : 100u);
+    }
+}
+
 TEST(cpu_block_cache_and_jit_match_interpreter_on_random_mips4_programs) {
     check_random_programs(150, 600, 0x1000, true);
 }
