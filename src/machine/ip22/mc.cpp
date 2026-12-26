@@ -251,6 +251,10 @@ u32 Mc::read_reg(u32 reg) {
         case kDmaStart: return 0;
         case kDmaRun: return dma_run_;
         default: {
+            // IRIX reads the TLB back to find the page table of a page a
+            // transfer stopped at, marks the page valid there and restarts.
+            if (reg >= kDmaTlbHi0 && reg < kDmaTlbHi0 + 0x40 && ((reg - kDmaTlbHi0) & 7) == 0)
+                return ((reg - kDmaTlbHi0) & 8 ? dma_tlb_lo_ : dma_tlb_hi_)[(reg - kDmaTlbHi0) >> 4];
             const auto it = regs_.find(reg);
             if (it == regs_.end()) {
                 SG_LOG(Debug, "mc", "read of unknown register +%05x", reg);

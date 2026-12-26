@@ -1296,6 +1296,46 @@ TEST(ip22_mc_dma_tlb_miss_faults_and_resumes) {
     CHECK_EQ(t.r32(kPage + 8), 0u);
 }
 
+// As IRIX's vdma_fault(): a page whose valid bit is off (the pager clears it
+// to see which pages are in use) stops the transfer; the handler finds the
+// page table through the DMA TLB's registers, sets the bit and restarts.
+TEST(ip22_mc_dma_page_fault_is_serviced_through_the_tlb_registers) {
+    IndyRig t;
+    t.w32(kMcMemCfg0, (0x2000u | 0x0F00u | 0x20u) << 16);  // 64 MiB at 0x08000000
+    constexpr u32 kMc = 0x1FA00000, kVirt = 0x10000000, kTable = 0x08300000, kPage = 0x08200000;
+    for (u32 i = 0; i < 4; ++i) {
+        t.w32(kMc + 0x184 + i * 0x10, i == 2 ? kVirt : 0);
+        t.w32(kMc + 0x18C + i * 0x10, i == 2 ? ((kTable >> 12) << 6) | 2 : 0);
+    }
+    t.w32(kTable, ((kPage >> 12) << 6) | 6);
+    t.w32(kTable + 4, (((kPage + 0x1000) >> 12) << 6) | 4);  // not valid
+    t.w32(kMc + 0x164, 0);
+    t.w32(kMc + 0x16C, 0x100 | 0x0C);     // translate, 4 KiB pages
+    t.w32(kMc + 0x2034, 0x5A);            // fill, increment, to memory
+    t.w32(kMc + 0x2004, kVirt + 0xF00);
+    t.w32(kMc + 0x2014, (4 << 16) | 0x80);  // the third line begins on the second page
+    t.w32(kMc + 0x201C, 1 << 16);
+    t.w32(kMc + 0x202C, 0x12345678);
+    t.m.run(100000);
+    CHECK_EQ(t.r32(kMc + 0x204C) & 0x4F, 1u);  // stopped: page fault
+    const u32 at = t.r32(kMc + 0x2004);
+    CHECK_EQ(at, kVirt + 0x1000);
+    unsigned found = 4;
+    for (unsigned i = 0; i < 4; ++i)
+        if (t.r32(kMc + 0x184 + i * 0x10) == (at & 0xFFC00000u) && (t.r32(kMc + 0x18C + i * 0x10) & 2)) found = i;
+    CHECK_EQ(found, 2u);
+    const u32 table = (t.r32(kMc + 0x18C + 2 * 0x10) & ~2u) << 6;
+    CHECK_EQ(table, kTable);
+    t.w32(kTable + 4, t.r32(kTable + 4) | 2);
+    t.w32(kMc + 0x164, 0);
+    t.w32(kMc + 0x2044, 1);
+    t.m.run(100000);
+    CHECK_EQ(t.r32(kMc + 0x204C) & 0x4F, 8u);  // done
+    CHECK_EQ(t.r32(kPage + 0xF00), 0x12345678u);
+    CHECK_EQ(t.r32(kPage + 0x10FC), 0x12345678u);
+    CHECK_EQ(t.r32(kPage + 0x1100), 0u);
+}
+
 // With fast I/O the DMA engine fills memory 32 times as fast: 2 MiB, a
 // quarter of a million 64-bit words, take that many bus clocks otherwise.
 TEST(ip22_mc_dma_fast_io_fills_memory_faster) {
