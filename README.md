@@ -471,9 +471,15 @@ each (their `dist`, and `stand` from the Installation Tools), here
    ```
 2. Choose *Install System Software*, then *Remote Directory*, with
    `10.0.2.2` as the host and `/disc1/dist` as the directory.
-3. The installer asks for the machine's network address: `10.0.2.15`,
-   netmask `255.255.255.0`. In `inst`, open each of the other distributions
-   with `from 10.0.2.2:/disc2/dist` and so on; then select and `go`.
+3. On a new disk the installer offers to make a file system: answer `yes`,
+   then `y`, and 4096 for the block size. It then asks for the machine's
+   network address: `10.0.2.15`, netmask `255.255.255.0`.
+4. In `inst`, open the distributions with `from 10.0.2.2:/disc1/dist`,
+   `from 10.0.2.2:/disc2/dist` and so on. For a standard system:
+   `keep *`, `install standard`, then `conflicts` until there are none, and
+   `go`. IRIX 6.5's SNMP package reports that `/etc/init.d/snmp` is not
+   found on a new disk; choose `continue`.
+5. `quit`, and let it restart the system.
 
 IRIX's installer has no NFS client (it is a product of its own), so it reads
 the distributions through `rsh`, as it does from a real server.

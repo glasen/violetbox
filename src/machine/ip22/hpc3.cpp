@@ -919,6 +919,10 @@ void Hpc3::write_word(u32 offset, u32 value) {
     if (offset < kPbusDmaEnd) return pbus_write(offset, value);
     if (offset >= kScsiRegs && offset < kScsiRegsEnd) return scsi_write((offset - kScsiRegs) / 0x2000, offset & 0x1FFF, value);
     if (offset >= kEnetStart && offset < kEnetEnd) return enet_write(offset, value);
+    // Drivers set these two along with NDBP when they start a chain, and the
+    // PROMs' take the address to go on from out of them.
+    if (offset == kEnetTxCurDesc) return void(enet_tx_.cdp = value);
+    if (offset == kEnetTxPrevDesc) return void(enet_tx_.pdp = value);
     if (offset >= kSeeqWindow && offset < kSeeqWindowEnd) return seeq_.write((offset - kSeeqWindow) >> 2, static_cast<u8>(value));
     if (offset >= kHal2Window && offset < kHal2WindowEnd) return hal2_.write(offset - kHal2Window, value);
     if (offset >= kPbusDmaCfg && offset < kPbusDmaCfg + kPbusChannels * kPbusDmaCfgStride) {

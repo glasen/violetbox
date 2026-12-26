@@ -858,6 +858,25 @@ TEST(ip22_ethernet_says_which_packets_have_been_sent) {
     CHECK_EQ(t.r32(kEnetTxNdbp), kDesc + 96);  // past the last piece
 }
 
+// The PROMs' driver points the current and the previous packet's registers at
+// its first descriptor beforehand, and starts from what it reads there.
+TEST(ip22_ethernet_current_packet_can_be_set) {
+    EnetRig t;
+    constexpr u32 kDesc = 0x08200000, kCur = 0x1FB9A000, kPrev = 0x1FB9A004;
+    for (u32 reg : {kEnetTxNdbp, kCur, kPrev}) t.w32(reg, kDesc);
+    CHECK_EQ(t.r32(kCur), kDesc);
+    CHECK_EQ(t.r32(kPrev), kDesc);
+    t.w32(kDesc + 0, 0x08201000);
+    t.w32(kDesc + 4, kEop | kEnd | 64);
+    t.w32(kDesc + 8, kDesc + 16);
+    t.w32(kEnetTxCtrl, 0x200);
+    t.m.run(200000);
+    CHECK_EQ(t.net.sent.size(), 1u);
+    CHECK_EQ(t.r32(kPrev), kDesc);
+    CHECK_EQ(t.r32(kCur), kDesc);
+    CHECK_EQ(t.r32(kEnetTxNdbp), kDesc + 16);
+}
+
 TEST(ip22_ethernet_receives_into_owned_descriptors_only) {
     EnetRig t;
     constexpr u32 kDesc = 0x08300000, kBuf0 = 0x08301000, kBuf1 = 0x08302000, kSize = 1586;

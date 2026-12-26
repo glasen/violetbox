@@ -100,11 +100,12 @@ struct Client {
         return file;
     }
 
-    u32 seq = 5000, ack = 0;
+    u32 seq = 5000, ack = 0, window = 16384;
+    int pause = 0;  // looks at the server, reading nothing, half way through
     bool tcp(u8 flags, const std::string& data = "", u16 from = 1000, u16 to = 514) {
         Frame s(20);
         set(s, 0, from, 2), set(s, 2, to, 2), set(s, 4, seq, 4), set(s, 8, ack, 4), s[12] = 0x50, s[13] = flags;
-        set(s, 14, 16384, 2);
+        set(s, 14, window, 2);
         s.insert(s.end(), data.begin(), data.end());
         seq += static_cast<u32>(data.size()) + (flags & 3 ? 1 : 0);
         return send(6, s);
@@ -126,6 +127,13 @@ struct Client {
         for (int rounds = 0; rounds < 10000; ++rounds) {
             std::vector<Frame> in;
             in.swap(got);
+            if (pause && out.size() > 50000) {
+                window = --pause ? 0 : 16384;
+                now += 500;
+                server.tick(now);
+                tcp(16);
+                continue;
+            }
             if (in.empty()) {
                 now += 500;
                 server.tick(now);
@@ -259,4 +267,11 @@ TEST(install_server_interrupts_a_transfer) {
     }
     CHECK(out.size() > 4 && out.substr(out.size() - 4) == "end\n");
     CHECK(out.size() < 60000);  // of the 100000 in the file
+}
+
+// inst stops reading when it asks something, for as long as the user thinks.
+TEST(install_server_waits_for_the_user) {
+    Client c;
+    c.pause = 2000;  // a quarter of an hour
+    CHECK(c.rsh("cat /dist/sa", "") == std::string(1, '\0') + c.big);
 }

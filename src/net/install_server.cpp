@@ -490,6 +490,9 @@ bool InstallServer::tcp(const u8* p, std::size_t n, s64 now) {
         return true;
     }
     if (flags & kAck) {
+        // It is still there, even if it takes nothing: inst stops reading in
+        // the middle of a file while it waits for an answer from the user.
+        if (c.open) c.tries = 0;
         if (!c.open && ack == c.nxt) c.open = true, c.una = ack, c.moved = now;
         else if (c.open) {
             const u32 room = static_cast<u32>(c.out.size()) + (c.close_after ? 1u : 0u);
