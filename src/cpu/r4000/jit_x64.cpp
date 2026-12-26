@@ -515,7 +515,7 @@ bool R4000::jit_compile(Block& b) {
     // goes to its handler for one of the FPU's checks may still complete:
     // see `colds`.)
     struct Known {
-        bool ops64 = false, mips4 = false, fpu = false, trap_off = false, touched = false;
+        bool ops64 = false, mips4 = false, fpu = false, trap_off = false, touched = false, kernel = false;
         // What jit_pages_[] hold: pages last accessed through these base
         // registers. `align`: base + offset is a multiple of it.
         struct Page {
@@ -1463,6 +1463,11 @@ bool R4000::jit_compile(Block& b) {
         }
         return false;
     };
+    auto test_kernel = [&] {  // Cond::Be: supervisor or user mode
+        e.mov(rax, m_entry_mode, false);
+        e.alu_imm(Alu::Sub, rax, kSupervisor, false);
+        e.alu_imm(Alu::Cmp, rax, kUser - kSupervisor, false);
+    };
     // Moves to and from the CP0 registers a TLB refill, an interrupt or a
     // system call goes through, where they do nothing the run loops would
     // have to look at (see execute_cop0()). In kernel mode only.
@@ -1470,9 +1475,9 @@ bool R4000::jit_compile(Block& b) {
         if ((w >> 26) != 0x10) return false;
         const unsigned rs = f_rs(w), rt = f_rt(w), reg = f_rd(w);
         auto kernel = [&] {
-            e.mov(rax, m_entry_mode, false);
-            e.alu_imm(Alu::Sub, rax, kSupervisor, false);
-            e.alu_imm(Alu::Cmp, rax, kUser - kSupervisor, false);
+            if (known.kernel) return;
+            known.kernel = true;
+            test_kernel();
             slow.push_back(e.jcc(Cond::Be));
         };
         if (rs <= 0x01) {  // MFC0, DMFC0
@@ -2453,7 +2458,7 @@ bool R4000::jit_compile(Block& b) {
         std::size_t k = 0;  // in rb[k]
         std::optional<s64> to;  // a delay slot on the way to this pc delta only
         std::vector<AltPath> alts;
-        bool fpu = false, trap_off = false;  // checked by this operation for those after it
+        bool fpu = false, trap_off = false, kernel = false;  // checked by this operation for those after it
         unsigned pages = 0;                  // bit per jit_pages_[] entry those after it may use
     };
     std::vector<Cold> colds;
@@ -2511,6 +2516,7 @@ bool R4000::jit_compile(Block& b) {
                 note_writes(w);
                 for (unsigned p = 0; p < kJitPages; ++p) cold.pages |= known.pages[p].base ? 1u << p : 0;
                 cold.fpu = known.fpu && !before.fpu, cold.trap_off = known.trap_off && !before.trap_off;
+                cold.kernel = known.kernel && !before.kernel;
                 colds.push_back(std::move(cold));
                 synced = delay_slot;
                 return false;
@@ -2763,6 +2769,7 @@ bool R4000::jit_compile(Block& b) {
             for (unsigned p = 0; p < kJitPages; ++p)  // translations may have gone
                 if ((c.pages >> p) & 1) e.mov_store_imm(Mem{kCpu, offset_of(this, &jit_pages_[p].page)}, JitPage::kNone);
             if (c.fpu) test_usable(), exit_if(Cond::Ne, c.i + 1, 0);
+            if (c.kernel) test_kernel(), exit_if(Cond::Be, c.i + 1, 0);
             if (c.trap_off) e.test8_imm(m_fcr31, 0x80), exit_if(Cond::Ne, c.i + 1, 0);
         }
         restore(c.loaded_after);  // as the inline path leaves them

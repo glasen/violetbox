@@ -250,7 +250,7 @@ void R4000::reset() {
     count_offset_ = 0u - static_cast<u32>(cycles() >> 1);  // Count restarts at 0
     tlb_.fill(TlbEntry{});
     for (unsigned i = tlb_entries_; i < kTlbEntries; ++i) tlb_[i].present = false;
-    tlb_count_.fill(0);
+    tlb_slots_.fill(0);
     tlb_large_ = 0;
     for (unsigned i = 0; i < tlb_entries_; ++i) tlb_index(i, true);
 
@@ -1107,7 +1107,9 @@ void R4000::perf_tlb_refill() {
 // Exceptions
 // ---------------------------------------------------------------------------
 
-void R4000::raise(Exc code, bool tlb_refill, bool xtlb, unsigned ce) {
+void R4000::raise(Exc code, bool tlb_refill, bool xtlb, unsigned ce) { raise_inline(code, tlb_refill, xtlb, ce); }
+
+SG_FORCEINLINE void R4000::raise_inline(Exc code, bool tlb_refill, bool xtlb, unsigned ce) {
     touch();
     if (SG_UNLIKELY(perf_active_) && tlb_refill) perf_tlb_refill();
     if (exception_hook) [[unlikely]]
@@ -1122,7 +1124,7 @@ void R4000::raise(Exc code, bool tlb_refill, bool xtlb, unsigned ce) {
     const u64 base = (status_ & sr::BEV) ? kBevBase : kNormalBase;
     const u64 offset = (tlb_refill && !exl) ? (xtlb ? 0x080 : 0x000) : 0x180;
     status_ |= sr::EXL;
-    update_mode();
+    update_mode_inline();
     set_pc(base + offset);
 }
 
@@ -1147,14 +1149,16 @@ void R4000::tlb_exception(Exc code, u64 vaddr, Access acc, bool refill, bool xtl
         refill_.raised = true;
         refill_.written = false;
     }
-    raise(code, refill, xtlb);
+    raise_inline(code, refill, xtlb, 0);
 }
 
 // ---------------------------------------------------------------------------
 // Address translation
 // ---------------------------------------------------------------------------
 
-void R4000::update_mode() {
+void R4000::update_mode() { update_mode_inline(); }
+
+SG_FORCEINLINE void R4000::update_mode_inline() {
     if (SG_UNLIKELY(perf_active_)) {  // count what went before in the old mode
         perf_sync();
         update_ip7();
@@ -1192,9 +1196,9 @@ void R4000::drop_private() {
 // before it in another one.
 bool R4000::tlb_shared(unsigned i) const {
     const TlbEntry& e = tlb_[i];
-    if (!e.global || e.mask || tlb_count_[tlb_hint_slot(e.hi)] != 1) return false;
-    for (u64 large = tlb_large_; large; large &= large - 1) {
-        const TlbEntry& o = tlb_[static_cast<unsigned>(std::countr_zero(large))];
+    if (!e.global || e.mask) return false;
+    for (u64 others = (tlb_slots_[tlb_slot(e.hi)] | tlb_large_) & ~(u64{1} << i); others; others &= others - 1) {
+        const TlbEntry& o = tlb_[static_cast<unsigned>(std::countr_zero(others))];
         if (((o.hi ^ e.hi) & vpn2_mask_ & ~o.mask) == 0) return false;
     }
     return true;
@@ -1259,7 +1263,7 @@ void R4000::flush_fast_tlb_entry(TlbEntry& e, unsigned tables) {
     for (unsigned left = cached; left; left &= left - 1) {
         const unsigned t = static_cast<unsigned>(std::countr_zero(left));
         auto& table = fast_[t / 3][t % 3];
-        for (u64 p = 0; p < pages; ++p) table[(first + p) & (kFastEntries - 1)] = FastEntry{};
+        for (u64 p = 0; p < pages; ++p) table[(first + p) & (kFastEntries - 1)].tag = FastEntry{}.tag;
     }
 }
 
@@ -1344,29 +1348,14 @@ bool R4000::translate(u64 vaddr, Access acc, u64& paddr) {
     return false;
 }
 
-unsigned R4000::tlb_find(u64 vaddr) const {
+SG_FORCEINLINE unsigned R4000::tlb_find(u64 vaddr) const {
     const u64 asid = entryhi_ & 0xFF;
-    auto matches = [&](const TlbEntry& e) {
-        return ((vaddr ^ e.hi) & vpn2_mask_ & ~e.mask) == 0 && e.present && (e.global || (e.hi & 0xFF) == asid);
-    };
-    unsigned found = tlb_entries_;
-    const unsigned slot = tlb_hint_slot(vaddr);
-    if (const unsigned n = tlb_count_[slot]) {
-        const unsigned hint = tlb_hint_[slot];
-        const TlbEntry& e = tlb_[hint];
-        if (n == 1 && e.present && !e.mask && tlb_hint_slot(e.hi) == slot) {  // the only one it can be
-            if (matches(e)) found = hint;
-        } else {
-            for (found = 0; found < tlb_entries_ && !matches(tlb_[found]);) ++found;
-            return found;
-        }
+    for (u64 left = tlb_slots_[tlb_slot(vaddr)] | tlb_large_; left; left &= left - 1) {
+        const unsigned i = static_cast<unsigned>(std::countr_zero(left));
+        const TlbEntry& e = tlb_[i];
+        if (((vaddr ^ e.hi) & vpn2_mask_ & ~e.mask) == 0 && (e.global || (e.hi & 0xFF) == asid)) return i;
     }
-    for (u64 large = tlb_large_; large; large &= large - 1) {
-        const unsigned i = static_cast<unsigned>(std::countr_zero(large));
-        if (i >= found) break;
-        if (matches(tlb_[i])) return i;
-    }
-    return found;
+    return tlb_entries_;
 }
 
 template <bool kRaise>
@@ -2214,12 +2203,34 @@ struct R4000::Ops {
         c.refill_.written = true;
         c.io_ = !c.io_quiet();
     }
+    // And those every system call runs.
+    static void tlbwi(R4000& c, const Op& o) {
+        if (!c.cop0_usable()) return c.execute_cop0(o.inst);
+        c.touch();
+        c.tlb_write(c.index_ & 63);
+        c.io_ = !c.io_quiet();
+    }
+    static void mfc0_count(R4000& c, const Op& o) {
+        if (!c.cop0_usable()) return c.execute_cop0(o.inst);
+        c.touch();
+        c.gpr[o.rt] = sext32(c.count());
+    }
+    static void mtc0_entryhi(R4000& c, const Op& o) {
+        if (!c.cop0_usable()) return c.execute_cop0(o.inst);
+        c.touch();
+        c.set_entryhi(sext32(c.gpr[o.rt]) & c.entryhi_mask_);
+        c.io_ = !c.io_quiet();
+    }
+    static void mtc0_status(R4000& c, const Op& o) {
+        if (!c.cop0_usable()) return c.execute_cop0(o.inst);
+        c.write_status(sext32(c.gpr[o.rt]));
+    }
     static void eret(R4000& c, const Op& o) {
         if (!c.cop0_usable() || (c.status_ & sr::ERL)) return c.execute_cop0(o.inst);
         c.touch();
         c.set_pc(c.epc_);
         c.status_ &= ~sr::EXL;
-        c.update_mode();
+        c.update_mode_inline();
         c.llbit_ = false;
         // The run loops need to look only at an interrupt now let through
         // or an event that moved closer.
@@ -2451,6 +2462,10 @@ R4000::Handler R4000::decode(u32 w, bool& plain) {
         case 0x10:
             if ((w & 0x0200003Fu) == 0x02000006u) return Ops::tlbwr;
             if ((w & 0x0200003Fu) == 0x02000018u) return Ops::eret;
+            if ((w & 0x0200003Fu) == 0x02000002u) return Ops::tlbwi;
+            if (f_rs(w) == 0x00 && f_rd(w) == cop0::Count) return Ops::mfc0_count;
+            if (f_rs(w) == 0x04 && f_rd(w) == cop0::EntryHi) return Ops::mtc0_entryhi;
+            if (f_rs(w) == 0x04 && f_rd(w) == cop0::Status) return Ops::mtc0_status;
             return Ops::other;
         case 0x11:  // COP1
             switch (f_rs(w)) {
@@ -2486,31 +2501,33 @@ R4000::Handler R4000::decode(u32 w, bool& plain) {
 // COP0
 // ---------------------------------------------------------------------------
 
+// Status is written all the time (IRIX's spl calls raise and lower the
+// interrupt mask): only a change of mode or addressing, or an interrupt
+// that can now be taken, needs the run loop to look again.
+void R4000::write_status(u64 v) {
+    // Changes of the mode bits that leave the mode as it is (the kernel's
+    // on every way in and out) need no look either, nor do the FPU's:
+    // translated code checks them again after every write.
+    constexpr u32 kQuiet =
+        sr::IE | sr::IM_MASK | sr::EXL | sr::ERL | sr::KSU_MASK | sr::UX | sr::SX | sr::KX | sr::FR | sr::CU1;
+    const u32 old = status_;
+    const unsigned old_mode = mode_;
+    const bool old_addr64 = addr64_;
+    cp0_write(cop0::Status, v);
+    touch();
+    if (((old ^ status_) & ~kQuiet) || mode_ != old_mode || addr64_ != old_addr64 || perf_active_ || interrupt_pending() ||
+        safe_time() < safe_)
+        io_ = true;
+}
+
 void R4000::execute_cop0(u32 inst) {
     if (!cop0_usable()) {
         raise(Exc::CpU, false, false, 0);
         return;
     }
     const unsigned rt = f_rt(inst), rd = f_rd(inst);
-    // Status is written all the time (IRIX's spl calls raise and lower the
-    // interrupt mask): only a change of mode or addressing, or an interrupt
-    // that can now be taken, needs the run loop to look again.
-    if ((f_rs(inst) == 0x04 || (f_rs(inst) == 0x05 && ops64_enabled())) && rd == cop0::Status) {
-        // Changes of the mode bits that leave the mode as it is (the kernel's
-        // on every way in and out) need no look either, nor do the FPU's:
-        // translated code checks them again after every write.
-        constexpr u32 kQuiet =
-            sr::IE | sr::IM_MASK | sr::EXL | sr::ERL | sr::KSU_MASK | sr::UX | sr::SX | sr::KX | sr::FR | sr::CU1;
-        const u32 old = status_;
-        const unsigned old_mode = mode_;
-        const bool old_addr64 = addr64_;
-        cp0_write(rd, f_rs(inst) == 0x04 ? sext32(gpr[rt]) : gpr[rt]);
-        touch();
-        if (((old ^ status_) & ~kQuiet) || mode_ != old_mode || addr64_ != old_addr64 || perf_active_ || interrupt_pending() ||
-            safe_time() < safe_)
-            io_ = true;
-        return;
-    }
+    if ((f_rs(inst) == 0x04 || (f_rs(inst) == 0x05 && ops64_enabled())) && rd == cop0::Status)
+        return write_status(f_rs(inst) == 0x04 ? sext32(gpr[rt]) : gpr[rt]);
     // Reading a constant register (PRId, Config, Status...) is pure; Count
     // and Random change with time, and everything else alters CP0 state.
     if (f_rs(inst) > 0x01 || rd == cop0::Count || rd == cop0::Random) touch();
@@ -2703,6 +2720,11 @@ void R4000::tlb_write(unsigned index) {
         return;
     }
     TlbEntry& e = tlb_[index];
+    // IRIX writes its wired entries again on every way into the kernel,
+    // often as they are. (The R10000 updates Status.TS too.)
+    if (!r10k_ && e.present && e.mask == pagemask_ && e.hi == (entryhi_ & ~u64{pagemask_}) &&
+        e.lo[0] == (entrylo0_ & ~u64{1}) && e.lo[1] == (entrylo1_ & ~u64{1}) && e.global == ((entrylo0_ & entrylo1_ & 1) != 0))
+        return;
     flush_fast_tlb_entry(e);  // the mapping being replaced
     tlb_index(index, false);
     // The R10000 passes EntryLo through FrameMask (bits 15:0 clear PFN bits 33:18).
@@ -2718,10 +2740,12 @@ void R4000::tlb_write(unsigned index) {
     // invalidated (even wired ones) and Status.TS is set; TS is cleared by
     // a write that finds none.
     bool shadowed = false;
-    const bool alone = !e.mask && !tlb_large_ && !tlb_count_[tlb_hint_slot(e.hi)];  // no other can match
-    for (unsigned i = alone ? tlb_entries_ : 0; i < tlb_entries_; ++i) {
+    u64 others = ~u64{0} >> (64 - tlb_entries_);
+    if (!e.mask) others = tlb_slots_[tlb_slot(e.hi)] | tlb_large_;
+    for (others &= ~(u64{1} << index); others; others &= others - 1) {
+        const unsigned i = static_cast<unsigned>(std::countr_zero(others));
         TlbEntry& o = tlb_[i];
-        if (((o.hi ^ e.hi) & vpn2_mask_ & ~(o.mask | e.mask)) != 0 || i == index || !o.present) continue;
+        if (((o.hi ^ e.hi) & vpn2_mask_ & ~(o.mask | e.mask)) != 0 || !o.present) continue;
         if (!o.global && !e.global && ((o.hi ^ e.hi) & 0xFF) != 0) continue;
         flush_fast_tlb_entry(o);
         if (!r10k_) continue;

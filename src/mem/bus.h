@@ -137,12 +137,13 @@ public:
 private:
     struct Page {
         u8* host = nullptr;
-        bool writable = false;
+        u8* code = nullptr;  // code flags for this page's 4 KiB pieces (host-backed only)
         Device* device = nullptr;
         u32 device_base = 0;
-        u8* code = nullptr;  // code flags for this page's 4 KiB pieces (host-backed only)
         u16 read_stall = 0;  // CPU cycles a device word read waits (see set_read_stall)
+        bool writable = false;
     };
+    static_assert(sizeof(void*) != 8 || sizeof(Page) == 32);  // two to a cache line
     // A distinct piece of host memory, however many times it is mapped.
     struct Region {
         u8* host;

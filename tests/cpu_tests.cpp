@@ -1352,6 +1352,39 @@ TEST(cpu_jit_refuses_cp0_moves_in_user_mode) {
     }
 }
 
+// User mode allowed to make them, which gives that up in the middle of the
+// block: the next one is refused, and the handler allows them again.
+TEST(cpu_every_engine_refuses_cp0_moves_once_user_mode_gives_them_up) {
+    for (const Engine engine : {Engine::Interpreter, Engine::Blocks, Engine::Jit}) {
+        Rig t;
+        use_engine(t, engine);
+        t.cpu.cp0_write(cop0::EntryHi, 0x10000);
+        t.cpu.cp0_write(cop0::EntryLo0, (0x4u << 6) | (3u << 3) | 7u);
+        t.cpu.cp0_write(cop0::EntryLo1, (0x5u << 6) | (3u << 3) | 7u);
+        t.load({TLBWI});
+        t.steps(1);
+        t.load({MFC0(t0, cop0::PRId), MTC0(a0, cop0::Status), MFC0(t3, cop0::PRId), MFC0(t4, cop0::Count), ADDIU(t1, t1, 1),
+                MTC0(t1, cop0::EntryLo0), MTC0(s0, cop0::EntryHi), BNE(t1, t2, -8), NOP, BEQ(zero, zero, -1), NOP},
+               0x4000);
+        t.load({MFC0(k0, cop0::EPC), ADDIU(k1, k1, 1), ADDIU(k0, k0, 4), MTC0(k0, cop0::EPC), MTC0(a1, cop0::Status), ERET}, 0x180);
+        const u32 user = 2u << 3;
+        t.cpu.gpr[a0] = user;
+        t.cpu.gpr[a1] = sext32(user | sr::CU0 | sr::EXL);
+        t.cpu.gpr[s0] = 0x20000;
+        t.cpu.gpr[t2] = 100;
+        t.cpu.cp0_write(cop0::Status, user | sr::CU0);
+        t.cpu.set_pc(0x10000);
+        t.cpu.run_until(20000);
+        CHECK_EQ(t.cpu.gpr[t1], 100u);
+        CHECK_EQ(t.cpu.gpr[k1], 100u);  // t3's, each time round
+        CHECK_EQ(t.cpu.gpr[t0], t.cpu.cp0_read(cop0::PRId));
+        CHECK_EQ(t.cpu.gpr[t3], 0u);
+        CHECK(t.cpu.gpr[t4] != 0);
+        CHECK_EQ(t.cpu.cp0_read(cop0::EntryLo0), 100u);
+        CHECK_EQ(t.cpu.cp0_read(cop0::EntryHi), 0x20000u);
+    }
+}
+
 TEST(cpu_block_cache_and_jit_match_interpreter_on_random_mips4_programs) {
     check_random_programs(150, 600, 0x1000, true);
 }

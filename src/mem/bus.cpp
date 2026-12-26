@@ -40,7 +40,7 @@ void Bus::map_ram(u32 base, u64 size, u8* host, bool writable) {
     Region& r = region_for(host, size);
     for (u64 off = 0; off < size; off += kPageSize) {
         u8* const code = r.code.get() + ((host + off - r.host) >> kCodePageShift);
-        pages_[(base + off) >> kPageShift] = Page{host + off, writable, nullptr, 0, code};
+        pages_[(base + off) >> kPageShift] = Page{.host = host + off, .code = code, .writable = writable};
     }
     if (remap_handler_) remap_handler_();
 }
@@ -71,7 +71,7 @@ bool Bus::write_block(u64 paddr, const u8* data, std::size_t length) {
 void Bus::map_device(u32 base, u64 size, Device* device) {
     check_range(base, size);
     for (u64 off = 0; off < size; off += kPageSize) {
-        pages_[(base + off) >> kPageShift] = Page{nullptr, false, device, base};
+        pages_[(base + off) >> kPageShift] = Page{.device = device, .device_base = base};
     }
     if (remap_handler_) remap_handler_();
 }

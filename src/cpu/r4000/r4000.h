@@ -502,6 +502,7 @@ private:
 
     // Exceptions
     void raise(Exc code, bool tlb_refill = false, bool xtlb = false, unsigned ce = 0);
+    void raise_inline(Exc code, bool tlb_refill, bool xtlb, unsigned ce);  // where TLB refills go
     void address_error(u64 vaddr, Access acc);
     void tlb_exception(Exc code, u64 vaddr, Access acc, bool refill, bool xtlb);
     // An interrupt, or a delayed Watch exception whose EXL / ERL wait is over.
@@ -557,6 +558,7 @@ private:
     bool tlb_shared(unsigned i) const;
     void narrow_addressing(u32 cleared);
     void update_mode();
+    void update_mode_inline();
     bool ops64_enabled() const;
     // Load/store address: a full 64-bit sum with 64-bit addressing, otherwise
     // the 32-bit sum sign-extended (32-bit binaries rely on the wrap).
@@ -581,6 +583,7 @@ private:
     template <typename T>
     bool phys_write(u64 paddr, T value);
 
+    void write_status(u64 v);  // MTC0
     // TLB instructions
     void tlb_write(unsigned index);
     void tlb_read();
@@ -850,23 +853,22 @@ private:
     u64 random_base_ = 0;
     std::array<TlbEntry, kTlbEntries> tlb_{};
     // Finding the entry for an address without going through all of them:
-    // for each 8 KiB pair of pages (hashed) how many entries of 4 KiB pages
-    // there are and which one was used last, and the entries of larger pages.
-    static constexpr unsigned kTlbHints = 1024;
-    std::array<u8, kTlbHints> tlb_hint_{}, tlb_count_{};
-    u64 tlb_large_ = 0;  // bit per entry
+    // for each 8 KiB pair of pages (hashed) the entries of 4 KiB pages it
+    // has, and the entries of larger pages (a bit per entry). Entries that
+    // are not present are in neither.
+    static constexpr unsigned kTlbSlots = 256;
+    std::array<u64, kTlbSlots> tlb_slots_{};
+    u64 tlb_large_ = 0;
     void tlb_index(unsigned i, bool add) {  // entry i is about to go, or has come
         const TlbEntry& e = tlb_[i];
         if (!e.present) return;
-        const unsigned slot = tlb_hint_slot(e.hi);
-        if (e.mask) tlb_large_ = add ? tlb_large_ | (u64{1} << i) : tlb_large_ & ~(u64{1} << i);
-        else if (add) ++tlb_count_[slot], tlb_hint_[slot] = static_cast<u8>(i);
-        else --tlb_count_[slot];
+        u64& set = e.mask ? tlb_large_ : tlb_slots_[tlb_slot(e.hi)];
+        set = add ? set | (u64{1} << i) : set & ~(u64{1} << i);
     }
     // The first entry that matches an address in the current address space,
     // or tlb_entries_.
     unsigned tlb_find(u64 vaddr) const;
-    static unsigned tlb_hint_slot(u64 vaddr) { return static_cast<unsigned>(vaddr >> 13) & (kTlbHints - 1); }
+    static unsigned tlb_slot(u64 vaddr) { return static_cast<unsigned>(vaddr >> 13) & (kTlbSlots - 1); }
     TlbEntry* tlb_match_ = nullptr;  // the entry the last successful tlb_lookup used; null: unmapped space
 
     // Cache tag arrays (no data is cached; tags exist for CACHE-instruction
