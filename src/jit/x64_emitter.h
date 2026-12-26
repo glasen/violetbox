@@ -280,6 +280,14 @@ public:
         byte(0xE9);
         u32v(static_cast<u32>(static_cast<s64>(target) - static_cast<s64>(n_ + 4) - far));
     }
+    void jcc_to(Cond c, std::size_t target) {  // likewise, and not across split()
+        if (n_ + 2 - target <= 128) {
+            byte(0x70 + static_cast<unsigned>(c));
+            return byte(static_cast<u8>(static_cast<s64>(target) - static_cast<s64>(n_ + 1)));
+        }
+        byte(0x0F), byte(0x80 + static_cast<unsigned>(c));
+        u32v(static_cast<u32>(static_cast<s64>(target) - static_cast<s64>(n_ + 4)));
+    }
     // A jump to `target`, this code being placed at `base`.
     void jmp_abs(const u8* target, const u8* base) {
         byte(0xE9);

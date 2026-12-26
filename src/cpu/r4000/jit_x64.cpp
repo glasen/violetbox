@@ -137,13 +137,13 @@ bool R4000::jit_compile(Block& b) {
     // Other translations come in here, with the pc in rax and the budget in
     // rdx, or go back to r11 if the block does not fit in it. The prologue
     // must be the same everywhere.
+    const std::size_t too_long = e.size();
+    e.jmp(r11);
     const std::size_t top = e.size();
     if (jit_link_offset_ == 0) jit_link_offset_ = top;
     if (top != jit_link_offset_) return false;
     e.alu_imm(Alu::Cmp, rdx, static_cast<s32>(b.count));
-    const std::size_t fits = e.jcc(Cond::Ge);
-    e.jmp(r11);
-    e.bind(fits);
+    e.jcc_to(Cond::L, too_long);
     e.mov(kTime, rdx);
     e.mov(kPc, rax);
     e.bind(to_body);
