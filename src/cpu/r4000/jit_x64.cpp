@@ -159,8 +159,6 @@ bool R4000::jit_compile(Block& b) {
         std::size_t lookup_at[2];
         for (unsigned a = 0; a < 2; ++a) {
             lookup_at[a] = s.size();
-            s.test_imm(rax, 3);
-            miss.push_back(s.jcc(Cond::Ne));
             s.mov(rcx, rax);
             s.mov32(rsi, rax);
             s.shift_imm(Shift::Shr, rcx, 12, true);  // tag
@@ -170,10 +168,9 @@ bool R4000::jit_compile(Block& b) {
             // The entry in the fetch table, which precedes the loads'.
             s.alu(Alu::Cmp, rcx, Mem{kTlb, static_cast<s32>(offsetof(FastEntry, tag)) - kTableBytes, rsi});
             miss.push_back(s.jcc(Cond::Ne));
-            s.mov(rsi, Mem{kTlb, static_cast<s32>(offsetof(FastEntry, host)) - kTableBytes, rsi});
-            s.mov32(rcx, rax);
-            s.alu_imm(Alu::And, rcx, 0xFFF, false);
-            s.alu(Alu::Add, rsi, rcx);  // the key (no block's if there is no host page)
+            // The key: no block's if there is no host page or the pc is misaligned.
+            s.mov(rsi, Mem{kTlb, static_cast<s32>(offsetof(FastEntry, to_host)) - kTableBytes, rsi});
+            s.alu(Alu::Add, rsi, rax);
             s.mov32(rcx, rsi);
             s.shift_imm(Shift::Shl, rcx, 2, false);
             s.alu_imm(Alu::And, rcx, ((1u << kBlockBits) - 1) << 4, false);  // block_index() * sizeof(JitLink)
@@ -1751,15 +1748,15 @@ bool R4000::jit_compile(Block& b) {
                                      auto entry = [&](std::size_t field) { return Mem{kTlb, table + static_cast<s32>(field), rdx}; };
                                      e.alu(Alu::Cmp, rcx, entry(offsetof(FastEntry, tag)));
                                      s.push_back(e.jcc(Cond::Ne));
+                                     if (!is_store) {
+                                         e.alu(Alu::Add, rax, entry(offsetof(FastEntry, to_host)));
+                                         return;
+                                     }
                                      e.alu_imm(Alu::And, rax, 0xFFF, false);
                                      e.mov(rcx, entry(offsetof(FastEntry, host)));
-                                     e.test(rcx, rcx);
-                                     s.push_back(e.jcc(Cond::E));
-                                     if (is_store) {
-                                         e.mov(rdx, entry(offsetof(FastEntry, code)));
-                                         e.cmp8_imm(Mem{rdx, 0}, 0);
-                                         s.push_back(e.jcc(Cond::Ne));
-                                     }
+                                     e.mov(rdx, entry(offsetof(FastEntry, code)));
+                                     e.cmp8_imm(Mem{rdx, 0}, 0);
+                                     s.push_back(e.jcc(Cond::Ne));
                                      e.alu(Alu::Add, rax, rcx);
                                  },
                                  0});
@@ -1794,8 +1791,6 @@ bool R4000::jit_compile(Block& b) {
             const Reg h = is_store ? rcx : rdx;
             if (is_store) {
                 e.mov(rcx, entry(offsetof(FastEntry, host)));
-                e.test(rcx, rcx);
-                slow.push_back(e.jcc(Cond::E));
                 e.mov(rdx, entry(offsetof(FastEntry, code)));
                 e.cmp8_imm(Mem{rdx, 0}, 0);
                 slow.push_back(e.jcc(Cond::Ne));
@@ -1804,18 +1799,19 @@ bool R4000::jit_compile(Block& b) {
                 e.mov(m_page, rdx);
                 e.alu(Alu::Sub, rcx, rdx);
             } else {
-                e.mov(rdx, entry(offsetof(FastEntry, host)));
-                e.test(rdx, rdx);
-                slow.push_back(e.jcc(Cond::E));
+                e.mov(rdx, entry(offsetof(FastEntry, to_host)));
                 e.mov(rcx, rax);
                 e.alu_imm(Alu::And, rcx, -0x1000);
                 e.mov(m_page, rcx);
-                e.alu(Alu::Sub, rdx, rcx);
             }
             e.mov(m_to_host, h);
             if (!is_store) return finish_load(w, size, fp, freg, Mem{rdx, 0, rax});
             e.alu(Alu::Add, rcx, rax);
             return finish_store(w, size, fp, freg);
+        }
+        if (!is_store && !merge && opc != 0x30) {
+            e.mov(rdx, entry(offsetof(FastEntry, to_host)));
+            return finish_load(w, size, fp, freg, Mem{rdx, 0, rax});
         }
         if (opc == 0x30) {  // LL: the address and the physical page, for the link
             e.mov(m_scratch, rax);
@@ -1833,8 +1829,6 @@ bool R4000::jit_compile(Block& b) {
         };
         if (!is_store) {
             e.mov(rdx, entry(offsetof(FastEntry, host)));
-            e.test(rdx, rdx);
-            slow.push_back(e.jcc(Cond::E));
             if (opc == 0x30) {
                 e.alu(Alu::Add, rcx, rax);
                 e.shift_imm(Shift::Shr, rcx, 4, true);
@@ -1890,8 +1884,6 @@ bool R4000::jit_compile(Block& b) {
             }
         }
         e.mov(rcx, entry(offsetof(FastEntry, host)));
-        e.test(rcx, rcx);
-        slow.push_back(e.jcc(Cond::E));
         e.mov(rdx, entry(offsetof(FastEntry, code)));
         e.cmp8_imm(Mem{rdx, 0}, 0);
         slow.push_back(e.jcc(Cond::Ne));  // translated code lives in this page
@@ -2189,11 +2181,10 @@ bool R4000::jit_compile(Block& b) {
     // The delay slot ran without bookkeeping: move on to the branch's choice.
     // (A branch emitted inline leaves next_delay_ clear; one run by its
     // handler sets it.)
+    // It stays in rax: the block's end, which follows, stores it only if it
+    // leaves translated code (see `pc_in_rax`).
     auto leave_delay_slot = [&](bool by_handler) {
         e.mov(rax, m_npc);
-        e.mov(m_pc, rax);
-        e.alu_imm(Alu::Add, rax, 4);
-        e.mov(m_npc, rax);
         if (by_handler) e.mov_store_imm8(m_next_delay, 0);
     };
 
@@ -2484,6 +2475,9 @@ bool R4000::jit_compile(Block& b) {
         // and npc_ in memory, and ways to finish (as to_finish below).
         std::vector<std::size_t> to_common, to_finish_direct;
         bool branch_by_handler = false;  // the last branch ran its handler
+        // At the block's end: where to go on is in rax, and pc and npc_ are
+        // still to be stored.
+        bool pc_in_rax = false;
         // A non-branch op: plain, inline (with its way to the handler out of
         // line) or by its handler. After a delay slot, move on to the
         // branch's choice, or to `to`, the pc delta of the only target this
@@ -2497,7 +2491,7 @@ bool R4000::jit_compile(Block& b) {
             if (plain) {
                 emit_plain(op);
                 note_writes(w);
-                if (delay_slot && leave) leave_delay_slot(branch_by_handler);
+                if (delay_slot && leave) leave_delay_slot(branch_by_handler), pc_in_rax = true;
                 synced = delay_slot;
                 return false;
             }
@@ -2511,7 +2505,7 @@ bool R4000::jit_compile(Block& b) {
                               emit_memory(w, blk, i, cold.slow);
             cold.alts = std::move(alt_paths);
             if (fast) {
-                if (delay_slot && leave) leave_delay_slot(branch_by_handler);
+                if (delay_slot && leave) leave_delay_slot(branch_by_handler), pc_in_rax = true;
                 cold.i = i, cold.delay_slot = delay_slot, cold.op = &op, cold.loaded_after = loaded, cold.k = k, cold.to = to;
                 cold.resume = e.size();
                 note_writes(w);
@@ -2610,10 +2604,13 @@ bool R4000::jit_compile(Block& b) {
         }
         if (!synced) {  // plain operations or inline accesses ran last
             pc_plus(rax, 4 * blk.count);
-            e.mov(m_pc, rax);
-            e.alu_imm(Alu::Add, rax, 4);
-            e.mov(m_npc, rax);
+            pc_in_rax = true;
         }
+        auto store_next = [&] {  // pc, in rax, which it stays in, and npc_
+            e.mov(m_pc, rax);
+            e.lea(rcx, Mem{rax, 4});
+            e.mov(m_npc, rcx);
+        };
         if (skip.pending) {
             // The skipped delay slot's way here: pc after it, the registers
             // as the delay slot leaves them, and the entry time moved back
@@ -2622,9 +2619,7 @@ bool R4000::jit_compile(Block& b) {
             const std::size_t join = e.jmp();
             e.bind(skip.site);
             pc_plus(rax, 4 * skip.i + 8);
-            e.mov(m_pc, rax);
-            e.alu_imm(Alu::Add, rax, 4);
-            e.mov(m_npc, rax);
+            if (!pc_in_rax) store_next();
             e.alu_imm(Alu::Add, kTime, 1);
             flush(skip.dirty & ~dirty);
             restore(loaded & ~skip.loaded);
@@ -2658,7 +2653,7 @@ bool R4000::jit_compile(Block& b) {
         if (last_handler) flag_checks();
         e.mov(rdx, kTime);
         e.alu_imm(Alu::Sub, rdx, static_cast<s32>(blk.count));  // the next block's budget
-        e.mov(rax, m_pc);
+        if (!pc_in_rax) e.mov(rax, m_pc);
         std::vector<s64> outside;  // successors not in the region
         for (s64 delta : successors) {
             std::size_t to = rb.size();
@@ -2713,6 +2708,7 @@ bool R4000::jit_compile(Block& b) {
             e.alu(Alu::Xor, rcx, kPc);
             e.shift_imm(Shift::Shr, rcx, 12, true);
             const std::size_t other_page = e.jcc(Cond::Ne);
+            if (pc_in_rax) store_next();
             e.lea(kArg0, m_cpu);
             e.mov_imm64(kArg1, reinterpret_cast<u64>(&blocks_[block_index(blk.host)]));
             e.mov_imm64(kArg2, reinterpret_cast<u64>(&blocks_[block_index(b.host)]));
@@ -2741,6 +2737,7 @@ bool R4000::jit_compile(Block& b) {
         for (std::size_t site : to_finish_dirty) e.bind(site);
         flush(dirty_end);
         for (std::size_t site : to_finish) e.bind(site);
+        if (pc_in_rax) store_next();
         for (std::size_t site : to_finish_direct) e.bind(site);
         set_time(blk.count);
         e.mov_imm32(rax, blk.count);
@@ -2769,6 +2766,7 @@ bool R4000::jit_compile(Block& b) {
             if (c.trap_off) e.test8_imm(m_fcr31, 0x80), exit_if(Cond::Ne, c.i + 1, 0);
         }
         restore(c.loaded_after);  // as the inline path leaves them
+        if (c.delay_slot && !c.to) e.mov(rax, m_pc);  // likewise (leave_delay_slot())
         e.jmp_to(c.resume);
     }
 

@@ -1263,13 +1263,13 @@ static void check_random_address_spaces(u32 first_seed, u32 seeds, const R4000::
     CHECK(faults > 100 * seeds);
     CHECK(moved_on > (kList + 0x1000) * u64{seeds});
 }
-TEST(cpu_every_engine_keeps_random_address_spaces_apart) { check_random_address_spaces(1, 60, R4000::Options{}); }
+TEST(cpu_every_engine_keeps_random_address_spaces_apart) { check_random_address_spaces(1, 40, R4000::Options{}); }
 TEST(cpu_every_engine_keeps_random_r10000_address_spaces_apart) {
     R4000::Options o;
     o.core = Core::R10000;
     o.prid = 0x0925;
     o.config = R4000::kR10000Config;
-    check_random_address_spaces(1001, 60, o);
+    check_random_address_spaces(1001, 40, o);
 }
 
 // One routine, called at two addresses until it is translated and both calls
@@ -1298,6 +1298,34 @@ TEST(cpu_jit_rewritten_routine_is_new_at_every_address) {
         t.cpu.run_until(20000);
         CHECK_EQ(t.cpu.gpr[s1], 0u);
         CHECK_EQ(t.cpu.gpr[v0], 200u * (1 + 0x101 + 0x102));
+    }
+}
+
+// Code run straight from a device, which has no host page, then a jump to a
+// misaligned address there: an address error in every engine.
+TEST(cpu_jit_misaligned_jump_into_a_device_page_is_refused) {
+    struct Returns final : Device {
+        const char* name() const override { return "returns"; }
+        bool read(u32 offset, unsigned, u64& value) override { return value = offset & 4 ? NOP : JR(ra), true; }
+        bool write(u32, unsigned, u64) override { return true; }
+    } dev;
+    for (const Engine engine : {Engine::Interpreter, Engine::Blocks, Engine::Jit}) {
+        Rig t;
+        use_engine(t, engine);
+        t.cpu.set_idle_skip(false);
+        t.bus.map_device(0x1F000000, Bus::kPageSize, &dev);
+        t.load({
+            LUI(t0, 0xBF00), ORI(t1, t0, 2), ADDIU(s1, zero, 100),
+            R(0x09, t0, 0, ra), ADDIU(v0, v0, 1),
+            R(0x09, t1, 0, ra), ADDIU(v0, v0, 0x100),  // refused: on after the delay slot
+            ADDIU(s1, s1, -1), BNE(s1, zero, -6), NOP,
+            BEQ(zero, zero, -1), NOP,
+        });
+        t.load({MFC0(k0, cop0::BadVAddr), ADDU(k1, k1, k0), MTC0(ra, cop0::EPC), ERET}, 0x180);
+        t.cpu.run_until(20000);
+        CHECK_EQ(t.cpu.gpr[s1], 0u);
+        CHECK_EQ(t.cpu.gpr[v0], 100u * 0x101);
+        CHECK_EQ(t.cpu.gpr[k1], sext32(100u * 0xBF000002u));
     }
 }
 

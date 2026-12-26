@@ -1473,11 +1473,11 @@ SG_FORCEINLINE void R4000::fill_fast(u64 vaddr, Access acc, u8* host, u64 ppage)
         const unsigned i = static_cast<unsigned>(tlb_match_ - tlb_.data());
         if (kernel_mode() && !tlb_shared(i)) kernel_private_ |= u64{1} << i;
     }
-    e.tag = (vaddr >> 12) | asid_tag_;
+    e.tag = (vaddr >> 12) | asid_tag_ | (host || acc == Access::Fetch ? 0 : kFastNoHost);
     e.host = host;
     e.ppage = ppage;
-    e.code = host ? bus_.code_flag(host) : nullptr;
-    if (acc == Access::Store) store_code_ = e.code;
+    if (acc == Access::Store) store_code_ = e.code = host ? bus_.code_flag(host) : nullptr;
+    else e.to_host = reinterpret_cast<uintptr_t>(host) - (vaddr & ~u64{0xFFF});
 }
 
 void R4000::refill_done() {
@@ -1502,7 +1502,7 @@ void R4000::refill_done() {
 template <R4000::Access A>
 SG_FORCEINLINE bool R4000::lookup(u64 vaddr, u8*& host, u64& paddr) {
     const FastEntry& e = fast_[mode_][static_cast<unsigned>(A)][(vaddr >> 12) & (kFastEntries - 1)];
-    if (SG_LIKELY(e.tag == ((vaddr >> 12) | asid_tag_))) {
+    if (SG_LIKELY((e.tag & ~kFastNoHost) == ((vaddr >> 12) | asid_tag_))) {
         host = e.host;
         paddr = e.ppage | (vaddr & 0xFFF);
         if constexpr (A == Access::Store) store_code_ = e.code;

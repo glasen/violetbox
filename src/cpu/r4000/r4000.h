@@ -294,7 +294,13 @@ private:
         u64 tag = ~u64{0};  // (vaddr >> 12) | asid_tag_ (ASID and generation)
         u8* host = nullptr; // host pointer to the 4 KiB page, or nullptr for MMIO
         u64 ppage = 0;      // physical page address
-        u8* code = nullptr; // the page's code flag (host pages only; see Bus::code_flag)
+        // Stores: the page's code flag (host pages only; see Bus::code_flag).
+        // Fetches and loads: what to add to an address in the page for the
+        // host's, as a number.
+        union {
+            u8* code = nullptr;
+            u64 to_host;
+        };
     };
     static constexpr unsigned kFastBits = 12;
     static constexpr unsigned kFastEntries = 1u << kFastBits;
@@ -681,7 +687,7 @@ private:
     // it has a translation for the addressing mode, and where that starts for
     // a jump from other translated code.
     struct JitLink {
-        static constexpr u64 kNone = 2;  // (instructions are 4 bytes)
+        static constexpr u64 kNone = ~u64{0};
         u64 key = kNone;
         const u8* entry = nullptr;
     };
@@ -883,11 +889,14 @@ private:
     // and data pages that share low address bits do not evict each other.
     FastEntry fast_[kNumModes][3][kFastEntries];
     static constexpr unsigned kAsidTagShift = 52;
-    // Tags also carry a generation (bits 60-63): a full flush moves to the
+    // Tags also carry a generation (bits 60-62): a full flush moves to the
     // next, which no entry has, and clears the tables only when the count
-    // wraps. (Generation 15 is never used, so an empty slot's all-ones tag
+    // wraps. (Generation 7 is never used, so an empty slot's all-ones tag
     // matches nothing.)
-    static constexpr unsigned kFastGenShift = 60, kFastGens = 15;
+    static constexpr unsigned kFastGenShift = 60, kFastGens = 7;
+    // Set for loads and stores of pages without a host page: translated
+    // code finds no match and leaves them to the handler.
+    static constexpr u64 kFastNoHost = u64{1} << 63;
     u64 fast_gen_ = 0;
     // Bit per mode: its tables hold a translation that needs 64-bit
     // addressing (between 2 GiB and the 32-bit compatibility space), which
