@@ -232,6 +232,10 @@ public:
     void movq_store(Mem m, unsigned x) { xmm_mem(0x66, 0xD6, x, m); }
     void movd_store(Mem m, unsigned x) { xmm_mem(0x66, 0x7E, x, m); }
     void movapd(unsigned dst, unsigned src) { xmm_rr(0x66, false, 0x28, dst, src); }
+    void clear_above_single(unsigned x) {  // bits 63:32: psllq x, 32; psrlq x, 32
+        xmm_rr(0x66, false, 0x73, 6, x), byte(32);
+        xmm_rr(0x66, false, 0x73, 2, x), byte(32);
+    }
     // FMA3 (VEX): dst = a * b - dst (vfmsub231) or dst = dst - a * b
     // (vfnmadd231), scalar double or single.
     void fmsub231(bool dbl, unsigned dst, unsigned a, unsigned b) { fma(dbl, 0xBB, dst, a, b); }

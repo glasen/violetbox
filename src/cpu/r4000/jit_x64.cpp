@@ -374,20 +374,19 @@ bool R4000::jit_compile(Block& b) {
         dirty |= u64{1} << d;
     };
     // The R10000 with FR set clears a register's upper half on every
-    // 32-bit write (MTC1, LWC1, single and word results).
+    // 32-bit write (MTC1, LWC1, single and word results). A cached single
+    // then keeps all 64 bits: a region writes back what any path through it
+    // may have written, and on one that did not, the register can hold a
+    // double.
     const bool clear_hi = r10k_ && fr;
     auto fp_store_key = [&](std::size_t k) {
         const Mem m{kCpu, fpr_base + fp_keys[k].off};
-        if (fp_keys[k].width == 8) {
-            e.movq_store(m, kFpCacheRegs[k]);
-        } else {
-            e.movd_store(m, kFpCacheRegs[k]);
-            if (clear_hi) e.mov_store_imm32(Mem{kCpu, fpr_base + fp_keys[k].off + 4}, 0);
-        }
+        if (fp_keys[k].width == 8 || clear_hi) e.movq_store(m, kFpCacheRegs[k]);
+        else e.movd_store(m, kFpCacheRegs[k]);
     };
     auto fp_load_key = [&](std::size_t k) {
         const Mem m{kCpu, fpr_base + fp_keys[k].off};
-        if (fp_keys[k].width == 8) e.movq_load(kFpCacheRegs[k], m);
+        if (fp_keys[k].width == 8 || clear_hi) e.movq_load(kFpCacheRegs[k], m);
         else e.movd_load(kFpCacheRegs[k], m);
     };
     auto flush = [&](u64 mask) {  // write back
@@ -463,6 +462,7 @@ bool R4000::jit_compile(Block& b) {
             return;
         }
         e.movapd(kFpCacheRegs[k], x);
+        if (clear_hi && !dbl) e.clear_above_single(kFpCacheRegs[k]);
         loaded |= fp_bit(k);
         dirty |= fp_bit(k);
     };

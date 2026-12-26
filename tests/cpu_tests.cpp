@@ -1462,13 +1462,21 @@ std::vector<u32> random_fp_program(u32 seed, unsigned length, u64 base, bool mip
 
 // The x86-64 recompiler checks FPU results with FMA where the host has it,
 // else with the host's exception flags: both are run.
-static void check_random_fpu_programs(bool mips4 = false) {
+static R4000::Options r10000_cpu_options() {
+    R4000::Options o;
+    o.core = Core::R10000;
+    o.prid = 0x0925;
+    o.config = R4000::kR10000Config;
+    return o;
+}
+
+static void check_random_fpu_programs(bool mips4 = false, bool r10k = false) {
     constexpr u64 kData = 0x10000, kBase = 0x1000;
     constexpr unsigned kLength = 400;
     for (u32 seed = 1; seed <= 300; ++seed) {
         const std::vector<u32> prog = random_fp_program(seed, kLength, kBase, mips4);
         auto run = [&](Engine engine) {
-            Rig t(mips4 ? r5000_options() : R4000::Options{});
+            Rig t(r10k ? r10000_cpu_options() : mips4 ? r5000_options() : R4000::Options{});
             use_engine(t, engine);
             t.cpu.set_idle_skip(false);
             u64 x = seed;
@@ -1762,6 +1770,32 @@ TEST(cpu_block_cache_and_jit_match_interpreter_on_random_mips4_fpu_programs_with
     R4000::set_jit_fma(false);
     check_random_fpu_programs(true);
     R4000::set_jit_fma(true);
+}
+
+TEST(cpu_block_cache_and_jit_match_interpreter_on_random_r10000_fpu_programs) { check_random_fpu_programs(true, true); }
+
+// On the R10000 a 32-bit write clears a register's upper half. A loop's
+// translation holds the registers it writes and stores them all on its way
+// out, also those this run through it never wrote: a double in a register
+// that is a single only on a path not taken has to survive that.
+TEST(cpu_jit_r10000_double_survives_a_loop_that_writes_a_single_elsewhere) {
+    for (const Engine engine : {Engine::Interpreter, Engine::Blocks, Engine::Jit}) {
+        Rig t(r10000_cpu_options());
+        use_engine(t, engine);
+        t.cpu.set_idle_skip(false);
+        t.cpu.cp0_write(cop0::Status, sr::CU1 | sr::FR | sr::KX);
+        for (unsigned i = 0; i < 32; ++i) t.cpu.fpr[i] = 0x3FF0123456789ABCull + i;
+        t.load({
+            ADDIU(s1, zero, 1000),
+            BEQ(t0, zero, 4), NOP,                              // always: past the singles
+            0x44892000, 0x46042100, 0x46042100,                 // mtc1 t1, $f4; add.s $f4, $f4, $f4, twice
+            ADDIU(s1, s1, -1), BNE(s1, zero, -7), NOP,
+            BEQ(zero, zero, -1), NOP,
+        });
+        t.cpu.run_until(20000);
+        CHECK_EQ(t.cpu.gpr[s1], 0u);
+        for (unsigned i = 0; i < 32; ++i) CHECK_EQ(t.cpu.fpr[i], 0x3FF0123456789ABCull + i);
+    }
 }
 
 // Each MIPS IV instruction the recompiler translates, both ways where it has
