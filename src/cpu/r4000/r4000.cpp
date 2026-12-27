@@ -199,7 +199,7 @@ void R4000::reuse_translation(Block& b) {
         b.jit_region = k.is_region;
         b.region = k.region;
         b.jit_host = b.host;
-        b.runs = kJitThreshold;
+        b.runs = opts_.jit_threshold;
         k.code = nullptr;
         ++jit_reuses_;
     }
@@ -646,9 +646,9 @@ void R4000::run_block(u64 cycle, const u64* limit) {
         }
         if (SG_UNLIKELY(blk->jit_addr64 != addr64_) && (blk->code || blk->other.code)) {
             blk->swap_modes();
-            if (!blk->code) blk->runs = kJitThreshold - 1;
+            if (!blk->code) blk->runs = opts_.jit_threshold - 1;
         }
-        if (jit_buf_ && !start && !blk->code && blk->delay.test == DelayLoop::None && ++blk->runs == kJitThreshold) {
+        if (jit_buf_ && !start && !blk->code && blk->delay.test == DelayLoop::None && ++blk->runs == opts_.jit_threshold) {
             if (!jit_compile(*blk)) {
                 jit_flush();  // the code buffer is full: start afresh
                 ++jit_buffer_flushes_;
@@ -942,7 +942,7 @@ void R4000::promote_loop(u64 target) {
         b.code = b.other.code = nullptr;
         jit_publish(b);
         b.jit_host = nullptr;
-        b.runs = kJitThreshold - 1;
+        b.runs = opts_.jit_threshold - 1;
     }
 }
 
@@ -955,7 +955,7 @@ void R4000::jit_group_failed() {
     b.code = b.other.code = nullptr;
     jit_publish(b);
     b.jit_host = nullptr;
-    b.runs = kJitThreshold - 1;
+    b.runs = opts_.jit_threshold - 1;
 }
 
 // Fast-forwards whole iterations of a confirmed spin loop, stopping strictly

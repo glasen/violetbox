@@ -149,6 +149,10 @@ public:
         // Slots for decoded blocks, as a power of two (see blocks_): one per
         // instruction word of 1 MiB of code. Fewer make a CPU quicker to set up.
         unsigned block_bits = 18;
+        // Runs before a block is translated. A translation costs as much as
+        // running the block some hundred times interpreted, and much code (a
+        // compiler's, say) never runs that often.
+        u32 jit_threshold = 64;
     };
     // Config at reset for the R4600 and R5000 (Indy modules): 32-byte
     // primary lines, parity, sub-block ordering, big-endian, SysClock =
@@ -334,7 +338,6 @@ private:
     // of instructions completed (see jit_x64.cpp). `budget`: how many
     // instructions may start (jit_budget0_).
     using JitFn = u32 (*)(R4000* cpu, u64 pc, u64 budget);
-    static constexpr u32 kJitThreshold = 8;  // runs before a block is translated
     // A region's other blocks (see jit_region()): where they are, and a hash
     // of their instructions, so that its code can be taken back.
     static constexpr unsigned kJitRegionBlocks = 32, kJitRegionOps = 512;
@@ -718,7 +721,7 @@ private:
             head->code = head->other.code = nullptr;
             cpu->jit_publish(*head);
             head->jit_host = nullptr;
-            head->runs = kJitThreshold - 1;
+            head->runs = cpu->opts_.jit_threshold - 1;
         }
     }
     u8* store_code_ = nullptr;        // code flag of the last store lookup's page

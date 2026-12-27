@@ -33,11 +33,12 @@ struct Rig {
     R4000 cpu;
 
     // A small block table: many tests set up hundreds of CPUs. (The emulator's
-    // size: cpu_every_engine_matches_with_the_full_block_table, and the
+    // table size: cpu_every_engine_matches_with_the_full_block_table, and the
     // machines' tests.)
     static inline unsigned block_bits = 16;
     static R4000::Options sized(R4000::Options o) {
         o.block_bits = block_bits;
+        o.jit_threshold = 8;  // most of their code runs only a few times
         return o;
     }
     explicit Rig(const R4000::Options& options = R4000::Options{}) : cpu(bus, sized(options)) {
