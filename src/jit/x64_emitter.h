@@ -302,7 +302,7 @@ public:
     // Points the jump ending at `site` to the current position.
     void bind(std::size_t site) {
         const u32 rel = static_cast<u32>(static_cast<s64>(n_ - site) + (site <= split_ && n_ >= split_ ? far_ : 0));
-        for (int i = 0; i < 4; ++i) buf_[site - 4 + i] = static_cast<u8>(rel >> (8 * i));
+        std::memcpy(buf_.get() + site - 4, &rel, 4);
     }
 
 private:
@@ -322,11 +322,29 @@ private:
     }
     void u32v(u32 v) {
         room(4);
-        for (int i = 0; i < 4; ++i) buf_[n_++] = static_cast<u8>(v >> (8 * i));
+        std::memcpy(buf_.get() + n_, &v, 4);  // (the host is little-endian)
+        n_ += 4;
     }
     void u64v(u64 v) {
         room(8);
-        for (int i = 0; i < 8; ++i) buf_[n_++] = static_cast<u8>(v >> (8 * i));
+        std::memcpy(buf_.get() + n_, &v, 8);
+        n_ += 8;
+    }
+    // Up to eight bytes put together in a register and stored at once: byte
+    // by byte, each store had the compiler load the buffer's fields again.
+    struct Bytes {
+        u64 v = 0;
+        unsigned n = 0;
+        void add(unsigned b) { v |= u64{b & 0xFF} << (8 * n++); }
+        void rex_opt(bool w, unsigned reg, unsigned rm, unsigned index = 0) {
+            const unsigned bits = (static_cast<unsigned>(w) << 3) | ((reg >> 3) << 2) | ((index >> 3) << 1) | (rm >> 3);
+            if (bits) add(0x40 | bits);
+        }
+    };
+    void put(const Bytes& b) {
+        room(8);
+        std::memcpy(buf_.get() + n_, &b.v, 8);
+        n_ += b.n;
     }
     void rex(bool w, unsigned reg, unsigned rm, unsigned index = 0) {
         byte(0x40 | (w << 3) | ((reg >> 3) << 2) | ((index >> 3) << 1) | (rm >> 3));
@@ -336,24 +354,31 @@ private:
     }
     // op reg, [base + index + disp]
     void op_mem(bool w, unsigned opcode, Reg reg, Mem m) {
-        rex_opt(w, reg, m.base, m.index);
-        modrm_mem(opcode, reg, m);
+        Bytes b;
+        b.rex_opt(w, reg, m.base, m.index);
+        put_modrm(b, opcode, reg, m);
     }
-    void modrm_mem(unsigned opcode, Reg reg, Mem m) {
-        byte(opcode);
+    void modrm_mem(unsigned opcode, Reg reg, Mem m) { put_modrm(Bytes{}, opcode, reg, m); }
+    void put_modrm(Bytes b, unsigned opcode, Reg reg, Mem m) {  // b: a REX prefix at most
+        b.add(opcode);
         // No displacement (not with rbp or r13 as the base), 8 or 32 bits.
         const unsigned mod = m.disp == 0 && (m.base & 7) != rbp ? 0 : m.disp >= -128 && m.disp < 128 ? 1 : 2;
         const bool sib = m.index != rsp || (m.base & 7) == rsp;
-        byte((mod << 6) | ((reg & 7) << 3) | (sib ? 4u : m.base & 7u));
-        if (sib) byte(((m.index & 7) << 3) | (m.base & 7));
-        if (mod == 1) byte(static_cast<u8>(m.disp));
-        else if (mod == 2) u32v(static_cast<u32>(m.disp));
+        b.add((mod << 6) | ((reg & 7) << 3) | (sib ? 4u : m.base & 7u));
+        if (sib) b.add(((m.index & 7) << 3) | (m.base & 7));
+        if (mod) {
+            b.v |= u64{static_cast<u32>(m.disp)} << (8 * b.n);
+            b.n += mod == 1 ? 1 : 4;
+        }
+        put(b);
     }
     // [prefix] [REX] 0F op /r, register direct (reg field `reg`, rm field `rm`).
     void xmm_rr(unsigned prefix, bool w, unsigned op, unsigned reg, unsigned rm) {
-        if (prefix) byte(prefix);
-        rex_opt(w, reg, rm);
-        byte(0x0F), byte(op), byte(0xC0 | ((reg & 7) << 3) | (rm & 7));
+        Bytes b;
+        if (prefix) b.add(prefix);
+        b.rex_opt(w, reg, rm);
+        b.add(0x0F), b.add(op), b.add(0xC0 | ((reg & 7) << 3) | (rm & 7));
+        put(b);
     }
     void fma(bool dbl, unsigned op, unsigned dst, unsigned a, unsigned b) {
         byte(0xC4);
@@ -374,9 +399,11 @@ private:
     }
     // op rm, reg (register direct)
     void op_rr(bool w, unsigned opcode, Reg reg, Reg rm) {
-        rex_opt(w, reg, rm);
-        byte(opcode);
-        byte(0xC0 | ((reg & 7) << 3) | (rm & 7));
+        Bytes b;
+        b.rex_opt(w, reg, rm);
+        b.add(opcode);
+        b.add(0xC0 | ((reg & 7) << 3) | (rm & 7));
+        put(b);
     }
 
     std::unique_ptr<u8[]> buf_;
