@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "core/endian.h"
+#include "core/store_port.h"
 #include "core/types.h"
 
 namespace sg {
@@ -35,6 +36,14 @@ public:
         (void)offset;
         (void)size;
         return false;
+    }
+
+    // For the 4 KiB at `offset`: how translated code can leave plain writes
+    // of words and doublewords in the device's queue without calling
+    // write(). It must have the same effect. Null: it can't.
+    virtual const StorePort* store_port(u32 offset) const {
+        (void)offset;
+        return nullptr;
     }
 };
 
@@ -100,6 +109,12 @@ public:
 
     // See Device::read_is_pure. RAM and ROM reads are always pure.
     bool read_is_pure(u64 paddr, unsigned size) const;
+
+    // See Device::store_port.
+    const StorePort* store_port(u64 page) const {
+        const Page* const p = (page >> 32) == 0 ? &pages_[page >> kPageShift] : nullptr;
+        return p && p->device ? p->device->store_port(static_cast<u32>(page) - p->device_base) : nullptr;
+    }
 
     // Debugger hook: every device (MMIO) read, after it completes.
     std::function<void(u64 paddr, unsigned size, u64 value)> device_read_hook;

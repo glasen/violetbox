@@ -20,6 +20,7 @@
 #include "machine/ip22/impact_sampler.h"
 #include "machine/ip22/smooth_line.h"
 #include "mem/bus.h"
+#include "store_port_write.h"
 #include "test.h"
 
 using namespace sg;
@@ -46,9 +47,15 @@ struct Rig {
         : board((sched.set_clock([this] { return now; }), sched), 150.0e6, model, threaded) {
         board.set_irq_callback([this](unsigned line, bool level) { irqs.emplace_back(line, level); });
     }
-    void w(u32 off, u32 v) { CHECK(board.write(off, 4, v)); }
+    bool ports = false;  // write as translated code does
+    unsigned by_port = 0;
+    void wr(u32 off, unsigned size, u64 v) {
+        if (ports) by_port += test::port_write(board, off, size, v);
+        else CHECK(board.write(off, size, v));
+    }
+    void w(u32 off, u32 v) { wr(off, 4, v); }
     void w8(u32 off, u8 v) { CHECK(board.write(off, 1, v)); }
-    void w64(u32 off, u64 v) { CHECK(board.write(off, 8, v)); }
+    void w64(u32 off, u64 v) { wr(off, 8, v); }
     u32 r(u32 off) {
         u64 v = 0;
         CHECK(board.read(off, 4, v));
@@ -1703,9 +1710,11 @@ TEST(impact_command_port_takes_words_and_doublewords) {
         s.insert(s.end(), {(0x002u << 8) | 16, fbits(1), fbits(1)});
     }
     constexpr std::array<u32, 4> kPorts{0x70080, 0x70084, 0x74080, 0x74084};
-    std::vector<u32> pictures[4];
-    for (unsigned way = 0; way < 4; ++way) {
+    std::vector<u32> pictures[8];
+    for (unsigned round = 0; round < 8; ++round) {
+        const unsigned way = round % 4;
         Rig t;
+        t.ports = round >= 4;
         t.console_setup();
         for (unsigned c = 0; c < 2; ++c) {
             gl_context(t, 0x1000 + 0x1000 * c, true, 100 + 250 * static_cast<int>(c), 200, kSize, kSize);
@@ -1717,14 +1726,14 @@ TEST(impact_command_port_takes_words_and_doublewords) {
             }
         }
         unsigned width = 0, height = 0;
-        CHECK(t.board.render(pictures[way], width, height));
+        CHECK(t.board.render(pictures[round], width, height));
         for (int y = 0; y < kSize; ++y)
-            for (int x = 0; x < 250 + kSize; ++x) pictures[way].push_back(gl_pixel(t, x, y));
+            for (int x = 0; x < 250 + kSize; ++x) pictures[round].push_back(gl_pixel(t, x, y));
     }
     unsigned drawn = 0;
     for (std::size_t i = pictures[0].size() - kSize * (250 + kSize); i < pictures[0].size(); ++i) drawn += pictures[0][i] != 0;
     CHECK(drawn > 10000);
-    for (unsigned way = 1; way < 4; ++way) CHECK(pictures[way] == pictures[0]);
+    for (const auto& p : pictures) CHECK(p == pictures[0]);
 }
 
 namespace {
@@ -1884,6 +1893,7 @@ TEST(impact_ge_power_is_exact) {
 // carried out at once.
 TEST(impact_ge_thread_changes_nothing_the_processor_sees) {
     Rig with(Impact::kMaximum4, true), without(Impact::kMaximum4, false);
+    with.ports = true;
     u32 random = 7;
     const auto next = [&random](u32 n) { return random = random * 1103515245u + 12345u, (random >> 16) % n; };
     const auto both = [&](auto&& f) { f(with), f(without); };
@@ -1904,6 +1914,12 @@ TEST(impact_ge_thread_changes_nothing_the_processor_sees) {
             both([](Rig& t) { tok(t, 0x037); });
         } else if (what == 2) {
             both([](Rig& t) { t.w(kFlagClear, ~0u); });
+        } else if (what == 6) {  // the user's flags in the middle of a command
+            both([v = 1u << next(16)](Rig& t) {
+                t.w(kFifo, 0x002u << 8 | 16);
+                t.w(kFifo, fbits(0.5f)), t.w(kFlagSet, v), t.w(kFifo, fbits(0.25f)), t.w(kFlagClear, v ^ 0xFF);
+                t.w(kFifo, fbits(1)), t.w(kFifo, fbits(1));
+            });
         } else if (what == 3) {  // the X server's kind of drawing between
             const int x = static_cast<int>(next(900)), y = static_cast<int>(next(900));
             const u32 c = next(0x10000) * 251;
@@ -1927,6 +1943,7 @@ TEST(impact_ge_thread_changes_nothing_the_processor_sees) {
         CHECK_EQ(with.irqs.size(), without.irqs.size());
     }
     CHECK(answers > 20);
+    CHECK(with.by_port > 50000);
     CHECK(with.irqs == without.irqs);
     CHECK_EQ(with.board.pixels_drawn(), without.board.pixels_drawn());
     std::vector<u32> a, b;

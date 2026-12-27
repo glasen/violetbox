@@ -14,6 +14,7 @@
 #include <memory>
 #include <vector>
 
+#include "core/store_port.h"
 #include "core/types.h"
 
 namespace sg {
@@ -301,11 +302,13 @@ private:
         u64 tag = ~u64{0};  // (vaddr >> 12) | asid_tag_ (ASID and generation)
         u8* host = nullptr; // host pointer to the 4 KiB page, or nullptr for MMIO
         u64 ppage = 0;      // physical page address
-        // Stores: the page's code flag (host pages only; see Bus::code_flag).
+        // Stores: the page's code flag (see Bus::code_flag); without a host
+        // page, the device's way around write(), if any (Device::store_port).
         // Fetches and loads: what to add to an address in the page for the
         // host's, as a number.
         union {
             u8* code = nullptr;
+            const StorePort* port;
             u64 to_host;
         };
     };

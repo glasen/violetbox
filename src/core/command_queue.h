@@ -18,6 +18,7 @@
 #include <mutex>
 #include <thread>
 
+#include "core/store_port.h"
 #include "core/types.h"
 
 namespace sg {
@@ -35,15 +36,18 @@ public:
     CommandQueue& operator=(const CommandQueue&) = delete;
 
     // A command is written to claim(), up to kMaxCommand words, then added.
-    u32* claim() { return ring_.get() + head_ % kLap; }
+    u32* claim() { return tail_.at; }
     void add(unsigned words) {
         if (!threaded_) return sink_(ring_.get(), words);
-        head_ += words;
-        if (SG_UNLIKELY(head_ - handed_ >= kBatch || head_ % kLap >= kSize)) hand_over();
+        tail_.at += words;
+        if (SG_UNLIKELY(tail_.at >= tail_.end)) hand_over();
     }
     void drain() {
-        if (head_ != finished_) settle();
+        if (head() != finished_) settle();
     }
+    // For adding commands without a call (see StorePort). Without a thread
+    // there is never room.
+    QueueTail* tail() { return &tail_; }
 
 private:
     // The ring is filled a lap at a time. A lap ends with the command that
@@ -68,7 +72,11 @@ private:
     std::array<Batch, kBatches> batches_;
     // The machine's thread: how far commands were added, given to the other
     // thread, and known to be done.
-    u64 head_ = 0, handed_ = 0, finished_ = 0;
+    u64 head() const { return lap_ + static_cast<u64>(tail_.at - ring_.get()); }
+    void set_end();
+    QueueTail tail_;
+    u64 lap_ = 0;  // the position the lap being filled begins at
+    u64 handed_ = 0, finished_ = 0;
     alignas(64) std::atomic<u64> queued_{0};  // batches
     alignas(64) std::atomic<u64> done_{0};    // the position the thread has got to
     alignas(64) std::atomic<u64> wanted_{0};  // the one the machine's thread sleeps for (0: awake)

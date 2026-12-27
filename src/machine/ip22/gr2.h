@@ -129,9 +129,11 @@ private:
     u32 read_word(u32 offset);
     void write_word(u32 offset, u32 value, bool narrow);
     u32 hq_read(u32 reg);
-    void command(u32 index, u32 value) {
+    const StorePort* store_port(u32 offset) const override;
+    static constexpr u32 kPair = 0x80000000u;  // a doubleword: two commands
+    void command(u32 at, u32 value) {  // at: bytes from the port's start
         u32* c = fifo_->claim();
-        c[0] = index, c[1] = value;
+        c[0] = at, c[1] = value;
         fifo_->add(2);
     }
     void hq_write(u32 reg, u32 value);
@@ -148,6 +150,7 @@ private:
     // The engine's commands. The engine, the raster engine and what they
     // share with the host are its thread's until it is drained.
     std::unique_ptr<CommandQueue> fifo_;
+    std::array<StorePort, 32> ports_{};  // the pages of the command port
 
     std::array<u32, 0x41> hq_{};      // HQ2 registers as written
     std::vector<u32> hq_microcode_;

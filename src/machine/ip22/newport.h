@@ -85,6 +85,7 @@ private:
         bool read(u32 offset, unsigned size, u64& value) override;
         bool write(u32 offset, unsigned size, u64 value) override;
         bool read_is_pure(u32 offset, unsigned size) const override;
+        const StorePort* store_port(u32 offset) const override;
 
     private:
         Newport& board_;
@@ -318,6 +319,7 @@ private:
     // drawn_version_ and pixels_drawn_ are that thread's until it is drained;
     // the display side (display_register()) never is.
     std::unique_ptr<CommandQueue> fifo_;
+    std::array<StorePort, 2> ports_{};  // the pages of its registers
 };
 
 }  // namespace sg::ip22

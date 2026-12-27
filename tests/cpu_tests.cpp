@@ -10,6 +10,7 @@
 #include <tuple>
 #include <vector>
 
+#include "core/command_queue.h"
 #include "core/endian.h"
 #include "cpu/r4000/r4000.h"
 #include "mem/bus.h"
@@ -2539,6 +2540,191 @@ TEST(cpu_device_accesses_happen_at_the_same_cycles_in_every_engine) {
         CHECK(run(Engine::Jit) == reference);
     }
     CHECK(events > 500 && interrupts > 500 && refills > 500);
+}
+
+// Stores to a device that offers its queue to translated code (StorePort),
+// through registers that at other times point to memory, or to registers the
+// device takes itself, across its pages and misaligned: it gets the same
+// writes in the same order as from the interpreter, and reads see them all.
+static void check_random_queued_stores(u32 first_seed, u32 seeds, const R4000::Options& options, u32 status) {
+    struct Queueing final : Device {
+        std::vector<u64> log;  // the queue's thread's, until it is drained
+        std::array<StorePort, 3> ports{};
+        u64 calls = 0;
+        // The third page collects thirteen words at a time, without headers.
+        std::array<u32, 13> words{};
+        QueueTail collected{words.data(), words.data() + words.size()};
+        void collect(u32 w) {
+            *collected.at++ = w;
+            if (collected.at != collected.end) return;
+            queue.drain();
+            log.insert(log.end(), words.begin(), words.end());
+            collected.at = words.data();
+        }
+        CommandQueue queue{[this](const u32* w, unsigned n) {
+            for (const u32* const end = w + n; w != end;) {
+                const u32 size = *w >> 16;
+                log.push_back(*w), log.push_back(size == 8 ? u64{w[1]} << 32 | w[2] : w[1]);
+                w += size == 8 ? 3 : 2;
+            }
+        }, true};
+        static bool own(u32 a) { return (a & 0x7F8) == 0x48 || (a & 0x7F8) == 0x100; }
+        Queueing() {
+            for (u32 a = 0; a < 0x2000; a += 8) ports[a >> 12].not_queued[(a & 0xFFF) / 8] = own(a);
+            for (u32 p = 0; p < 2; ++p) ports[p].tail = queue.tail(), ports[p].header4 = 4u << 16 | p << 12, ports[p].header8 = 8u << 16 | p << 12;
+            ports[2].not_queued = ports[0].not_queued, ports[2].tail = &collected, ports[2].bare = true;
+        }
+        const char* name() const override { return "queueing"; }
+        const StorePort* store_port(u32 a) const override { return a < 0x3000 ? &ports[a >> 12] : nullptr; }
+        bool read(u32 a, unsigned size, u64& v) override {
+            queue.drain();
+            v = (log.empty() ? a : log.back() * 77 + log.size()) >> (size == 8 ? 0 : 3);
+            return true;
+        }
+        bool write(u32 a, unsigned size, u64 v) override {
+            ++calls;
+            if (own(a)) {
+                queue.drain();
+                log.push_back(u64{1} << 40 | a << 4 | size), log.push_back(v);
+                return true;
+            }
+            if (a >> 12 == 2 && size >= 4) {
+                if (size == 8) collect(static_cast<u32>(v >> 32));
+                collect(static_cast<u32>(v));
+                return true;
+            }
+            u32* const c = queue.claim();
+            c[0] = size << 16 | a;
+            if (size == 8) c[1] = static_cast<u32>(v >> 32), c[2] = static_cast<u32>(v);
+            else c[1] = static_cast<u32>(v);
+            queue.add(size == 8 ? 3 : 2);
+            return true;
+        }
+    };
+    constexpr u32 kList = 0x100000, kData = 0x200000, kPhys = 0x1F000000;
+    u64 written = 0, by_call = 0, faults = 0;
+    for (u32 seed = first_seed; seed < first_seed + seeds; ++seed) {
+        u64 x = seed * 0x9E3779B97F4A7C15ull + 1;
+        auto rnd = [&](u32 n) {
+            x ^= x << 13, x ^= x >> 7, x ^= x << 17;
+            return static_cast<u32>(x % n);
+        };
+        // s0 to s2 come from a list, new ones every round.
+        std::vector<u32> prog{LW(s0, 0, s5), LW(s1, 4, s5), LW(s2, 8, s5), ADDIU(s5, s5, 12)};
+        const unsigned regs[] = {zero, t0, t1, t2, t3, v0};
+        for (unsigned n = 0, ops = 6 + rnd(30); n < ops; ++n) {
+            const unsigned base = s0 + rnd(3), r = regs[rnd(6)], f = 2 * rnd(8);
+            const auto at = [&](u32 size) { return static_cast<s32>(size * rnd(64 / size)) + (rnd(60) ? 0 : 1); };
+            switch (rnd(21)) {
+                case 20:  // the mapped pages change places
+                    if (rnd(2)) break;
+                    prog.insert(prog.end(), {MTC0(a2, cop0::EntryLo0), MTC0(a3, cop0::EntryLo1), TLBWI, R(0x26, a2, a3, a2), R(0x26, a2, a3, a3), R(0x26, a2, a3, a2)});
+                    break;
+                case 0: case 1: case 2: case 3: prog.push_back(I(0x2B, base, r, at(4))); break;  // SW
+                case 4: case 5: prog.push_back(I(0x3F, base, r, at(8))); break;                 // SD
+                case 6: case 7: case 8: prog.push_back(I(0x39, base, f, at(4))); break;         // SWC1
+                case 9: prog.push_back(I(0x3D, base, f, at(8))); break;                         // SDC1
+                case 10:  // SWXC1, SDXC1
+                    if (options.core == Core::R10000) prog.push_back(0x13u << 26 | base << 21 | unsigned{t4} << 16 | f << 11 | (rnd(2) ? 8u : 9u));
+                    break;
+                case 11: prog.push_back(I(rnd(2) ? 0x28 : 0x29, base, r, at(2))); break;       // SB, SH
+                case 12: prog.push_back(I(rnd(2) ? 0x2A : 0x2D, base, r, at(1))); break;       // SWL, SDR
+                case 13: prog.insert(prog.end(), {LW(v1, at(4), base), R(0x26, v0, v1, v0)}); break;
+                case 14: prog.push_back(I(0x31, base, f, at(4))); break;                        // LWC1
+                case 15: prog.push_back(0x11u << 26 | 4u << 21 | r << 16 | f << 11); break;     // MTC1
+                case 16: prog.push_back(ADDIU(base, base, 8 * (static_cast<s32>(rnd(9)) - 4))); break;
+                case 17: prog.insert(prog.end(), {BNE(r, v0, 1), I(0x2B, base, t1, at(4) & ~3)}); prog.push_back(ADDIU(t2, t2, 5)); break;
+                default: prog.push_back(ADDIU(t0 + rnd(4), regs[rnd(6)], static_cast<s32>(rnd(0x7000)))); break;
+            }
+        }
+        for (int twice = 0; twice < 2; ++twice) {  // (a fault in the first one's delay slot goes on after it)
+            prog.push_back(BEQ(zero, zero, -static_cast<s32>(prog.size() + 1)));
+            prog.push_back(rnd(2) ? NOP : I(rnd(2) ? 0x2B : 0x39, s1, 2, 16));
+        }
+        std::vector<u32> list;
+        const u32 mostly = 1 + rnd(12);
+        while (list.size() < 0x9000) {
+            const u32 page = rnd(mostly) ? 0xBF000000u : std::array<u32, 5>{0x80000000u + kData, 0x00400000u + 0x1000 * rnd(2), 0xBF000000u, 0xBF001000u, 0xBF002000u}[rnd(5)];
+            list.push_back(page + 8 * rnd(0x1E0) + (rnd(30) ? 0 : 0xF80) + (rnd(200) ? 0 : 1 + rnd(7)));
+        }
+        auto run = [&](Engine engine) {
+            Rig t(options);
+            use_engine(t, engine);
+            t.cpu.set_idle_skip(false);
+            Queueing dev;
+            t.bus.map_device(kPhys, Bus::kPageSize, &dev);
+            for (std::size_t i = 0; i < prog.size(); ++i) t.w32(0x1000 + 4 * i, prog[i]);
+            for (std::size_t i = 0; i < list.size(); ++i) t.w32(kList + 4 * i, list[i]);
+            for (const u64 vector : {0x000, 0x080, 0x180})  // skip the access
+                t.load({ADDIU(k1, k1, 1), MFC0(k0, cop0::EPC), ADDIU(k0, k0, 4), MTC0(k0, cop0::EPC), ERET}, vector);
+            // Mapped: a page of the device, then one of memory.
+            t.cpu.gpr[t4] = 16;
+            t.cpu.cp0_write(cop0::EntryHi, 0x00400000);
+            t.cpu.gpr[a3] = ((kPhys >> 12) + 1) << 6 | 0x17;
+            t.cpu.gpr[a2] = ((kData >> 12) + 1) << 6 | 0x1F;
+            t.cpu.cp0_write(cop0::EntryLo0, t.cpu.gpr[a3]);
+            t.cpu.cp0_write(cop0::EntryLo1, t.cpu.gpr[a2]);
+            t.load({TLBWI});
+            t.steps(1);
+            t.w32(0x1000, prog[0]);
+            t.cpu.cp0_write(cop0::Status, status);
+            t.cpu.set_pc(kCode);
+            t.cpu.gpr[s5] = 0xFFFFFFFF80000000ull + kList;
+            t.cpu.run_until(60000);
+            dev.queue.drain();
+            dev.log.insert(dev.log.end(), dev.words.data(), dev.collected.at);
+            if (engine == Engine::Interpreter) written += dev.log.size() / 2, faults += t.cpu.gpr[k1];
+            if (engine == Engine::Jit) by_call += dev.calls;
+            return std::pair{capture(t, kData, 0x3000), dev.log};
+        };
+        const auto reference = run(Engine::Interpreter);
+        for (const Engine engine : {Engine::Blocks, Engine::Jit}) {
+            if (run(engine) == reference) continue;
+            CHECK_EQ(seed, 0u);  // report the failing seed and engine
+            CHECK_EQ(static_cast<int>(engine), -1);
+            return;
+        }
+    }
+    CHECK(written > 5000 * u64{seeds});
+    CHECK(faults > 10 * seeds);
+    if (R4000::jit_available()) CHECK(by_call < written / 2);
+}
+// A loop that only stores to such a device is at work, not idle.
+TEST(cpu_idle_skip_never_skips_queued_stores) {
+    struct Counting final : Device {
+        std::array<u32, 1 << 16> words{};
+        QueueTail tail{words.data(), words.data() + words.size()};
+        StorePort port;
+        Counting() { port.tail = &tail; }
+        const char* name() const override { return "counting"; }
+        const StorePort* store_port(u32) const override { return &port; }
+        bool read(u32, unsigned, u64& v) override { return v = 0, true; }
+        bool write(u32 a, unsigned, u64 v) override { return *tail.at++ = a, *tail.at++ = static_cast<u32>(v), true; }
+    };
+    std::ptrdiff_t stored[2];
+    for (const bool skip : {false, true}) {
+        Rig t;
+        use_engine(t, Engine::Jit);
+        t.cpu.set_idle_skip(skip);
+        Counting dev;
+        t.bus.map_device(0x1F000000, Bus::kPageSize, &dev);
+        t.cpu.gpr[t0] = 0xFFFFFFFFBF000000ull;
+        t.load({BEQ(zero, zero, -1), SW(t1, 16, t0)});
+        t.cpu.run_until(20000);
+        stored[skip] = dev.tail.at - dev.words.data();
+    }
+    CHECK(stored[0] > 10000);
+    CHECK_EQ(stored[1], stored[0]);
+}
+TEST(cpu_every_engine_queues_the_same_stores_for_a_device) {
+    check_random_queued_stores(1, 60, R4000::Options{}, sr::CU1);
+    check_random_queued_stores(1001, 60, R4000::Options{}, sr::CU1 | sr::FR | sr::KX);
+}
+TEST(cpu_every_engine_queues_the_same_stores_for_a_device_on_an_r10000) {
+    R4000::Options o;
+    o.core = Core::R10000, o.prid = 0x0925, o.config = R4000::kR10000Config;
+    check_random_queued_stores(2001, 60, o, sr::CU1);
+    check_random_queued_stores(3001, 60, o, sr::CU1 | sr::FR | sr::XX);
 }
 
 // A TLB write that maps the running code's own page elsewhere: the very next

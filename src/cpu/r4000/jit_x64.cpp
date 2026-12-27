@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -1907,6 +1908,79 @@ bool R4000::jit_compile(Block& b) {
             e.cmp8_imm(m_llbit, 0);
             slow.push_back(e.jcc(Cond::E));
         }
+        // A word or doubleword for a device that queues it: added to the
+        // queue here, as the device's write() would (see StorePort). `from`:
+        // no host page, with the address in rax, the tag wanted in rcx and
+        // the entry's place in rdx.
+        struct PortWay {
+            std::vector<std::size_t> from;
+            Known::Page* unset = nullptr;  // looked up for those that follow
+            int fp_reg = -1;               // where the FPU register to store is held
+            std::size_t path = 0;          // in alt_paths
+        };
+        std::shared_ptr<PortWay> port;
+        if (is_store && !merge && size >= 4 && opc != 0x38) {
+            port = std::make_shared<PortWay>();
+            if (fp) port->fp_reg = fp_slot(freg, size == 8);  // (loaded here, before the ways part)
+        }
+        auto port_way = [&] {
+            if (!port) return;
+            port->path = alt_paths.size();
+            const s32 unset = port->unset ? static_cast<s32>(port->unset - known.pages.data()) : -1;
+            alt_paths.push_back({{},
+                                 [this, &e, &cached, &host_of, &gpr_at, &fp_mem, port, fp, freg, rt, size, unset, m_change_epoch](std::vector<std::size_t>& s) {
+                                     for (std::size_t site : port->from) e.bind(site);
+                                     auto entry = [&](std::size_t field) { return Mem{kTlb, kTableBytes + static_cast<s32>(field), rdx}; };
+                                     e.alu(Alu::Xor, rcx, entry(offsetof(FastEntry, tag)));
+                                     static_assert(kFastNoHost == u64{1} << 63);
+                                     e.shift_imm(Shift::Shl, rcx, 1, true);
+                                     s.push_back(e.jcc(Cond::Ne));  // no such entry
+                                     e.mov(rdx, entry(offsetof(FastEntry, port)));
+                                     e.test(rdx, rdx);
+                                     s.push_back(e.jcc(Cond::E));
+                                     e.alu_imm(Alu::And, rax, 0xFFF, false);
+                                     e.mov32(rcx, rax);
+                                     e.shift_imm(Shift::Shr, rcx, 3, false);
+                                     e.cmp8_imm(Mem{rdx, static_cast<s32>(offsetof(StorePort, not_queued)), rcx}, 0);
+                                     s.push_back(e.jcc(Cond::Ne));
+                                     const Mem at{rdx, static_cast<s32>(offsetof(QueueTail, at))};
+                                     auto claim = [&](s32 bytes) {
+                                         e.mov(rdx, Mem{rdx, static_cast<s32>(offsetof(StorePort, tail))});
+                                         e.mov(rcx, at);
+                                         e.alu_imm(Alu::Add, rcx, bytes);
+                                         e.alu(Alu::Cmp, rcx, Mem{rdx, static_cast<s32>(offsetof(QueueTail, end))});
+                                         s.push_back(e.jcc(Cond::Ae));
+                                         e.mov(at, rcx);
+                                     };
+                                     e.cmp8_imm(Mem{rdx, static_cast<s32>(offsetof(StorePort, bare))}, 0);
+                                     const std::size_t bare = e.jcc(Cond::Ne);
+                                     e.alu(Alu::Add, rax, Mem{rdx, static_cast<s32>(size == 8 ? offsetof(StorePort, header8) : offsetof(StorePort, header4))}, false);
+                                     claim(4 + static_cast<s32>(size));
+                                     e.mov(Mem{rcx, -4 - static_cast<s32>(size)}, rax, false);
+                                     const std::size_t value = e.jmp();
+                                     e.bind(bare);
+                                     claim(static_cast<s32>(size));
+                                     e.bind(value);
+                                     // (Not read() and the like: they go by what is loaded now.)
+                                     if (!fp && rt == 0) e.mov_imm32(rax, 0);
+                                     else if (!fp && cached(rt)) e.mov(rax, host_of[rt]);
+                                     else if (!fp) e.mov(rax, gpr_at(rt), size == 8);
+                                     else if (port->fp_reg >= 0) e.movq_from_xmm(rax, kFpCacheRegs[port->fp_reg], size == 8);
+                                     else e.mov(rax, fp_mem(freg, size == 8), size == 8);
+                                     e.mov(Mem{rcx, -4}, rax, false);
+                                     if (size == 8) {
+                                         e.shift_imm(Shift::Shr, rax, 32, true);
+                                         e.mov(Mem{rcx, -8}, rax, false);
+                                     }
+                                     e.alu_imm(Alu::Add, m_change_epoch, 1);  // touch()
+                                     if (unset >= 0) e.mov_store_imm(Mem{kCpu, offset_of(this, &jit_pages_[static_cast<std::size_t>(unset)].page)}, JitPage::kNone);
+                                 },
+                                 0});
+        };
+        auto end_port_way = [&] {
+            if (port) alt_paths[port->path].join = e.size();
+            return true;
+        };
         // Operands are loaded before the paths split, so both agree.
         // In a group whose page is known: at the host address of its first.
         if (bool store; access_size(w, store) && rs != 0) {
@@ -1976,7 +2050,7 @@ bool R4000::jit_compile(Block& b) {
             // Another page after all: the whole lookup, out of line, which
             // leaves the host address in rax too.
             alt_paths.push_back({{e.jcc(Cond::Ne)},
-                                 [this, &e, table, is_store, m_asid_tag](std::vector<std::size_t>& s) {
+                                 [this, &e, table, is_store, port, m_asid_tag](std::vector<std::size_t>& s) {
                                      e.mov(rcx, rax);
                                      e.mov32(rdx, rax);
                                      e.shift_imm(Shift::Shr, rcx, 12, true);
@@ -1985,7 +2059,7 @@ bool R4000::jit_compile(Block& b) {
                                      e.alu_imm(Alu::And, rdx, (kFastEntries - 1) << 5, false);
                                      auto entry = [&](std::size_t field) { return Mem{kTlb, table + static_cast<s32>(field), rdx}; };
                                      e.alu(Alu::Cmp, rcx, entry(offsetof(FastEntry, tag)));
-                                     s.push_back(e.jcc(Cond::Ne));
+                                     (port ? port->from : s).push_back(e.jcc(Cond::Ne));
                                      if (!is_store) {
                                          e.alu(Alu::Add, rax, entry(offsetof(FastEntry, to_host)));
                                          return;
@@ -2002,8 +2076,10 @@ bool R4000::jit_compile(Block& b) {
             alt_paths.back().join = e.size();
             if (!aligned && size > near->align) near->align = size, near->offset = offset;
             if (is_store) {
+                port_way();
                 e.mov(rcx, rax);
-                return finish_store(w, size, fp, freg);
+                finish_store(w, size, fp, freg);
+                return end_port_way();
             }
             return finish_load(w, size, fp, freg, Mem{rax, 0});
         }
@@ -2023,7 +2099,9 @@ bool R4000::jit_compile(Block& b) {
         e.alu_imm(Alu::And, rdx, (kFastEntries - 1) << 5, false);
         auto entry = [&](std::size_t field) { return Mem{kTlb, table + static_cast<s32>(field), rdx}; };
         e.alu(Alu::Cmp, rcx, entry(offsetof(FastEntry, tag)));
-        slow.push_back(e.jcc(Cond::Ne));
+        (port ? port->from : slow).push_back(e.jcc(Cond::Ne));
+        if (port) port->unset = keep;
+        port_way();
         if (keep) {
             const auto [m_page, m_to_host] = page_mem(keep);
             const Reg h = is_store ? rcx : rdx;
@@ -2045,7 +2123,8 @@ bool R4000::jit_compile(Block& b) {
             e.mov(m_to_host, h);
             if (!is_store) return finish_load(w, size, fp, freg, Mem{rdx, 0, rax});
             e.alu(Alu::Add, rcx, rax);
-            return finish_store(w, size, fp, freg);
+            finish_store(w, size, fp, freg);
+            return end_port_way();
         }
         if (!is_store && !merge && opc != 0x30) {
             e.mov(rdx, entry(offsetof(FastEntry, to_host)));
@@ -2154,7 +2233,8 @@ bool R4000::jit_compile(Block& b) {
             return true;
         }
         e.alu(Alu::Add, rcx, rax);  // the host address
-        return finish_store(w, size, fp, freg);
+        finish_store(w, size, fp, freg);
+        return end_port_way();
     };
 
     // Register operations, inline; others of the kind call their handler

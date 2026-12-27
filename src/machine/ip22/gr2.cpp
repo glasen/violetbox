@@ -72,7 +72,11 @@ Gr2::Gr2(Scheduler& scheduler, double cpu_hz, Model model, bool threaded)
       model_(model),
       fifo_(std::make_unique<CommandQueue>(
           [this](const u32* w, unsigned n) {
-              for (; n; n -= 2, w += 2) engine_.push(w[0], w[1]);
+              for (const u32* const end = w + n; w != end; w += 2) {
+                  const u32 index = (w[0] & ~kPair) / 4;
+                  engine_.push(index, w[1]);
+                  if (w[0] & kPair) engine_.push(index + 1, w[2]), ++w;
+              }
           },
           threaded)),
       hq_microcode_(8192),
@@ -83,6 +87,8 @@ Gr2::Gr2(Scheduler& scheduler, double cpu_hz, Model model, bool threaded)
           set_irq(kRetrace, false);
           set_irq(kVerticalStatus, false);
       }) {
+    for (u32 page = 0; page < ports_.size(); ++page)
+        ports_[page].tail = fifo_->tail(), ports_[page].header4 = page << 12, ports_[page].header8 = kPair | page << 12;
     retrace_timer_.schedule_in(static_cast<u64>(cpu_hz_ / 60));
 }
 
@@ -142,6 +148,12 @@ bool Gr2::write(u32 offset, unsigned size, u64 value) {
     return true;
 }
 
+const StorePort* Gr2::store_port(u32 offset) const {
+    static_assert(kFifoEnd - kFifo == std::tuple_size_v<decltype(ports_)> << 12);
+    const u32 at = (offset & 0x3FFFFF) - kFifo;
+    return at < kFifoEnd - kFifo ? &ports_[at >> 12] : nullptr;
+}
+
 u32 Gr2::read_word(u32 at) {
     if (at < kSharedEnd) {
         fifo_->drain();
@@ -180,7 +192,7 @@ u32 Gr2::read_word(u32 at) {
 }
 
 void Gr2::write_word(u32 at, u32 value, bool narrow) {
-    if (at >= kFifo && at < kFifoEnd) return command((at - kFifo) / 4, value);
+    if (at >= kFifo && at < kFifoEnd) return command(at - kFifo, value);
     if (at < kSharedEnd) {
         fifo_->drain();
         host_.shared[at / 4] = value;
@@ -235,8 +247,8 @@ void Gr2::hq_write(u32 reg, u32 value) {
         case kHqFin1: host_.fin[0] = value; return;
         case kHqFin2: host_.fin[1] = value; return;
         case kHqFin3: host_.fin[2] = value; return;
-        case kHqDma: command(Gr2Engine::kDmaData, value); return;
-        case kHqUnstall: command(Gr2Engine::kUnstall, 0); return;
+        case kHqDma: command(Gr2Engine::kDmaData * 4, value); return;
+        case kHqUnstall: command(Gr2Engine::kUnstall * 4, 0); return;
         case kHqLoadGe: {  // a geometry engine microword: 128 bits staged in the first one's memory, 32 here
             auto& w = ge_microcode_[hq_[kHqGePc / 4] & 0xFFFF];
             std::copy_n(ge_ram_.begin() + kGeStage, 4, w.begin());

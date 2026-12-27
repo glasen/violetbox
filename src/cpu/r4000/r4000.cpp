@@ -1468,8 +1468,9 @@ SG_FORCEINLINE void R4000::fill_fast(u64 vaddr, Access acc, u8* host, u64 ppage)
     e.tag = (vaddr >> 12) | asid_tag_ | (host || acc == Access::Fetch ? 0 : kFastNoHost);
     e.host = host;
     e.ppage = ppage;
-    if (acc == Access::Store) store_code_ = e.code = host ? bus_.code_flag(host) : nullptr;
-    else e.to_host = reinterpret_cast<uintptr_t>(host) - (vaddr & ~u64{0xFFF});
+    if (acc != Access::Store) e.to_host = reinterpret_cast<uintptr_t>(host) - (vaddr & ~u64{0xFFF});
+    else if (host) store_code_ = e.code = bus_.code_flag(host);
+    else e.port = bus_.store_port(ppage);
 }
 
 void R4000::refill_done() {
@@ -1497,7 +1498,7 @@ SG_FORCEINLINE bool R4000::lookup(u64 vaddr, u8*& host, u64& paddr) {
     if (SG_LIKELY((e.tag & ~kFastNoHost) == ((vaddr >> 12) | asid_tag_))) {
         host = e.host;
         paddr = e.ppage | (vaddr & 0xFFF);
-        if constexpr (A == Access::Store) store_code_ = e.code;
+        if constexpr (A == Access::Store) store_code_ = e.code;  // (of a host page)
         return true;
     }
     return lookup_slow(vaddr, A, host, paddr);

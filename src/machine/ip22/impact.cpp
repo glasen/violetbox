@@ -93,6 +93,9 @@ Impact::Impact(Scheduler& scheduler, double cpu_hz, Model model, bool threaded)
         pixmem_[e] = pixels_own_[e];
         row_written_[e].assign(std::size_t{kPages} * kTileRows, 0);
     }
+    port_.tail = &tail_, port_.bare = true;
+    port_.not_queued.fill(1);
+    port_.not_queued[kUFifo0 / 8] = 0;  // and kUFifo1; kUFifoGl0 and 1 in its other page
     reset();
 }
 
@@ -104,7 +107,7 @@ void Impact::reset() {
     std::fill(priv_.begin(), priv_.end(), 0);
     flags_ = flag_enable_ = int_enable_ = 0;
     cfifo_high_ = cfifo_low_ = 0;
-    user_port_ = FifoPort{};
+    user_port_ = FifoPort{}, tail_ = {};
     priv_port_ = FifoPort{};
     dma_regs_.fill(0);
     reif_regs_.fill(0);
@@ -280,18 +283,25 @@ SG_FORCEINLINE void Impact::user_word(u32 word) {
 bool Impact::write(u32 offset, unsigned size, u64 value) {
     // The command port (kUFifo0, kUFifo1, kUFifoGl0, kUFifoGl1) takes nearly
     // all of what a GL program writes.
+    take_tail();
     if (SG_LIKELY((offset & ~0x4004u) == kUser + kUFifo0)) {
         if (size == 8 && !(offset & 4)) {
             user_word(static_cast<u32>(value >> 32));
             user_word(static_cast<u32>(value));
+            offer_tail();
             return true;
         }
         if (size == 4) {
             user_word(static_cast<u32>(value));
+            offer_tail();
             return true;
         }
     }
     return write_other(offset, size, value);
+}
+
+const StorePort* Impact::store_port(u32 offset) const {
+    return (offset & ~0x4000u) == kUser ? &port_ : nullptr;
 }
 
 bool Impact::write_other(u32 offset, unsigned size, u64 value) {

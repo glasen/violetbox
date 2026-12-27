@@ -116,6 +116,17 @@ private:
     };
     void fifo_push(FifoPort& port, u32 word);
     void user_word(u32 word);
+    // While the user's port collects a command, translated code adds its
+    // words there, up to the last one: write() looks how far it came first.
+    const StorePort* store_port(u32 offset) const override;
+    void take_tail() {
+        if (tail_.end) user_port_.got = static_cast<unsigned>(tail_.at - user_port_.data.data()), tail_ = {};
+    }
+    void offer_tail() {
+        if (user_port_.in_command) tail_ = {user_port_.data.data() + user_port_.got, user_port_.data.data() + user_port_.need};
+    }
+    QueueTail tail_;  // no `end`: nothing is offered
+    StorePort port_;
     bool write_other(u32 offset, unsigned size, u64 value);
     // Hands a whole command to the GE11s' thread, if that can carry it out
     // beside the processor; false: it is for here, now (and the engines have

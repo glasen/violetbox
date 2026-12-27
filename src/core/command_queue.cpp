@@ -28,7 +28,13 @@ void rest() {
 }  // namespace
 
 CommandQueue::CommandQueue(Sink sink, bool threaded)
-    : sink_(std::move(sink)), threaded_(threaded), ring_(std::make_unique<u32[]>(threaded ? kLap : kMaxCommand)) {}
+    : sink_(std::move(sink)), threaded_(threaded), ring_(std::make_unique<u32[]>(threaded ? kLap : kMaxCommand)) {
+    tail_.at = tail_.end = ring_.get();
+    if (threaded_) set_end();
+}
+
+// A batch ends where it is long enough, or with the lap.
+void CommandQueue::set_end() { tail_.end = ring_.get() + std::min(handed_ - lap_ + kBatch, kSize); }
 
 CommandQueue::~CommandQueue() {
     if (!thread_.joinable()) return;
@@ -44,9 +50,10 @@ void CommandQueue::hand_over() {
     if (!thread_.joinable()) thread_ = std::thread([this] { loop(); });
     const u64 n = queued_.load(std::memory_order_relaxed);
     Batch& b = batches_[n % kBatches];
-    b.at = static_cast<u32>(handed_ % kLap), b.words = static_cast<u32>(head_ - handed_);
-    if (head_ % kLap >= kSize) head_ += kLap - head_ % kLap;  // the next lap
-    b.next = handed_ = head_;
+    b.at = static_cast<u32>(handed_ - lap_), b.words = static_cast<u32>(head() - handed_);
+    if (tail_.at >= ring_.get() + kSize) tail_.at = ring_.get(), lap_ += kLap;  // the next lap
+    b.next = handed_ = head();
+    set_end();
     queued_.store(n + 1);
     if (asleep_.load()) {
         { std::lock_guard<std::mutex> lock(mutex_); }  // it is waiting, or will look again
@@ -63,13 +70,12 @@ void CommandQueue::hand_over() {
 void CommandQueue::settle() {
     finished_ = done_.load(std::memory_order_acquire);
     if (finished_ == handed_) {  // the thread has nothing to do, so these are done here
-        const u64 from = handed_;
-        const unsigned words = static_cast<unsigned>(head_ - from);
-        head_ = from;  // it never sees them
-        if (words) sink_(&ring_[from % kLap], words);
+        const unsigned words = static_cast<unsigned>(head() - handed_);
+        tail_.at -= words;  // it never sees them
+        if (words) sink_(tail_.at, words);
         return;
     }
-    if (head_ != handed_) hand_over();
+    if (head() != handed_) hand_over();
     wait_for(handed_);
 }
 

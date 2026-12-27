@@ -41,6 +41,7 @@
 
 #include "core/scheduler.h"
 #include "machine/ip22/gr2.h"
+#include "store_port_write.h"
 #include "test.h"
 
 using namespace sg;
@@ -57,7 +58,13 @@ struct Rig {
     Gr2 gr2;
     explicit Rig(Gr2::Model m = Gr2::kXz, bool threaded = true) : gr2((sched.set_clock([this] { return now; }), sched), 150.0e6, m, threaded) {}
 
-    void w(u32 offset, u32 value) { CHECK(gr2.write(offset, 4, value)); }
+    bool ports = false;  // write as translated code does
+    unsigned by_port = 0;
+    void w(u32 offset, u32 value) { wr(offset, 4, value); }
+    void wr(u32 offset, unsigned size, u64 value) {
+        if (ports) by_port += test::port_write(gr2, offset, size, value);
+        else CHECK(gr2.write(offset, size, value));
+    }
     u32 r(u32 offset) {
         u64 v = 0;
         CHECK(gr2.read(offset, 4, v));
@@ -135,6 +142,22 @@ TEST(gr2_board_version_tells_the_models_apart) {
     for (const auto& m : {Gr2::kXz, Gr2::kElan, Gr2::kExtreme}) {
         Rig t(m);
         CHECK_EQ(~t.r(0x6C000) & 0xF, m.board_revision);  // read inverted
+    }
+}
+
+// As the kernel starts the board: the microcode runs from the unstall on, and
+// answers the first word of data by setting a finish flag.
+TEST(gr2_microcode_start_is_noticed) {
+    for (const bool threaded : {false, true}) {
+        Rig t(Gr2::kXz, threaded);
+        t.cmd(kData, 0u);
+        CHECK_EQ(t.r(0x6A04C), 0u);  // not started
+        t.w(0x6A078, 0);
+        CHECK_EQ(t.r(0x6A04C), 0u);
+        t.w(Rig::kGeDma, 0);  // not by way of the DMA port
+        CHECK_EQ(t.r(0x6A04C), 0u);
+        t.cmd(kData, 0u);
+        CHECK(t.r(0x6A04C) != 0);
     }
 }
 
@@ -288,6 +311,7 @@ TEST(gr2_underlay_shows_where_the_picture_is_black) {
 // leave every pixel, as when each command is carried out at once.
 TEST(gr2_thread_changes_nothing_the_processor_sees) {
     Rig with(Gr2::kXz, true), without(Gr2::kXz, false);
+    with.ports = true;
     u32 random = 1;
     const auto next = [&random] { return random = random * 1103515245u + 12345u, random >> 16; };
     std::vector<std::pair<u32, u32>> words;
@@ -308,7 +332,12 @@ TEST(gr2_thread_changes_nothing_the_processor_sees) {
     for (unsigned round = 0; round < 12; ++round) {
         const u32 every = round % 3 == 0 ? 20 : round % 3 == 1 ? 700 : 20000;  // reads often, now and then, hardly
         for (const auto& [at, value] : words) {
-            with.w(at, value), without.w(at, value);
+            if (at % 8 == 0 && next() % 50 == 0) {  // with a second command after it
+                const u64 pair = u64{value} << 32 | next();
+                with.wr(at, 8, pair), without.wr(at, 8, pair);
+            } else {
+                with.w(at, value), without.w(at, value);
+            }
             if (next() % every) continue;
             const u32 reg = kReads[next() % std::size(kReads)];
             CHECK_EQ(with.r(reg), without.r(reg));
@@ -319,6 +348,7 @@ TEST(gr2_thread_changes_nothing_the_processor_sees) {
         CHECK(with.gr2.raster().depth() == without.gr2.raster().depth());
     }
     with.cmd(0x0F0);
+    CHECK(with.by_port > 10000);
     with.gr2.reset();  // with commands still waiting
     CHECK_EQ(with.r(0x6B000), 0u);
 }

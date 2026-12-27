@@ -121,6 +121,12 @@ u32 depth_mask(unsigned depth) {
     return kMasks[depth & 3];
 }
 
+// The registers beside the REX3's drawing: the display control bus, the
+// status (which never shows the drawing as busy) and the like.
+bool display_register(u32 word) {
+    return (word >= kDcbMode && word <= kDcbData1) || word == kTopScan || (word >= kConfig && word <= kDcbReset);
+}
+
 }  // namespace
 
 Newport::Newport(Scheduler& scheduler, double cpu_hz, const Options& options, bool threaded)
@@ -139,6 +145,13 @@ Newport::Newport(Scheduler& scheduler, double cpu_hz, const Options& options, bo
               }
           },
           threaded)) {
+    for (u32 at = 0; at < 0x2000; at += 8) {  // as write() does
+        StorePort& p = ports_[at >> 12];
+        const u32 reg = at & ~0x800u;
+        p.tail = fifo_->tail();
+        p.header4 = 4u << 16 | (at & ~0xFFFu), p.header8 = 8u << 16 | (at & ~0xFFFu);
+        p.not_queued[(at & 0xFFF) / 8] = display_register(reg) || display_register(reg + 4);
+    }
     reset();
 }
 
@@ -191,11 +204,6 @@ bool decode(u32 offset, u32& reg, bool& go) {
     return true;
 }
 
-// The registers beside the REX3's drawing: the display control bus, the
-// status (which never shows the drawing as busy) and the like.
-bool display_register(u32 word) {
-    return (word >= kDcbMode && word <= kDcbData1) || word == kTopScan || (word >= kConfig && word <= kDcbReset);
-}
 // Whether an access must find the drawing done: any but a plain one to those
 // (TOPSCAN's doubleword has XYWIN in it).
 bool needs_rex3(u32 reg, bool go, unsigned size) {
@@ -377,7 +385,8 @@ void Newport::rex3_write(u32 reg, u32 v) {
         smask_[(reg - kSmask1X) >> 2] = v;
         return;
     }
-    const unsigned depth = (drawmode1_ >> 3) & 3;
+    // (Read only for the drawing registers: the display side has no business there.)
+    const auto depth = [this] { return (drawmode1_ >> 3) & 3; };
     switch (reg) {
         case kDrawMode1: drawmode1_ = v; return;
         case kDrawMode0: drawmode0_ = v & 0xFFFFFF; return;
@@ -448,7 +457,7 @@ void Newport::rex3_write(u32 reg, u32 v) {
         case kColorRed:
             colorred_ = v & 0xFFFFFF;
             curr_red_ = static_cast<s32>(colorred_);
-            if (!(drawmode1_ & kDm1RgbMode)) colori_ = (v >> kCiShift[depth]) & depth_mask(depth);
+            if (!(drawmode1_ & kDm1RgbMode)) colori_ = (v >> kCiShift[depth()]) & depth_mask(depth());
             return;
         case kColorAlpha:
             coloralpha_ = v & 0xFFFFF;
@@ -2462,6 +2471,11 @@ bool Newport::Slot::read(u32 offset, unsigned size, u64& value) {
 bool Newport::Slot::write(u32 offset, unsigned size, u64 value) {
     if (offset - kRex3InSlot < kRex3WindowSize) return board_.write(offset - kRex3InSlot, size, value);
     return true;
+}
+
+const StorePort* Newport::Slot::store_port(u32 offset) const {
+    const u32 page = (offset - kRex3InSlot) >> 12;
+    return page < board_.ports_.size() ? &board_.ports_[page] : nullptr;
 }
 
 bool Newport::Slot::read_is_pure(u32 offset, unsigned size) const {

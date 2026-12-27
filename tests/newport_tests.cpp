@@ -5,6 +5,7 @@
 
 #include "core/scheduler.h"
 #include "machine/ip22/newport.h"
+#include "store_port_write.h"
 #include "test.h"
 
 using namespace sg;
@@ -30,7 +31,13 @@ struct Rig {
     Newport np;
     // CLIPMODE resets with no CID codes selected: allow them all, as drivers do.
     explicit Rig(Newport::Options o = {}, bool threaded = true) : np((sched.set_clock([this] { return now; }), sched), 150.0e6, o, threaded) { w(0x1328, 0x1E00); }
-    void w(u32 off, u32 v) { CHECK(np.write(off, 4, v)); }
+    bool ports = false;  // write as translated code does
+    unsigned by_port = 0;
+    void w(u32 off, u32 v) { wr(off, 4, v); }
+    void wr(u32 off, unsigned size, u64 v) {
+        if (ports) by_port += test::port_write(np.slot_device(), 0xF0000 + off, size, v);
+        else CHECK(np.write(off, size, v));
+    }
     u32 r(u32 off) {
         u64 v = 0;
         CHECK(np.read(off, 4, v));
@@ -897,6 +904,7 @@ TEST(newport_rows_match_the_pixels) {
 // every picture, as when each access is carried out at once.
 TEST(newport_thread_changes_nothing_the_processor_sees) {
     Rig with({}, true), without({}, false);
+    with.ports = true;
     u32 random = 11;
     const auto next = [&random](u32 n) { return random = random * 1103515245u + 12345u, (random >> 16) % n; };
     const auto both = [&](auto&& f) { f(with), f(without); };
@@ -930,7 +938,7 @@ TEST(newport_thread_changes_nothing_the_processor_sees) {
             case 6: wr(0x1320, next(0x400)); break;                      // TOPSCAN
             case 7: both([](Rig& t) { t.now += 2500001, t.sched.run_due(t.now); }); break;  // a retrace
             case 8: wr(kDcbMode | kGo, 0x780); break;  // a register of each side at once
-            case 9: both([v = random](Rig& t) { t.np.write(0x1320, 8, u64{v & 0x3FF} << 32 | 0x10001000 | (v >> 8 & 0x3F003F)); }); break;
+            case 9: both([v = random](Rig& t) { t.wr(0x1320, 8, u64{v & 0x3FF} << 32 | 0x10001000 | (v >> 8 & 0x3F003F)); }); break;
             case 10: {  // a picture, and as it is from scratch
                 const bool shown = with.np.render(pa, width, height);
                 CHECK_EQ(shown, without.np.render(pb, width, height));
@@ -951,9 +959,9 @@ TEST(newport_thread_changes_nothing_the_processor_sees) {
                 t.w(kDrawMode1, 3u << 28 | 1u << 3 | 1u | 0x7000u | 1u << 7 | 1u << 10);
                 t.w(kDrawMode0, 2u | 1u << 2 | 1u << 6 | 1u << 5 | 1u << 8);
                 t.w(kXYStartI, at), t.w(kXYEndI, at + 0x1F0003);
-                t.np.write(kHostRw0 | kGo, 8, u64{v} << 32 | ~v);
+                t.wr(kHostRw0 | kGo, 8, u64{v} << 32 | ~v);
                 t.np.write(kHostRw0 + 1, 1, v & 0xFF), t.np.write(kHostRw0 + 2, 2, v & 0xFFFF);
-                t.np.write(kHostRw0 | kGo, 8, u64{v} * 77);
+                t.wr(kHostRw0 | kGo, 8, u64{v} * 77);
             }); same(kHostRw0, 8); break;
             default: both([&, a = place(), w = next(40), h = next(6), c = next(256)](Rig& t) {
                 t.fill(static_cast<int>(a >> 16), static_cast<int>(a & 0xFFFF), static_cast<int>((a >> 16) + w), static_cast<int>((a & 0xFFFF) + h), c);
@@ -964,6 +972,9 @@ TEST(newport_thread_changes_nothing_the_processor_sees) {
     }
     CHECK(pictures > 200);
     CHECK(interrupts > 200);
+    CHECK(with.by_port > 100000);
+    for (const u32 display : {0x238u, 0x240u, 0x244u, 0x1320u, 0x1330u, 0x1338u, 0x133Cu, 0x1340u})
+        CHECK(with.np.slot_device().store_port(0xF0000 + (display & ~0xFFFu))->not_queued[(display & 0xFFF) / 8]);
     CHECK(with.np.pixel_planes() == without.np.pixel_planes());
     CHECK(with.np.aux_planes() == without.np.aux_planes());
     both([](Rig& t) { t.fill(0, 0, 900, 900, 3), t.np.reset(); });
