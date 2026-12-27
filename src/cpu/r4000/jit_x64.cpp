@@ -210,8 +210,72 @@ bool R4000::jit_compile(Block& b) {
         if (kSaveSiDi) s.pop(rdi), s.pop(rsi);
         s.pop(r15), s.pop(r14), s.pop(r13), s.pop(r12), s.pop(rbp), s.pop(rbx);
         s.ret();
+        // time_fp_ = the block's start time + rax + n instructions (see
+        // set_time() below); only rcx changes.
+        auto stub_time = [&](s32 n) {
+            s.mov(rcx, m_budget0);
+            s.alu(Alu::Sub, rcx, kTime);
+            s.lea(rcx, Mem{rcx, n, rax});
+            s.imul(rcx, m_weight);
+            s.alu(Alu::Add, rcx, m_time0);
+            s.mov(m_time, rcx);
+        };
+        // The bookkeeping of run_block(), then a handler: called with four
+        // times the operation's number in rax and the operation in kArg1,
+        // and memory holding every guest register (the host's are lost).
+        // Afterwards ZF is set if
+        // run_block() would go straight on: no device or CP0 access, the
+        // block's memory not written, no idle loop confirmed and (not after
+        // a delay slot) no jump, for which CF is set.
+        std::size_t handler_at[2];
+        for (unsigned slot = 0; slot < 2; ++slot) {
+            handler_at[slot] = s.size();
+            constexpr Reg saved = r15;  // callee-saved; the guest register it holds is in memory too
+            s.sub_rsp(8 + kShadow);
+            s.mov(saved, rax);
+            s.shift_imm(Shift::Shr, rax, 2, false);
+            stub_time(1);
+            s.lea(rax, Mem{saved, 0, kPc});
+            s.mov(m_cur_pc, rax);
+            s.mov_store_imm8(m_in_delay, slot);
+            if (slot) {
+                s.mov_store_imm8(m_next_delay, 0);
+                s.mov(rax, m_npc);
+            } else {  // next_delay_ is already clear
+                s.alu_imm(Alu::Add, rax, 4);
+            }
+            s.mov(m_pc, rax);
+            s.alu_imm(Alu::Add, rax, 4);
+            s.mov(m_npc, rax);
+            s.mov_store_imm8(m_io, 0);
+            s.lea(kArg0, m_cpu);
+            s.mov(rax, Mem{kArg1, static_cast<s32>(offsetof(Op, fn))});
+            s.call(rax);
+            s.mov_store_imm(Mem{kCpu, offset_of(this, &gpr[0])}, 0);
+            s.add_rsp(8 + kShadow);
+            s.movzx8(rax, m_io);
+            s.alu8(Alu::Or, rax, m_invalidated);
+            s.alu8(Alu::Or, rax, m_idle_ready);  // CF clear
+            if (!slot) {
+                const std::size_t leave = s.jcc(Cond::Ne);
+                s.lea(rax, Mem{saved, 4, kPc});
+                s.alu(Alu::Cmp, rax, m_pc);
+                const std::size_t on = s.jcc(Cond::E);
+                s.alu(Alu::Xor, rax, rax, false);
+                s.alu_imm(Alu::Cmp, rax, 1, false);  // CF, not ZF
+                s.bind(leave);
+                s.bind(on);
+            }
+            s.ret();
+        }
+        // The time after the rax instructions of a completed block. rax stays.
+        const std::size_t time_at = s.size();
+        stub_time(0);
+        s.ret();
         const u8* at = static_cast<const u8*>(jit_buf_->add(s.code(), s.size()));
         if (!at) return false;
+        for (unsigned slot = 0; slot < 2; ++slot) jit_handler_stub_[slot] = at + handler_at[slot];
+        jit_time_stub_ = at + time_at;
         jit_enter_ = reinterpret_cast<JitEnterFn>(const_cast<u8*>(at + enter_at));
         jit_leave_stub_ = at + leave_at;
         for (unsigned a = 0; a < 2; ++a) jit_lookup_stub_[a] = at + lookup_at[a];
@@ -513,11 +577,8 @@ bool R4000::jit_compile(Block& b) {
     // host page; a miss, an unaligned address, MMIO or a page holding
     // translated code goes to the handler. Returns false for instructions
     // with no inline form.
-    const Mem m_store_count{kCpu, offset_of(this, &store_count_)};
     const Mem m_change_epoch{kCpu, offset_of(this, &change_epoch_)};
     const Mem m_scratch{kCpu, offset_of(this, &jit_scratch_)};
-    const s32 log_host = offset_of(this, &store_log_[0].host);
-    const s32 log_size = offset_of(this, &store_log_[0].size);
     auto write_nz = [&](unsigned g, Reg src) {  // r0 stays zero
         if (g) write(g, src);
     };
@@ -1654,13 +1715,14 @@ bool R4000::jit_compile(Block& b) {
         // log_store(), while stores are logged: seldom, so out of line.
         e.cmp8_imm(Mem{kCpu, offset_of(this, &log_stores_)}, 0);
         alt_paths.push_back({{e.jcc(Cond::Ne)},
-                             [&e, m_store_count, log_host, log_size, size](std::vector<std::size_t>&) {
-                                 e.mov(rdx, m_store_count, false);
-                                 e.alu_imm(Alu::Add, m_store_count, 1);
+                             [this, &e, size](std::vector<std::size_t>&) {
+                                 const Mem count{kCpu, offset_of(this, &store_count_)};
+                                 e.mov(rdx, count, false);
+                                 e.alu_imm(Alu::Add, count, 1);
                                  e.alu_imm(Alu::And, rdx, (1u << kStoreLogBits) - 1, false);
                                  e.imul_imm(rdx, rdx, static_cast<s32>(sizeof(StoreRec)));
-                                 e.mov(Mem{kCpu, log_host, rdx}, rcx);
-                                 e.mov_store_imm32(Mem{kCpu, log_size, rdx}, size);
+                                 e.mov(Mem{kCpu, offset_of(this, &store_log_[0].host), rdx}, rcx);
+                                 e.mov_store_imm32(Mem{kCpu, offset_of(this, &store_log_[0].size), rdx}, size);
                              },
                              e.size()});
         if (fp) fp_read_gpr(rax, freg, size == 8);
@@ -2317,31 +2379,24 @@ bool R4000::jit_compile(Block& b) {
         u64 flush;  // cached registers to write back
         std::size_t k;  // in rb[k]
         bool relink = false;  // control went elsewhere, with nothing to check first
+        bool either = false;  // that if CF is set
     };
     std::vector<Exit> exits;
     auto exit_if = [&](Cond c, u32 completed, u64 mask) { exits.push_back({e.jcc(c), completed, mask, cur_k}); };
     // Leave when run_block() would after ops[i]: a device or CP0 access, the
     // block's memory written, a confirmed idle loop, or control leaving the
     // straight line (an exception, or a taken branch after its delay slot).
-    // It follows a handler call, so memory holds every guest register.
+    // It follows a handler call, whose stub has looked, and memory holds
+    // every guest register.
     auto exit_checks = [&](u32 i) {
-        e.movzx8(rax, m_io);
-        e.alu8(Alu::Or, rax, m_invalidated);
-        e.alu8(Alu::Or, rax, m_idle_ready);  // ZF: all three clear
         exit_if(Cond::Ne, i + 1, 0);
-        pc_plus(rax, 4 * i + 4);
-        e.alu(Alu::Cmp, rax, m_pc);
-        exit_if(Cond::Ne, i + 1, 0);
-        exits.back().relink = true;
+        exits.back().either = true;
     };
     // The same after the handler of a delay slot that ends its block. The
     // branch has chosen where to go on: a way there written for one target
     // needs that one (`to`, a pc delta), anything else means an exception.
     // The block's end takes any pc, an exception vector too, in this mode.
     auto slot_exit_checks = [&](u32 completed, std::optional<s64> to) {
-        e.movzx8(rax, m_io);
-        e.alu8(Alu::Or, rax, m_invalidated);
-        e.alu8(Alu::Or, rax, m_idle_ready);
         exit_if(Cond::Ne, completed, 0);
         if (to) {
             pc_plus(rax, *to);
@@ -2592,26 +2647,9 @@ bool R4000::jit_compile(Block& b) {
     // the cached registers to write back first.
     auto emit_handler = [&](u32 i, bool delay_slot, const Op& op, u64 mask) {
         flush(mask);
-        set_time(i + 1);
-        pc_plus(rax, 4 * i);
-        e.mov(m_cur_pc, rax);
-        if (delay_slot) {
-            e.mov_store_imm8(m_in_delay, 1);
-            e.mov_store_imm8(m_next_delay, 0);
-            e.mov(rax, m_npc);
-            e.mov(m_pc, rax);
-            e.alu_imm(Alu::Add, rax, 4);
-            e.mov(m_npc, rax);
-        } else {
-            e.mov_store_imm8(m_in_delay, 0);  // next_delay_ is already clear
-            pc_plus(rax, 4 * i + 4);
-            e.mov(m_pc, rax);
-            e.alu_imm(Alu::Add, rax, 4);
-            e.mov(m_npc, rax);
-        }
-        e.mov_store_imm8(m_io, 0);
-        call_handler(op);
-        e.mov_store_imm(gpr_at(0), 0);
+        e.mov_imm32(rax, 4 * i);
+        e.mov_imm64(kArg1, reinterpret_cast<u64>(jit_op(b, op)));
+        e.call_abs(jit_handler_stub_[delay_slot], base);
         // The last op is checked by the block's end. (A branch continues
         // into its delay slot; a branch-likely not taken does not.)
         if (i + 1 < cur->count) exit_checks(i);
@@ -2942,8 +2980,8 @@ bool R4000::jit_compile(Block& b) {
             for (std::size_t site : to_finish) e.bind(site);
             if (pc_in_rax) store_pc();
             for (std::size_t site : to_finish_direct) e.bind(site);
-            set_time(ended.count);
             e.mov_imm32(rax, ended.count);
+            e.call_abs(jit_time_stub_, base);
             to_tail[k].push_back(e.jmp());
         });
     }
@@ -3011,18 +3049,22 @@ bool R4000::jit_compile(Block& b) {
         e.jmp_to(c.resume);
     }
 
-    std::vector<std::vector<std::size_t>> to_elsewhere(rb.size());
+    std::vector<std::vector<std::size_t>> to_elsewhere(rb.size()), to_either(rb.size());
     for (const Exit& x : exits) {
         e.bind(x.site);
         flush(x.flush);
         e.mov_imm32(rax, x.completed);
-        (x.relink ? to_elsewhere : to_tail)[x.k].push_back(e.jmp());
+        (x.either ? to_either : x.relink ? to_elsewhere : to_tail)[x.k].push_back(e.jmp());
     }
     // Tell run_block() which block (its slot, and the block that belongs
     // there) and entry pc the count belongs to.
     for (std::size_t k = 0; k < rb.size(); ++k) {
+        if (!to_either[k].empty()) {
+            for (std::size_t site : to_either[k]) e.bind(site);
+            to_tail[k].push_back(e.jcc(Cond::Ae));  // on into the next if CF
+        }
         if (to_tail[k].empty() && to_elsewhere[k].empty()) continue;
-        if (!to_elsewhere[k].empty()) {  // on to where a handler went, or out with the count after all
+        if (!to_elsewhere[k].empty() || !to_either[k].empty()) {  // on to where a handler went, or out with the count after all
             for (std::size_t site : to_elsewhere[k]) e.bind(site);
             e.mov(m_scratch, rax);
             e.mov(rdx, kTime);

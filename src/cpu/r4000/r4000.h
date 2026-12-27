@@ -700,6 +700,10 @@ private:
     std::size_t jit_link_offset_ = 0;  // offset of the linked entry point in every translation
     JitEnterFn jit_enter_ = nullptr;      // the way in from run_block(), if the translations share it,
     const u8* jit_leave_stub_ = nullptr;  // and the way back
+    // x86-64: what every way to a handler does (after a branch's delay slot
+    // or not), and the time a block ends at.
+    const u8* jit_handler_stub_[2]{};
+    const u8* jit_time_stub_ = nullptr;
     // Block-end code every translation shares (per addressing mode): enter
     // a block's translation, and look a pc's block up then enter it.
     const u8* jit_enter_stub_[2]{};

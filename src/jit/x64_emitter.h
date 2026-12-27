@@ -293,6 +293,10 @@ public:
         byte(0xE9);
         u32v(static_cast<u32>(target - (base + n_ + 4) - (n_ >= split_ ? far_ : 0)));
     }
+    void call_abs(const u8* target, const u8* base) {  // likewise
+        byte(0xE8);
+        u32v(static_cast<u32>(target - (base + n_ + 4) - (n_ >= split_ ? far_ : 0)));
+    }
     // LEA r, [rip + rel32], bound like a jump; returns the patch site.
     std::size_t lea_rip(Reg r) {
         rex(true, r, 0), byte(0x8D), byte(((r & 7) << 3) | 5);
