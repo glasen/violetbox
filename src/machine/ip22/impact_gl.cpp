@@ -599,7 +599,10 @@ bool Impact::rows_apart(int fx, int fy) const {
     return static_cast<unsigned>(fx) < tiles * kTileWidth && (static_cast<unsigned>(fy) >> two) / kTileRows * tiles + tiles <= kPages;
 }
 
-Impact::~Impact() { drawer_.reset(); }  // while what it draws into is still there
+Impact::~Impact() {  // while what the threads draw into is still there
+    fifo_.reset();
+    drawer_.reset();
+}
 
 void Impact::DrawerDelete::operator()(Drawer* d) const {
     if (d->thread.joinable()) {

@@ -66,6 +66,7 @@ void set_texture(gpu::State& o, const GeTexture& t, const ImpactTram& tram) {
 }  // namespace
 
 bool Impact::use_gpu(std::string& error) {
+    fifo_->drain();
     settle();
     own_pixels();
     ImpactGpu::Memory m;

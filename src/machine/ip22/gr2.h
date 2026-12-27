@@ -38,8 +38,10 @@
 
 #include <array>
 #include <memory>
+#include <thread>
 #include <vector>
 
+#include "core/command_queue.h"
 #include "core/scheduler.h"
 #include "machine/ip22/gfx_board.h"
 #include "machine/ip22/gr2_engine.h"
@@ -58,24 +60,28 @@ public:
     // The board's interrupt lines, as set_irq() numbers them.
     enum Line : unsigned { kRetrace = 2, kVerticalStatus = 3 };  // the status: a level, high while blanked
 
-    Gr2(Scheduler& scheduler, double cpu_hz, Model model);
+    // `threaded`: the engines work beside the processor, on a thread of their own.
+    Gr2(Scheduler& scheduler, double cpu_hz, Model model, bool threaded = std::thread::hardware_concurrency() > 1);
 
     const char* name() const override { return "gr2"; }
     bool read(u32 offset, unsigned size, u64& value) override;
     bool write(u32 offset, unsigned size, u64 value) override;
 
     void reset() override;
-    u64 display_version() const override { return display_version_ + raster_.pixels_drawn(); }
+    u64 display_version() const override { return display_version_ + pixels_drawn(); }
     bool render(std::vector<u32>& argb, unsigned& width, unsigned& height) override;
     bool render_full(std::vector<u32>& argb, unsigned& width, unsigned& height) const override;
     u64 frames() const override { return frames_; }
     bool cursor_position(int& x, int& y) const override;
     u32 cursor_shape() const override;
-    u64 pixels_drawn() const override { return raster_.pixels_drawn(); }
+    u64 pixels_drawn() const override {
+        fifo_->drain();
+        return raster_.pixels_drawn();
+    }
 
     // For tests.
-    const Gr2Raster& raster() const { return raster_; }
-    const Gr2Engine& engine() const { return engine_; }
+    const Gr2Raster& raster() const { return fifo_->drain(), raster_; }
+    const Gr2Engine& engine() const { return fifo_->drain(), engine_; }
 
 private:
     // Video controller: timing, cursor and display ID tables in its SRAM.
@@ -123,6 +129,11 @@ private:
     u32 read_word(u32 offset);
     void write_word(u32 offset, u32 value, bool narrow);
     u32 hq_read(u32 reg);
+    void command(u32 index, u32 value) {
+        u32* c = fifo_->claim();
+        c[0] = index, c[1] = value;
+        fifo_->add(2);
+    }
     void hq_write(u32 reg, u32 value);
     void retrace();
     void compose_row(int row, u32* out) const;
@@ -134,6 +145,9 @@ private:
     Gr2Host host_;
     Gr2Raster raster_;
     Gr2Engine engine_{raster_, host_};
+    // The engine's commands. The engine, the raster engine and what they
+    // share with the host are its thread's until it is drained.
+    std::unique_ptr<CommandQueue> fifo_;
 
     std::array<u32, 0x41> hq_{};      // HQ2 registers as written
     std::vector<u32> hq_microcode_;

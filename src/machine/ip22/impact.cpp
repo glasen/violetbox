@@ -68,12 +68,23 @@ bool pixel_type_ci(u32 pp1) { return ((pp1 >> 8) & 7) >= 4; }  // PP1FILLMODE pi
 
 }  // namespace
 
-Impact::Impact(Scheduler& scheduler, double cpu_hz, Model model)
+Impact::Impact(Scheduler& scheduler, double cpu_hz, Model model, bool threaded)
     : scheduler_(scheduler),
       cpu_hz_(cpu_hz),
       model_(model),
       ucode_(kUcodeWords),
       priv_(kPrivSize / 4),
+      fifo_(std::make_unique<CommandQueue>(
+          [this](const u32* w, unsigned n) {
+              for (const u32* const end = w + n; w != end;) {
+                  const u32 cmd = (*w >> 8) & 0x1FFF, bytes = *w & 0xFF, words = (bytes + 3) / 4;
+                  ge_port_.conv = (*w >> 23) & 0x7F;
+                  run_command(ge_port_, cmd, words ? w + 1 : nullptr, words, bytes);
+                  w += 1 + words;
+              }
+          },
+          threaded)),
+      direct_(!threaded),
       retrace_timer_(scheduler, [this] { retrace(); }),
       retrace_end_timer_(scheduler, [this] { set_line(kIrqRetrace, false); }) {
     if (model_.tram_mb == 1) tram_.set_1mb();
@@ -86,6 +97,8 @@ Impact::Impact(Scheduler& scheduler, double cpu_hz, Model model)
 }
 
 void Impact::reset() {
+    fifo_->drain();
+    ge_port_ = FifoPort{};
     settle();
     std::fill(ucode_.begin(), ucode_.end(), 0);
     std::fill(priv_.begin(), priv_.end(), 0);
@@ -191,6 +204,14 @@ void Impact::update_irqs() {
 
 // ---- bus ------------------------------------------------------------------
 
+// What the processor may touch while the GE11s work: the ID, the flags and
+// interrupt enables, and the user's page (status, flags, the last answer:
+// all set by commands that are not theirs). And the command ports.
+static bool beside_ges(u32 offset) {
+    return offset < 4 || (offset & ~4u) == kPriv + kHqFifo0 || (offset >= kUser && offset < kUserEnd) ||
+           (offset >= kPriv + kHqFlagSet && offset <= kPriv + kHqCfifoLow);
+}
+
 bool Impact::read(u32 offset, unsigned size, u64& value) {
     if (size == 8 && !(offset >= kDcb && offset < kDcbTiming)) {
         u64 hi = 0, lo = 0;
@@ -201,6 +222,7 @@ bool Impact::read(u32 offset, unsigned size, u64& value) {
     }
     value = 0;
     if (offset >= kWindow) return true;
+    if (!beside_ges(offset)) fifo_->drain();
     if (offset < 4) {
         value = size == 4 ? kGioId : (kGioId >> (8 * (4 - size - (offset & 3)))) & ((1u << (8 * size)) - 1);
         return true;
@@ -274,6 +296,7 @@ bool Impact::write(u32 offset, unsigned size, u64 value) {
 
 bool Impact::write_other(u32 offset, unsigned size, u64 value) {
     if (offset >= kWindow) return true;
+    if (!beside_ges(offset)) fifo_->drain();
     if (offset >= kDcb && offset < kDcbEnd && !(size == 8 && offset >= kDcbTiming)) {
         dcb_write(offset - kDcb, size, value);
         return true;
@@ -581,6 +604,7 @@ SG_NOINLINE void Impact::fifo_push(FifoPort& port, u32 word) {
 // Pixel data: ERAM write words, or the data of the GE command before it
 // (raster register lists, images, bitmaps).
 void Impact::pixel_data(FifoPort& port, const std::vector<u8>& bytes) {
+    fifo_->drain();
     std::vector<u32> words((bytes.size() + 3) / 4);
     for (std::size_t i = 0; i < bytes.size(); ++i) words[i / 4] |= u32{bytes[i]} << (24 - 8 * (i % 4));
     if (eram_in_) {
@@ -619,10 +643,37 @@ void Impact::pixel_data(FifoPort& port, const std::vector<u8>& bytes) {
     }
 }
 
+// GL and raster commands wait on nothing and nobody waits for them. The
+// others are carried out here, and most of them - flags, the DMA engine's
+// registers, a display list, which is only read here - without a look at
+// what the GE11s have done so far: whoever looks waits for them then.
+bool Impact::defer(const FifoPort& port, u32 cmd, const u32* data, unsigned words, unsigned bytes) {
+    const bool theirs = cmd >= 0x1000 || (cmd < 0x200 && cmd != 0x037 && cmd != 0x0A1 && cmd != 0x0A2 && cmd != 0x0F4 &&
+                                          !(cmd >= 0x0FA && cmd <= 0x0FF));
+    if (!theirs) {
+        const unsigned reg = cmd & 0x7F;
+        const bool starts_dma = cmd >= 0x800 && cmd < 0x880 && reg <= kDmaStart && reg + words > kDmaStart;
+        const bool raster_side = cmd >= 0xA00 && cmd < 0xA10 && dma_read_pending_;
+        if (cmd == 0x0A1 || cmd == 0x0A2 || (cmd >= 0x0FA && cmd <= 0x0FD) || starts_dma || raster_side) fifo_->drain();
+        return false;
+    }
+    if (dma_read_pending_) {  // the raster side of a DMA the host has started writes host memory
+        fifo_->drain();
+        return false;
+    }
+    static_assert(1 + std::tuple_size_v<decltype(FifoPort::data)> <= CommandQueue::kMaxCommand);
+    u32* const to = fifo_->claim();
+    to[0] = port.conv << 23 | cmd << 8 | bytes;
+    std::copy_n(data, words, to + 1);
+    fifo_->add(1 + words);
+    return true;
+}
+
 void Impact::run_command(FifoPort& port, u32 cmd, const u32* data, unsigned words, unsigned bytes) {
     SG_LOG(Trace, "impact", "cmd %04x [%u] %08x %08x", cmd, words, words ? data[0] : 0, words > 1 ? data[1] : 0);
     port.last_token = cmd;
     port.last_words = words;
+    if (!direct_ && &port != &ge_port_ && defer(port, cmd, data, words, bytes)) return;
     if (SG_LIKELY(cmd < 0x200)) {
         ge_command(port, cmd, data, words, bytes);
         return;
@@ -731,7 +782,9 @@ void Impact::ge_command(FifoPort& port, u32 cmd, const u32* data, unsigned words
     const u32 w0 = words ? data[0] : 0;
     switch (cmd) {
         case 0x037:  // SCHEDULE_SWAP: reported done at once; the display flips by the kernel's buffer select
-            gl_.swap_buffers();
+            if (&port == &ge_port_) return gl_.swap_buffers();
+            if (direct_) gl_.swap_buffers();
+            else *fifo_->claim() = 0x037u << 8, fifo_->add(1);  // the engines' part
             flags_ |= kFlagCp0;
             update_irqs();
             return;
@@ -1442,10 +1495,10 @@ u32 Impact::read_pixel(int fx, int fy) const {
     }
     const u32 pp1 = rss_[kPp1FillMode], drb = rss_[kDrbPointers];
     const unsigned rf = (pp1 >> 21) & 31, type = (pp1 >> 8) & 7;
-    if (rf == 4) return overlay_pixel(drb & 0x3FF, fx, fy) & 0xFF;
+    if (rf == 4) return overlay_at(drb & 0x3FF, fx, fy) & 0xFF;
     const bool same_word = type <= 1 || type >= 4;
     const unsigned page = rf == 1 && !same_word && ((drb >> 10) & 0x3FF) ? (drb >> 10) & 0x3FF : drb & 0x3FF;
-    const u64 w = pixel_word(page, fx, fy);
+    const u64 w = pixel_at(page, fx, fy);
     const bool b_half = rf == 1 && same_word;
     switch (type) {
         case 0: {
@@ -1752,7 +1805,10 @@ void Impact::te_load_bytes(const std::vector<u8>& bytes) {
     te_load_part_.assign(in.begin() + static_cast<std::ptrdiff_t>(at), in.end());
 }
 
-u64 Impact::pixel_word(unsigned page, int fx, int fy) const {
+u64 Impact::pixel_word(unsigned page, int x, int y) const { return fifo_->drain(), pixel_at(page, x, y); }
+u32 Impact::overlay_pixel(unsigned page, int x, int y) const { return fifo_->drain(), overlay_at(page, x, y); }
+
+u64 Impact::pixel_at(unsigned page, int fx, int fy) const {
     settle_pixels();
     return *word_at(page, fx, fy);
 }
@@ -1779,7 +1835,7 @@ u64* Impact::overlay_word(unsigned page, int fx, int fy, unsigned& shift) {
     return p;
 }
 
-u32 Impact::overlay_pixel(unsigned page, int fx, int fy) const {
+u32 Impact::overlay_at(unsigned page, int fx, int fy) const {
     unsigned shift;
     return static_cast<u32>(*overlay_word(page, fx, fy, shift) >> shift) & 0x1FF;
 }
@@ -1954,6 +2010,7 @@ Impact::Shown Impact::shown() const {
 // As render_full(), but converting only the rows that show a page row
 // written since the last call, or that the cursor left or entered.
 bool Impact::render(std::vector<u32>& argb, unsigned& width, unsigned& height) {
+    fifo_->drain();
     settle_pixels();
     if (gpu_) fetch_shown();
     const Shown now = shown();
@@ -2008,6 +2065,7 @@ bool Impact::render(std::vector<u32>& argb, unsigned& width, unsigned& height) {
 }
 
 bool Impact::render_full(std::vector<u32>& argb, unsigned& width, unsigned& height) const {
+    fifo_->drain();
     settle_pixels();
     if (gpu_) fetch_shown();
     display_size(width, height);

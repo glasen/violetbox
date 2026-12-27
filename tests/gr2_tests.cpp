@@ -55,7 +55,7 @@ struct Rig {
     u64 now = 0;
     Scheduler sched;
     Gr2 gr2;
-    explicit Rig(Gr2::Model m = Gr2::kXz) : gr2((sched.set_clock([this] { return now; }), sched), 150.0e6, m) {}
+    explicit Rig(Gr2::Model m = Gr2::kXz, bool threaded = true) : gr2((sched.set_clock([this] { return now; }), sched), 150.0e6, m, threaded) {}
 
     void w(u32 offset, u32 value) { CHECK(gr2.write(offset, 4, value)); }
     u32 r(u32 offset) {
@@ -282,4 +282,43 @@ TEST(gr2_underlay_shows_where_the_picture_is_black) {
     xmap(0, 4, 0x07310800);  // the popup planes only
     CHECK_EQ(shown(200, 120), 0x0000FFu);
     CHECK_EQ(shown(10, 10), 0u);
+}
+
+// The engines on a thread of their own give the processor every answer, and
+// leave every pixel, as when each command is carried out at once.
+TEST(gr2_thread_changes_nothing_the_processor_sees) {
+    Rig with(Gr2::kXz, true), without(Gr2::kXz, false);
+    u32 random = 1;
+    const auto next = [&random] { return random = random * 1103515245u + 12345u, random >> 16; };
+    std::vector<std::pair<u32, u32>> words;
+    for (const char* name : {"lit", "litlocal", "twoside", "fog"}) {
+        std::ifstream f(std::string(SG_TEST_TRACES "/gr2_") + name + ".trace");
+        for (std::string line; std::getline(f, line);) {
+            if (line.empty() || line[0] == '#') continue;
+            std::istringstream in(line);
+            u32 index = 0, value = 0;
+            in >> std::hex >> index >> value;
+            words.emplace_back(index == Gr2Engine::kDmaData ? Rig::kGeDma : Rig::kFifo + index * 4, value);
+        }
+    }
+    CHECK(words.size() > 1000);
+    // What the kernel and the X server read back: the version with the
+    // finish flags, those alone, shared memory, a raster register.
+    constexpr u32 kReads[] = {0x6A040, 0x6A048, 0x6A04C, 0x6A100, 0x6B000, 0x00C08, 0x6C200 + 4 * 0x1D, 0x6A068};
+    for (unsigned round = 0; round < 12; ++round) {
+        const u32 every = round % 3 == 0 ? 20 : round % 3 == 1 ? 700 : 20000;  // reads often, now and then, hardly
+        for (const auto& [at, value] : words) {
+            with.w(at, value), without.w(at, value);
+            if (next() % every) continue;
+            const u32 reg = kReads[next() % std::size(kReads)];
+            CHECK_EQ(with.r(reg), without.r(reg));
+            if (next() % 4 == 0) with.w(0x6B000, 0), without.w(0x6B000, 0);
+        }
+        CHECK_EQ(with.gr2.pixels_drawn(), without.gr2.pixels_drawn());
+        CHECK(with.gr2.raster().pixels() == without.gr2.raster().pixels());
+        CHECK(with.gr2.raster().depth() == without.gr2.raster().depth());
+    }
+    with.cmd(0x0F0);
+    with.gr2.reset();  // with commands still waiting
+    CHECK_EQ(with.r(0x6B000), 0u);
 }

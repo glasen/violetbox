@@ -34,6 +34,8 @@
 
 #include <algorithm>
 
+#include "core/worker_pool.h"
+
 namespace sg::ip22 {
 
 namespace {
@@ -64,10 +66,15 @@ enum : u32 { kXmMisc = 0, kXmMode = 4, kXmClut = 8, kXmLow = 16, kXmHigh = 20, k
 
 }  // namespace
 
-Gr2::Gr2(Scheduler& scheduler, double cpu_hz, Model model)
+Gr2::Gr2(Scheduler& scheduler, double cpu_hz, Model model, bool threaded)
     : scheduler_(scheduler),
       cpu_hz_(cpu_hz),
       model_(model),
+      fifo_(std::make_unique<CommandQueue>(
+          [this](const u32* w, unsigned n) {
+              for (; n; n -= 2, w += 2) engine_.push(w[0], w[1]);
+          },
+          threaded)),
       hq_microcode_(8192),
       ge_microcode_(0x10000),
       ge_ram_(256 * std::size_t{model.geometry_engines}),
@@ -80,6 +87,7 @@ Gr2::Gr2(Scheduler& scheduler, double cpu_hz, Model model)
 }
 
 void Gr2::reset() {
+    fifo_->drain();
     raster_.reset();
     engine_.reset();
     host_ = {};
@@ -135,7 +143,10 @@ bool Gr2::write(u32 offset, unsigned size, u64 value) {
 }
 
 u32 Gr2::read_word(u32 at) {
-    if (at < kSharedEnd) return host_.shared[at / 4];
+    if (at < kSharedEnd) {
+        fifo_->drain();
+        return host_.shared[at / 4];
+    }
     if (at >= kHqCode && at < kHqCodeEnd) return hq_microcode_[(at - kHqCode) / 4];
     if (at >= kGeRam && at < kGeRamEnd) {
         const u32 word = (at - kGeRam) / 4;
@@ -143,7 +154,10 @@ u32 Gr2::read_word(u32 at) {
         return word == kGeBank ? kGeRevision << 5 | (ge_ram_[word] & 0x1F) : ge_ram_[word];
     }
     if (at >= kHqRegs && at < kHqRegsEnd) return hq_read(at - kHqRegs);
-    if (at == kFin3Port) return host_.fin[Gr2Engine::kFin3];
+    if (at == kFin3Port) {
+        fifo_->drain();
+        return host_.fin[Gr2Engine::kFin3];
+    }
     if (at < kBoardVersion) return 0;
     if (at < kBoardVersion + 16) {
         // A plain 60 Hz monitor (0) and the board revision, inverted; then
@@ -156,15 +170,19 @@ u32 Gr2::read_word(u32 at) {
     if (at >= kXmap && at < kAb1) return xmap_[at < kXmapAll ? (at - kXmap) / 0x20 : 0].read(at & 0x1C);
     if (at >= kAb1 && at < kAb1End) return ab1_;
     if (at >= kRe3 && at < kRe3End) {
+        fifo_->drain();
         const unsigned reg = (at - kRe3) / 4;
         return reg == Gr2Raster::kRwData ? raster_.read_data() : raster_.reg(reg);
     }
-    return at == kRe3Data ? raster_.read_data() : 0;  // (no flat panel adapter answers at 0x6C1E0)
+    if (at != kRe3Data) return 0;  // (no flat panel adapter answers at 0x6C1E0)
+    fifo_->drain();
+    return raster_.read_data();
 }
 
 void Gr2::write_word(u32 at, u32 value, bool narrow) {
-    if (at >= kFifo && at < kFifoEnd) return engine_.push((at - kFifo) / 4, value);
+    if (at >= kFifo && at < kFifoEnd) return command((at - kFifo) / 4, value);
     if (at < kSharedEnd) {
+        fifo_->drain();
         host_.shared[at / 4] = value;
     } else if (at >= kHqCode && at < kHqCodeEnd) {
         hq_microcode_[(at - kHqCode) / 4] = value;
@@ -173,6 +191,7 @@ void Gr2::write_word(u32 at, u32 value, bool narrow) {
     } else if (at >= kHqRegs && at < kHqRegsEnd) {
         hq_write(at - kHqRegs, value);
     } else if (at == kFin3Port) {
+        fifo_->drain();
         host_.fin[Gr2Engine::kFin3] = value & 1;
     } else if (at >= kVc1 && at < kAb1 && !(at >= kVc1End && at < kDac)) {
         if (at < kVc1End) vc1_.write(at & 0x1C, value);
@@ -185,14 +204,17 @@ void Gr2::write_word(u32 at, u32 value, bool narrow) {
     } else if (at >= kAb1 && at < kAb1End) {
         ab1_ = value;
     } else if (at >= kRe3 && at < kRe3End) {
+        fifo_->drain();
         raster_.reg((at - kRe3) / 4, value);
     } else if (at == kRe3Data) {
+        fifo_->drain();
         raster_.reg(Gr2Raster::kRwData, value);
     }
 }
 
 u32 Gr2::hq_read(u32 reg) {
     const auto& fin = host_.fin;
+    if (reg == kHqVersion || reg == kHqFin1 || reg == kHqFin2 || reg == kHqFin3 || reg == kHqDma) fifo_->drain();
     switch (reg) {
         case kHqVersion:
             return kHqRevision << 23 | kHqRoom | (fin[0] ? 4u : 0) | (fin[1] ? 2u : 0) | (fin[2] ? 1u : 0);
@@ -208,12 +230,13 @@ u32 Gr2::hq_read(u32 reg) {
 }
 
 void Gr2::hq_write(u32 reg, u32 value) {
+    if (reg == kHqFin1 || reg == kHqFin2 || reg == kHqFin3) fifo_->drain();
     switch (reg) {
         case kHqFin1: host_.fin[0] = value; return;
         case kHqFin2: host_.fin[1] = value; return;
         case kHqFin3: host_.fin[2] = value; return;
-        case kHqDma: engine_.push(Gr2Engine::kDmaData, value); return;
-        case kHqUnstall: engine_.push(Gr2Engine::kUnstall, 0); return;
+        case kHqDma: command(Gr2Engine::kDmaData, value); return;
+        case kHqUnstall: command(Gr2Engine::kUnstall, 0); return;
         case kHqLoadGe: {  // a geometry engine microword: 128 bits staged in the first one's memory, 32 here
             auto& w = ge_microcode_[hq_[kHqGePc / 4] & 0xFFFF];
             std::copy_n(ge_ram_.begin() + kGeStage, 4, w.begin());
@@ -452,23 +475,30 @@ void Gr2::compose_row(int row, u32* out) const {
 }
 
 bool Gr2::render(std::vector<u32>& argb, unsigned& width, unsigned& height) {
+    fifo_->drain();
     constexpr std::size_t size = static_cast<std::size_t>(kW) * kH;
     const bool all = convert_all_ || argb.size() != size;
     argb.resize(size);
     width = kW, height = kH;
     if (!all && !raster_.written()) return true;
     auto& rows = raster_.written_rows();
-    for (int row = 0; row < kH; ++row) {
-        u8& drawn = rows[static_cast<std::size_t>(kH - 1 - row)];
-        if (all || drawn) compose_row(row, argb.data() + static_cast<std::size_t>(row) * kW);
-        drawn = 0;
-    }
+    const auto compose = [&](unsigned first, unsigned last) {
+        for (unsigned row = first; row < last; ++row) {
+            u8& drawn = rows[kH - 1 - row];
+            if (all || drawn) compose_row(static_cast<int>(row), argb.data() + std::size_t{row} * kW);
+            drawn = 0;
+        }
+    };
+    // (A cursor's or a line of text's rows are not worth waking threads for.)
+    if (all || std::count(rows.begin(), rows.end(), u8{1}) >= 64) WorkerPool::shared().run(kH, compose);
+    else compose(0, kH);
     raster_.written() = false;
     convert_all_ = false;
     return true;
 }
 
 bool Gr2::render_full(std::vector<u32>& argb, unsigned& width, unsigned& height) const {
+    fifo_->drain();
     argb.resize(static_cast<std::size_t>(kW) * kH);
     width = kW, height = kH;
     for (int row = 0; row < kH; ++row) compose_row(row, argb.data() + static_cast<std::size_t>(row) * kW);

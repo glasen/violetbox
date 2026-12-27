@@ -40,6 +40,7 @@ add_library(sg_emu STATIC
   src/core/log.cpp
   src/core/pacer.cpp
   src/core/scheduler.cpp
+  src/core/command_queue.cpp
   src/core/worker_pool.cpp
   src/jit/exec_buffer.cpp
   src/mem/bus.cpp

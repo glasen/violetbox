@@ -39,8 +39,10 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <thread>
 #include <vector>
 
+#include "core/command_queue.h"
 #include "core/scheduler.h"
 #include "machine/ip22/gfx_board.h"
 #include "machine/ip22/impact_ge.h"
@@ -60,7 +62,8 @@ public:
     };
     static constexpr Model kSolid{1, 1, 0}, kHigh1{1, 1, 1}, kHigh4{1, 1, 4}, kHighAa{2, 1, 1}, kMaximum1{2, 2, 1}, kMaximum4{2, 2, 4};
 
-    Impact(Scheduler& scheduler, double cpu_hz, Model model = kMaximum4);
+    // `threaded`: the GE11s work beside the processor, on a thread of their own.
+    Impact(Scheduler& scheduler, double cpu_hz, Model model = kMaximum4, bool threaded = std::thread::hardware_concurrency() > 1);
     ~Impact() override;
     void reset() override;
     // The board is a GIO bus master: its DMA engine reads and writes system
@@ -76,13 +79,13 @@ public:
     bool write(u32 offset, unsigned size, u64 value) override;
     bool read_is_pure(u32 offset, unsigned size) const override;
 
-    u64 display_version() const override { return display_version_; }
+    u64 display_version() const override { return fifo_->drain(), display_version_; }
     bool render(std::vector<u32>& argb, unsigned& width, unsigned& height) override;
     bool render_full(std::vector<u32>& argb, unsigned& width, unsigned& height) const override;
     u64 frames() const override { return frames_; }
     bool cursor_position(int& x, int& y) const override;
     u32 cursor_shape() const override;
-    u64 pixels_drawn() const override { return pixels_drawn_; }
+    u64 pixels_drawn() const override { return fifo_->drain(), pixels_drawn_; }
 
     // GIO product ID: 32-bit ID word, product 0x10, revision 1, GIO64.
     static constexpr u32 kGioId = 0x00050190;
@@ -114,6 +117,10 @@ private:
     void fifo_push(FifoPort& port, u32 word);
     void user_word(u32 word);
     bool write_other(u32 offset, unsigned size, u64 value);
+    // Hands a whole command to the GE11s' thread, if that can carry it out
+    // beside the processor; false: it is for here, now (and the engines have
+    // finished, if it needs that).
+    bool defer(const FifoPort& port, u32 cmd, const u32* data, unsigned words, unsigned bytes);
     void run_command(FifoPort& port, u32 cmd, const u32* data, unsigned words, unsigned bytes);
     void ge_command(FifoPort& port, u32 cmd, const u32* data, unsigned words, unsigned bytes);
     void pixel_data(FifoPort& port, const std::vector<u8>& bytes);
@@ -142,6 +149,8 @@ private:
     u32 host_to_pixel(const u8* p) const { return host_to_pixel(p, rss_[kXfrMode]); }
     u32 host_to_pixel(const u8* p, u32 mode) const;
     void pixel_to_host(u32 pixel, std::vector<u8>& out) const;
+    u64 pixel_at(unsigned page, int fx, int fy) const;
+    u32 overlay_at(unsigned page, int fx, int fy) const;
     u32 read_pixel(int fx, int fy) const;  // the read buffer's pixel as store_pixel takes it
     unsigned transfer_bpp() const { return transfer_bpp(rss_[kXfrMode]); }
     static unsigned transfer_bpp(u32 mode);
@@ -371,6 +380,13 @@ private:
     u32 flags_ = 0, flag_enable_ = 0, int_enable_ = 0;
     u32 cfifo_high_ = 0, cfifo_low_ = 0;
     FifoPort user_port_, priv_port_, dl_port_;  // (display lists run through the third)
+    // Commands on their way to the GE11s, each its command word and data,
+    // and the port they count as coming from there. The GL state, the raster
+    // side's registers and the memories are that thread's until it is
+    // drained; the flags, interrupts and the DMA engine never are.
+    std::unique_ptr<CommandQueue> fifo_;
+    FifoPort ge_port_;
+    const bool direct_;  // no thread: every command is carried out as it comes
     std::array<u32, 0x80> dma_regs_{};
     std::array<u32, 0x10> reif_regs_{};
     u32 formatter_ = 0;

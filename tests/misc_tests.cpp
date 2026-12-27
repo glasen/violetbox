@@ -73,6 +73,7 @@ TEST(disasm_common_forms) {
     CHECK(disassemble(ERET, 0) == "eret");
 }
 
+#include "core/command_queue.h"
 #include "core/pacer.h"
 #include "core/scheduler.h"
 
@@ -436,4 +437,38 @@ TEST(bus_refused_device_write_happens_once) {
     CHECK(bus.write<u64>(0x1F000100, 5));
     CHECK_EQ(device.writes, 2u);
     CHECK_EQ(errors, 1u);
+}
+
+TEST(command_queue_keeps_the_order_and_drains) {
+    // Commands of 1 to 80 words: their length, then words counted on.
+    for (const bool threaded : {false, true}) {
+        u32 expected = 0, commands = 0;
+        bool right = true;
+        CommandQueue q([&](const u32* w, unsigned n) {
+            for (const u32* const end = w + n; w < end; ++commands) {
+                const u32 words = *w++;
+                right &= words >= 1 && words <= CommandQueue::kMaxCommand;
+                for (u32 k = 1; k < words; ++k) right &= *w++ == expected++;
+            }
+        }, threaded);
+        u32 next = 0, added = 0, random = 1;
+        const auto add = [&] {
+            random = random * 1103515245u + 12345u;
+            const u32 words = (random >> 16) % 5 ? 1 + (random >> 20) % 9 : 1 + (random >> 20) % CommandQueue::kMaxCommand;
+            u32* to = q.claim();
+            to[0] = words;
+            for (u32 k = 1; k < words; ++k) to[k] = next++;
+            q.add(words);
+            ++added;
+        };
+        // From one command at a time to several times what the queue holds.
+        for (u32 burst = 1, i = 0; i < 300; ++i, burst = burst * 3 % 50021) {
+            for (u32 k = 0; k < burst; ++k) add();
+            q.drain();
+            CHECK_EQ(expected, next);
+            CHECK_EQ(commands, added);
+        }
+        CHECK(right);
+        for (u32 k = 0; k < 1000; ++k) add();  // and may end with some waiting
+    }
 }

@@ -42,8 +42,8 @@ struct Rig {
     Scheduler sched;
     Impact board;
     std::vector<std::pair<unsigned, bool>> irqs;
-    explicit Rig(Impact::Model model = Impact::kMaximum4)
-        : board((sched.set_clock([this] { return now; }), sched), 150.0e6, model) {
+    explicit Rig(Impact::Model model = Impact::kMaximum4, bool threaded = true)
+        : board((sched.set_clock([this] { return now; }), sched), 150.0e6, model, threaded) {
         board.set_irq_callback([this](unsigned line, bool level) { irqs.emplace_back(line, level); });
     }
     void w(u32 off, u32 v) { CHECK(board.write(off, 4, v)); }
@@ -1877,4 +1877,62 @@ TEST(impact_ge_power_is_exact) {
     CHECK(zero > 100000);
     CHECK(tiny > 10000);
     CHECK_EQ(ImpactGe::power(1.0f, 128.0f), 1.0f);
+}
+
+// The geometry engines on a thread of their own give the processor every
+// answer, flag and interrupt, and leave every pixel, as when each command is
+// carried out at once.
+TEST(impact_ge_thread_changes_nothing_the_processor_sees) {
+    Rig with(Impact::kMaximum4, true), without(Impact::kMaximum4, false);
+    u32 random = 7;
+    const auto next = [&random](u32 n) { return random = random * 1103515245u + 12345u, (random >> 16) % n; };
+    const auto both = [&](auto&& f) { f(with), f(without); };
+    both([](Rig& t) {
+        t.w(0x50018, 1u << 10 | 1u << 17);  // interrupts at a swap and an answer
+        gl_context(t, 0x1000, true);
+        gl_rgb24(t);
+    });
+    unsigned answers = 0;
+    for (unsigned round = 0; round < 6000; ++round) {
+        const u32 what = next(round < 3000 ? 400 : 40);  // long stretches of drawing, then short ones
+        if (what == 0) {  // a state readback
+            const u32 word = 4 + next(3);
+            both([&](Rig& t) { tok(t, 0x0A2, {word, 1, 1}); });
+            CHECK_EQ(with.r(0x70014), without.r(0x70014));
+            ++answers;
+        } else if (what == 1) {
+            both([](Rig& t) { tok(t, 0x037); });
+        } else if (what == 2) {
+            both([](Rig& t) { t.w(kFlagClear, ~0u); });
+        } else if (what == 3) {  // the X server's kind of drawing between
+            const int x = static_cast<int>(next(900)), y = static_cast<int>(next(900));
+            const u32 c = next(0x10000) * 251;
+            both([&](Rig& t) { t.fill(x, y, 60, 50, c); });
+        } else if (what == 4) {
+            const int x = 90 + static_cast<int>(next(80)), y = 190 + static_cast<int>(next(80));
+            CHECK_EQ(with.board.pixel_word(0x240, x, y), without.board.pixel_word(0x240, x, y));
+        } else if (what == 5) {  // another context, and back
+            const u32 slot = 0x1000 + 0x17C7 * next(3);
+            both([&](Rig& t) { gl_context(t, slot, false); });
+        } else {
+            std::array<float, 18> v;
+            for (float& f : v) f = static_cast<float>(next(2001)) / 1000.0f - 1.0f;
+            both([&](Rig& t) {
+                tok(t, 0x01A);
+                for (unsigned k = 0; k < 18; k += 6) colour(t, std::abs(v[k]), std::abs(v[k + 1]), std::abs(v[k + 2])), vertex(t, v[k + 3], v[k + 4], v[k + 5]);
+                tok(t, 0x024);
+            });
+        }
+        CHECK_EQ(with.r(kFlagSet), without.r(kFlagSet));
+        CHECK_EQ(with.irqs.size(), without.irqs.size());
+    }
+    CHECK(answers > 20);
+    CHECK(with.irqs == without.irqs);
+    CHECK_EQ(with.board.pixels_drawn(), without.board.pixels_drawn());
+    std::vector<u32> a, b;
+    unsigned width = 0, height = 0;
+    both([&](Rig& t) { CHECK(t.board.render_full(&t == &with ? a : b, width, height)); });
+    CHECK(a == b);
+    both([](Rig& t) { tok(t, 0x01A), t.board.reset(); });
+    CHECK_EQ(with.r(kFlagSet), without.r(kFlagSet));
 }
