@@ -2650,7 +2650,16 @@ bool R4000::jit_compile(Block& b) {
         bool last_handler = false;  // the last op ran its handler in the straight line
         // Ways to the block's end with every register written back and pc
         // and npc_ in memory, and ways to finish (as to_finish below).
-        std::vector<std::size_t> to_common, to_finish_direct;
+        std::vector<std::size_t> to_common;
+        // Ways on to a block of the region that no longer fits in the budget:
+        // seldom taken, so with the block's end, out of the straight line.
+        struct ShortBudget {
+            std::size_t site;
+            s64 delta;     // where to go on
+            u32 executed;  // of this block
+            u64 dirty;
+        };
+        std::vector<ShortBudget> short_budgets;
         bool branch_by_handler = false;  // the last branch ran its handler
         // At the block's end: where to go on is in rax, and pc and npc_ are
         // still to be stored.
@@ -2733,9 +2742,7 @@ bool R4000::jit_compile(Block& b) {
             if (delta) e.alu_imm(Alu::Add, kPc, static_cast<s32>(delta));
             if (to <= k) e.jmp_to(label[to]);
             else to_label[to].push_back(e.jmp());
-            e.bind(short_budget);
-            store_pc();
-            to_finish_direct.push_back(e.jmp());
+            short_budgets.push_back({short_budget, delta, executed, dirty});
         };
         for (u32 i = 0; i < blk.count; ++i) {
             const Op& op = blk.ops[i];
@@ -2895,8 +2902,19 @@ bool R4000::jit_compile(Block& b) {
 
         block_ends.push_back([&, k, same_page, pc_in_rax, dirty_end, to_finish_dirty = std::move(to_finish_dirty),
                               to_finish = std::move(to_finish), to_relink = std::move(to_relink),
-                              to_finish_direct = std::move(to_finish_direct)]() mutable {
+                              short_budgets = std::move(short_budgets)]() mutable {
             const Block& ended = *rb[k];
+            std::vector<std::size_t> to_finish_direct;
+            for (const ShortBudget& x : short_budgets) {
+                e.bind(x.site);
+                pc_plus(rax, x.delta);
+                e.mov(m_pc, rax);
+                e.alu_imm(Alu::Add, rax, 4);
+                e.mov(m_npc, rax);
+                flush(x.dirty);
+                if (x.executed != ended.count) e.alu_imm(Alu::Add, kTime, static_cast<s32>(ended.count - x.executed));
+                to_finish_direct.push_back(e.jmp());
+            }
             auto store_pc = [&] {
                 e.mov(m_pc, rax);
                 e.lea(rcx, Mem{rax, 4});
