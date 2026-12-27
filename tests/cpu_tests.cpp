@@ -3040,6 +3040,98 @@ TEST(cpu_jit_links_follow_the_guest_translation_when_ram_is_not_host_page_aligne
     }
 }
 
+// What the TLB entry a refill wrote gives access to is entered in the soft
+// TLB at once, for loads and stores and both its pages, but nothing that
+// has to be looked at on every access, or that the entry does not allow.
+TEST(cpu_refill_enters_only_what_may_be_accessed) {
+    constexpr u32 kLoad = 0x8D090008, kStore = 0xAD0A0008;  // lw t1,8(t0) and sw t2,8(t0)
+    auto entry = [](u64 paddr, u32 alg = 3) { return ((paddr >> 12) << 6) | (alg << 3) | 6; };
+    // The access at kCode needs a refill; then t0 points into the entry's
+    // other page and `next` follows.
+    struct Refilled : Rig {
+        Refilled(u32 access, u64 lo0, u64 lo1, u32 next, const R4000::Options& o = {}) : Rig(o) {
+            use_engine(*this, Engine::Blocks);
+            load({TLBWR, ERET}, 0);
+            load({NOP, NOP}, 0x180);
+            load({access, ORI(t0, t0, 0x1000), next, NOP});
+            cpu.cp0_write(cop0::EntryLo0, lo0);
+            cpu.cp0_write(cop0::EntryLo1, lo1);
+            cpu.gpr[t0] = 0x00400000;
+            cpu.gpr[t2] = 0x12345678;
+            w32(0x200008, 1);
+            w32(0x300008, 2);
+        }
+        void finish() { cpu.run_until(cpu.cycles() + 40); }  // (as blocks, unlike steps())
+    };
+    {  // nothing special: both pages, both ways
+        Refilled t(kLoad, entry(0x200000), entry(0x300000), kStore);
+        t.finish();
+        CHECK_EQ(t.cpu.gpr[t1], 1u);
+        CHECK_EQ(t.r32(0x300008), 0x12345678u);
+    }
+    for (const u32 next : {kLoad, kStore}) {  // a watched address in the other page
+        Refilled t(kLoad, entry(0x200000), entry(0x300000), next);
+        t.cpu.cp0_write(cop0::WatchLo, 0x300008 | 3);
+        t.finish();
+        CHECK_EQ(t.exc_code(), static_cast<unsigned>(Exc::WATCH));
+        CHECK_EQ(t.r32(0x300008), 2u);
+    }
+    {  // uncached stores are reported, each of them
+        Refilled t(kStore, entry(0x200000, 2), entry(0x300000, 2), kStore);
+        unsigned reported = 0;
+        t.cpu.uncached_store_hook = [&](u64) { ++reported; };
+        t.cpu.set_uncached_store_check(true);
+        t.finish();
+        CHECK_EQ(reported, 2u);
+    }
+    for (const u32 next : {kLoad, kStore}) {  // memory that refuses cached accesses
+        R4000::Options o;
+        o.uncached_only_base = 0x300000;
+        o.uncached_only_end = 0x400000;
+        Refilled t(kLoad, entry(0x200000), entry(0x300000), next, o);
+        t.finish();
+        CHECK_EQ(t.exc_code(), static_cast<unsigned>(Exc::DBE));
+        CHECK_EQ(t.r32(0x300008), 2u);
+    }
+    for (const u32 first : {kLoad, kStore}) {  // ROM
+        Refilled t(first, entry(0x200000), entry(0x300000), kStore);
+        t.bus.map_ram(0x200000, Bus::kPageSize, &t.ram[0x200000], false);
+        t.bus.map_ram(0x300000, Bus::kPageSize, &t.ram[0x300000], false);
+        t.finish();
+        CHECK_EQ(t.r32(0x200008), 1u);
+        CHECK_EQ(t.r32(0x300008), 2u);
+    }
+    {  // the handler wrote an entry for somewhere else
+        Refilled t(kLoad, entry(0x200000), entry(0x300000), NOP);
+        t.load({MTC0(t3, cop0::EntryHi), TLBWR, ERET}, 0);
+        t.cpu.gpr[t3] = 0x00600000;
+        t.finish();  // the load misses again and again
+        CHECK_EQ(t.cpu.cp0_read(cop0::EPC), kCode);
+        CHECK_EQ(t.cpu.gpr[t1], 0u);
+    }
+    {  // it goes back to user mode, which has no access to a kernel page
+        Refilled t(kLoad, entry(0x200000), entry(0x300000), NOP);
+        t.cpu.cp0_write(cop0::Index, 0);
+        t.cpu.cp0_write(cop0::Wired, 1);
+        t.cpu.cp0_write(cop0::EntryHi, 0x00800000);
+        t.load({TLBWI});  // user code: the load, at 0x800000
+        const u64 lo0 = entry(0x200000);
+        t.cpu.cp0_write(cop0::EntryLo0, entry(0x500000));
+        t.steps(1);
+        t.cpu.cp0_write(cop0::EntryLo0, lo0);
+        t.load({kLoad, NOP});
+        t.load({kLoad, NOP}, 0x500000);
+        t.load({TLBWR, MTC0(t3, cop0::Status), MTC0(t4, cop0::EPC), ERET}, 0);
+        t.cpu.set_pc(kCode);
+        t.cpu.gpr[t0] = 0xFFFFFFFFC0000000ull;
+        t.cpu.gpr[t3] = sr::EXL | (2u << 3);
+        t.cpu.gpr[t4] = 0x00800000;
+        t.finish();
+        CHECK_EQ(t.exc_code(), static_cast<unsigned>(Exc::AdEL));
+        CHECK_EQ(t.cpu.gpr[t1], 0u);
+    }
+}
+
 // The same virtual page mapped to different memory under two ASIDs: code
 // switching between the address spaces must always see the current one's
 // page, whichever engine runs it.

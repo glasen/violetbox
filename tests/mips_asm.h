@@ -58,6 +58,7 @@ constexpr u32 MFC0(unsigned rt, unsigned rd) { return (0x10u << 26) | (0x00u << 
 constexpr u32 MTC0(unsigned rt, unsigned rd) { return (0x10u << 26) | (0x04u << 21) | (rt << 16) | (rd << 11); }
 constexpr u32 TLBWI = 0x42000002;
 constexpr u32 TLBP = 0x42000008;
+constexpr u32 TLBWR = 0x42000006;
 constexpr u32 ERET = 0x42000018;
 
 }  // namespace sg::test::as

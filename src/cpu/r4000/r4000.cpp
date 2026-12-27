@@ -1479,15 +1479,29 @@ void R4000::refill_done() {
     if (mode_ != r.mode || watch_ || uncached_store_check_) return;
     // As tlb_lookup() finds it, the address being known to be a mapped one.
     if (addr64_ != r.addr64 || tlb_find(r.vaddr) != r.index) return;
-    const u64 offset_mask = (tlb_[r.index].mask >> 1) | 0xFFF;
-    const u64 entry_lo = tlb_[r.index].lo[(r.vaddr & (offset_mask + 1)) ? 1 : 0];
-    const u64 needed = r.acc == Access::Store ? 6 : 2;  // V, and D for a store
-    if ((entry_lo & needed) != needed) return;
-    const u64 paddr = ((((entry_lo >> 6) & pfn_mask_) << 12) & ~offset_mask) | (r.vaddr & offset_mask);
-    if (paddr >= opts_.uncached_only_base && paddr < opts_.uncached_only_end) return;
-    const u64 ppage = paddr & ~u64{0xFFF};
-    tlb_match_ = &tlb_[r.index];
-    fill_fast(r.vaddr, r.acc, r.acc == Access::Store ? bus_.host_write_ptr(ppage) : bus_.host_read_ptr(ppage), ppage);
+    TlbEntry& entry = tlb_[r.index];
+    const u64 offset_mask = (entry.mask >> 1) | 0xFFF;
+    // Whether the entry allows the access, on the way lookup_slow() takes.
+    auto enter = [&](u64 vaddr, Access acc, bool wanted) {
+        const u64 entry_lo = entry.lo[(vaddr & (offset_mask + 1)) ? 1 : 0];
+        const u64 needed = acc == Access::Store ? 6 : 2;  // V, and D for a store
+        if ((entry_lo & needed) != needed) return false;
+        const u64 paddr = ((((entry_lo >> 6) & pfn_mask_) << 12) & ~offset_mask) | (vaddr & offset_mask);
+        if (paddr >= opts_.uncached_only_base && paddr < opts_.uncached_only_end) return false;
+        const u64 ppage = paddr & ~u64{0xFFF};
+        u8* const host = acc == Access::Store ? bus_.host_write_ptr(ppage) : bus_.host_read_ptr(ppage);
+        if (!host && !wanted) return false;
+        tlb_match_ = &entry;
+        fill_fast(vaddr, acc, host, ppage);
+        return true;
+    };
+    if (!enter(r.vaddr, r.acc, true) || r.acc == Access::Fetch) return;
+    // Loads and stores mostly go together, and on to the entry's other page:
+    // a depth buffer's rows, a page or so apart, do it for every row.
+    enter(r.vaddr, r.acc == Access::Store ? Access::Load : Access::Store, false);
+    if (entry.mask) return;
+    enter(r.vaddr ^ 0x1000, Access::Load, false);
+    enter(r.vaddr ^ 0x1000, Access::Store, false);
 }
 
 // On success `host` is the host pointer to the 4 KiB page (nullptr for MMIO)
