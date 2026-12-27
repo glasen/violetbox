@@ -57,6 +57,7 @@ add_library(sg_emu STATIC
   src/devices/seeq8003.cpp
   src/devices/test_device.cpp
   src/devices/wd33c93.cpp
+  src/devices/wd95a.cpp
   src/devices/z85230.cpp
   src/machine/ip22/hal2.cpp
   src/machine/ip22/hpc3.cpp
@@ -120,6 +121,10 @@ target_link_libraries(sg_app PUBLIC sg_emu PRIVATE sg_warnings)
 if(WIN32)
   target_link_libraries(sg_app PRIVATE shell32 ole32)  # the Documents folder
 endif()
+
+# Boot test for the Everest IP19 board (Challenge, Onyx): serial console only.
+add_executable(sg_ip19 src/machine/ip19/ip19.cpp src/machine/ip19/s1.cpp src/machine/ip19/main.cpp)
+target_link_libraries(sg_ip19 PRIVATE sg_emu sg_warnings)
 
 add_executable(siliconghost src/app/main.cpp)
 target_link_libraries(siliconghost PRIVATE sg_app sg_warnings)
