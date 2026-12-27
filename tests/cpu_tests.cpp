@@ -486,6 +486,38 @@ TEST(cpu_idle_skip_sees_what_a_loop_stores) {
             }
 }
 
+// A delay slot that needs its handler (here a load or store in a page not
+// looked up yet, or one that changes the mode) goes on where the branch
+// chose, taken or not, and in the mode it left.
+TEST(cpu_jit_delay_slot_by_handler_goes_on_where_the_branch_chose) {
+    const u32 modes = (2u << 3) | sr::EXL;  // user mode once EXL goes
+    for (const u32 slot : {LW(t1, 0, t0), SW(s0, 0, t0), I(0x10, 4, t2, 12 << 11)})  // the last: MTC0 t2, Status
+        for (const bool likely : {false, true}) {
+            Rig jit, plain;
+            for (Rig* t : {&jit, &plain}) {
+                t->cpu.set_block_cache(t == &jit);
+                t->cpu.set_jit(t == &jit);
+                t->cpu.set_idle_skip(false);
+                t->cpu.gpr[t0] = 0xFFFFFFFF80010000ull;
+                t->cpu.gpr[t2] = 2u << 3;
+                // Taken every other time round; the page moves on each time.
+                t->load({ADDIU(s0, s0, 1), I(0x0C, s0, t3, 1), ADDIU(t0, t0, 0x1000), I(0x0C, t0, t4, 0),
+                         I(likely ? 0x15 : 0x05, t3, zero, 3), slot, BEQ(zero, zero, -7), ADDIU(s1, s1, 1),
+                         BEQ(zero, zero, -9), ADDIU(s2, s2, 1)});
+                // An exception (the user may not fetch here): counted, and back to the start in kernel mode.
+                t->load({ADDIU(s3, s3, 1), LUI(t5, 0x8000), ORI(t5, t5, 0x1000), I(0, t5, 0, 8), NOP}, 0x180);
+                t->cpu.cp0_write(cop0::Status, modes);
+            }
+            for (u64 stop = 7; stop < 9000; stop += 97) {
+                jit.cpu.run_until(stop), plain.cpu.run_until(stop);
+                CHECK_EQ(jit.cpu.pc, plain.cpu.pc);
+                CHECK(jit.cpu.gpr == plain.cpu.gpr);
+                CHECK_EQ(jit.cpu.cp0_read(cop0::Status), plain.cpu.cp0_read(cop0::Status));
+            }
+            CHECK(plain.cpu.gpr[s1] > 10 || plain.cpu.gpr[s3] > 10);
+        }
+}
+
 TEST(cpu_fractional_cycles_per_instruction) {
     Rig t;
     t.load({BEQ(zero, zero, -1), NOP});

@@ -2381,15 +2381,7 @@ bool R4000::jit_compile(Block& b) {
     // the delay slot, npc_ at the next instruction after it, next_delay_),
     // and for a taken branch backwards the idle-loop bookkeeping of
     // backward_branch(): its cheap cooldown case inline, the rest by a call.
-    // A branch-likely not taken, ending the block before its delay slot:
-    // where it jumps from and the cached registers it leaves.
-    struct Skip {
-        std::size_t site = 0;
-        u32 i = 0;
-        u64 loaded = 0, dirty = 0;
-        bool pending = false;
-    } skip;
-    // A conditional branch in a region whose delay slot is in its block:
+    // A conditional branch whose delay slot is in its block:
     // the delay slot is emitted on each path, and each goes straight on to
     // its successor (see the op loop). Set by emit_branch() on the taken
     // path, which it leaves open; `not_taken` jumps to the other.
@@ -2487,8 +2479,16 @@ bool R4000::jit_compile(Block& b) {
 
         // Taken: the target in rcx.
         const s64 delta = 4 * static_cast<s64>(i) + 4 + 4 * simm;
+        // A delay slot that needs no handler does not look at npc_ either,
+        // where both ways on are known (see Direct).
+        bool npc_needed = true;
+        if (to_not_taken && slot_here) {
+            bool plain;
+            decode(cur->ops[i + 1].inst, plain);
+            npc_needed = !plain;
+        }
         if (kind == kCompare || kind == kSign || kind == kFpCond) {
-            pc_plus(rcx, delta);
+            if (npc_needed) pc_plus(rcx, delta);
             add_successor(delta);
         } else if (kind == kJump) {
             pc_plus(rcx, 4 * i + 4);
@@ -2510,7 +2510,7 @@ bool R4000::jit_compile(Block& b) {
             jr_targets(*cur, seen);
             for (u32 off : seen) add_successor(static_cast<s64>(off) - static_cast<s64>(page_offset));
         }
-        e.mov(m_npc, rcx);
+        if (npc_needed) e.mov(m_npc, rcx);
         if (!slot_here) e.mov_store_imm8(m_next_delay, 1);
         const bool maybe_backward = ((kind == kCompare || kind == kSign || kind == kFpCond) && simm < 0) || opc == 0x02;
         if (maybe_backward) {
@@ -2534,6 +2534,10 @@ bool R4000::jit_compile(Block& b) {
             e.bind(visit1);
             e.bind(visit2);
             e.mov(m_cur_pc, rax);
+            if (!npc_needed) {
+                pc_plus(rcx, delta);
+                e.mov(m_npc, rcx);
+            }
             if (slot_here) {  // as run_block() would leave them, should this be an idle loop
                 e.alu_imm(Alu::Add, rax, 4);
                 e.mov(m_pc, rax);
@@ -2553,19 +2557,14 @@ bool R4000::jit_compile(Block& b) {
             for (std::size_t site : done) e.bind(site);
         }
 
-        if (to_not_taken && slot_here && region_mode &&
-            (member(delta) < rb.size() || member(4 * static_cast<s64>(cur->count)) < rb.size())) {
+        if (to_not_taken && slot_here) {
             direct = {true, to_not_taken, delta, likely, i, loaded, dirty};
             return true;
         }
         if (to_not_taken) {
             const std::size_t to_done = e.jmp();
             e.bind(to_not_taken);
-            if (likely && slot_here) {
-                // The delay slot is skipped: on to the block's end with the
-                // time one instruction short (see the end of the block).
-                skip = {e.jmp(), i, loaded, dirty, true};
-            } else if (likely) {  // no delay slot in the block: leave, as run_block() does
+            if (likely) {  // no delay slot in the block: leave, as run_block() does
                 pc_plus(rax, 4 * i + 8);
                 e.mov(m_pc, rax);
                 e.alu_imm(Alu::Add, rax, 4);
@@ -2651,10 +2650,12 @@ bool R4000::jit_compile(Block& b) {
         // Ways to the block's end with every register written back and pc
         // and npc_ in memory, and ways to finish (as to_finish below).
         std::vector<std::size_t> to_common;
-        // Ways on to a block of the region that no longer fits in the budget:
+        bool all_linked = false;  // every way out has its own link: nothing gets to the block's end
+        // Ways on to a block that no longer fits in the budget (or, outside
+        // the region, has no translation):
         // seldom taken, so with the block's end, out of the straight line.
         struct ShortBudget {
-            std::size_t site;
+            std::vector<std::size_t> sites;
             s64 delta;     // where to go on
             u32 executed;  // of this block
             u64 dirty;
@@ -2709,6 +2710,17 @@ bool R4000::jit_compile(Block& b) {
             synced = true;
             return true;
         };
+        // Into the translation of the block at `host`, in this page, with the
+        // pc in rax and the budget in rdx; returns the jump taken if there is
+        // none.
+        auto link_to = [&](const u8* host) {
+            e.mov_imm64(rcx, reinterpret_cast<u64>(host));
+            e.mov_imm64(rsi, reinterpret_cast<u64>(&jit_links_[addr64][block_index(host)]));
+            e.alu(Alu::Cmp, rcx, Mem{rsi, link_key});
+            const std::size_t none = e.jcc(Cond::Ne);
+            e.jmp(Mem{rsi, link_entry});
+            return none;
+        };
         // After a direct path's delay slot: on to the block `delta` leads to,
         // `executed` instructions of this one having run. A handler that
         // ran (and may have raised an exception) leaves the choice to the
@@ -2719,22 +2731,19 @@ bool R4000::jit_compile(Block& b) {
                 to_common.push_back(e.jmp());
                 return;
             }
-            auto store_pc = [&] {
-                pc_plus(rax, delta);
-                e.mov(m_pc, rax);
-                e.alu_imm(Alu::Add, rax, 4);
-                e.mov(m_npc, rax);
-                flush(dirty);
-                if (executed != blk.count) e.alu_imm(Alu::Add, kTime, static_cast<s32>(blk.count - executed));
-            };
             const std::size_t to = member(delta);
-            if (to == rb.size()) {
-                store_pc();
-                to_common.push_back(e.jmp());
-                return;
-            }
             e.mov(rdx, kTime);
             e.alu_imm(Alu::Sub, rdx, static_cast<s32>(executed));  // the next block's budget
+            if (to == rb.size()) {
+                flush(dirty);
+                pc_plus(rax, delta);
+                std::vector<std::size_t> sites{e.lea_rip(r11)};
+                const s64 off = static_cast<s64>(page_offset) + delta;
+                if (off >= 0 && off < 0x1000) sites.push_back(link_to(page_host + off));
+                else e.jmp_abs(jit_lookup_stub_[addr64], base);
+                short_budgets.push_back({std::move(sites), delta, executed, 0});
+                return;
+            }
             e.alu_imm(Alu::Cmp, rdx, static_cast<s32>(rb[to]->count));
             const std::size_t short_budget = e.jcc(Cond::L);
             restore(alloc & ~loaded);
@@ -2742,7 +2751,7 @@ bool R4000::jit_compile(Block& b) {
             if (delta) e.alu_imm(Alu::Add, kPc, static_cast<s32>(delta));
             if (to <= k) e.jmp_to(label[to]);
             else to_label[to].push_back(e.jmp());
-            short_budgets.push_back({short_budget, delta, executed, dirty});
+            short_budgets.push_back({{short_budget}, delta, executed, dirty});
         };
         for (u32 i = 0; i < blk.count; ++i) {
             const Op& op = blk.ops[i];
@@ -2771,6 +2780,7 @@ bool R4000::jit_compile(Block& b) {
                     link_direct(static_cast<s64>(fall), blk.count, last_handler);
                 }
                 for (std::size_t site : to_common) e.bind(site);
+                all_linked = to_common.empty();
                 loaded = dirty = 0;
                 last_handler = true;  // the flags may need a look
                 synced = true;
@@ -2788,28 +2798,10 @@ bool R4000::jit_compile(Block& b) {
             if (!delay_slot) branch_by_handler = is_branch_word(op.inst);
             last_handler = emit_op(i, delay_slot, std::nullopt);
         }
-        if (!synced) {  // plain operations or inline accesses ran last
-            pc_plus(rax, 4 * blk.count);
-            pc_in_rax = true;
-        }
-        auto store_next = [&] {  // pc, in rax, which it stays in, and npc_
-            e.mov(m_pc, rax);
-            e.lea(rcx, Mem{rax, 4});
-            e.mov(m_npc, rcx);
-        };
-        if (skip.pending) {
-            // The skipped delay slot's way here: pc after it, the registers
-            // as the delay slot leaves them, and the entry time moved back
-            // one instruction so that the block's end counts one fewer.
-            skip.pending = false;
-            const std::size_t join = e.jmp();
-            e.bind(skip.site);
-            pc_plus(rax, 4 * skip.i + 8);
-            if (!pc_in_rax) store_next();
-            e.alu_imm(Alu::Add, kTime, 1);
-            flush(skip.dirty & ~dirty);
-            restore(loaded & ~skip.loaded);
-            e.bind(join);
+        if (!synced) {  // plain operations or inline accesses ran last: straight on
+            link_direct(4 * static_cast<s64>(blk.count), blk.count, false);
+            all_linked = true;
+            dirty = 0;
         }
         if (!is_branch_word(blk.ops[blk.count - 1].inst)) add_successor(4 * static_cast<s64>(blk.count));
         std::sort(successors.begin(), successors.end());
@@ -2836,69 +2828,69 @@ bool R4000::jit_compile(Block& b) {
             e.alu(Alu::Cmp, rax, m_mode, false);
             to_relink.push_back(e.jcc(Cond::Ne));
         };
-        if (last_handler) flag_checks();
-        e.mov(rdx, kTime);
-        e.alu_imm(Alu::Sub, rdx, static_cast<s32>(blk.count));  // the next block's budget
-        if (!pc_in_rax) e.mov(rax, m_pc);
-        std::vector<s64> outside;  // successors not in the region
-        for (s64 delta : successors) {
-            std::size_t to = rb.size();
-            for (std::size_t j = 0; j < rb.size(); ++j)
-                if (static_cast<s64>(rb[j]->offset) == static_cast<s64>(page_offset) + delta) to = j;
-            if (to == rb.size() || !region_mode) {
-                outside.push_back(delta);
-                continue;
-            }
-            // The next block of the region: carry on with the registers held.
-            pc_plus(rcx, delta);
-            e.alu(Alu::Cmp, rax, rcx);
-            const std::size_t other = e.jcc(Cond::Ne);
-            e.alu_imm(Alu::Cmp, rdx, static_cast<s32>(rb[to]->count));
-            to_finish_dirty.push_back(e.jcc(Cond::L));
-            restore(alloc & ~loaded);
-            e.mov(kTime, rdx);
-            if (delta) e.alu_imm(Alu::Add, kPc, static_cast<s32>(delta));
-            if (to <= k) e.jmp_to(label[to]);
-            else to_label[to].push_back(e.jmp());
-            e.bind(other);
-        }
-        // (With no handler last the flags are clear, as each handler's checks
-        // left them, unless the block ended at a branch.)
-        if (!last_handler && is_branch_word(blk.ops[blk.count - 1].inst)) {
-            flag_checks();
-            e.mov(rax, m_pc);
-        }
-        const u64 dirty_end = dirty;
-        flush(dirty_end);
-        // On to the shared stubs (above), which come back to to_finish
-        // through r11 if they can't enter the next translation.
-        to_finish.push_back(e.lea_rip(r11));
-        for (s64 delta : outside) {
-            pc_plus(rcx, delta);
-            e.alu(Alu::Cmp, rax, rcx);
-            const std::size_t next = e.jcc(Cond::Ne);
-            const u8* const host = page_host + static_cast<u32>(static_cast<s64>(page_offset) + delta);
-            e.mov_imm64(rcx, reinterpret_cast<u64>(host));
-            e.mov_imm64(rsi, reinterpret_cast<u64>(&jit_links_[addr64][block_index(host)]));
-            e.alu(Alu::Cmp, rcx, Mem{rsi, link_key});
-            to_finish.push_back(e.jcc(Cond::Ne));
-            e.jmp(Mem{rsi, link_entry});
-            e.bind(next);
-        }
-        // A jump through a register to a place in the page with no link:
-        // learn it (see jit_jr_miss()).
-        const bool ends_jr = blk.count >= 2 && (blk.ops[blk.count - 2].inst >> 26) == 0 &&
-                             ((blk.ops[blk.count - 2].inst & 63) == 0x08 || (blk.ops[blk.count - 2].inst & 63) == 0x09);
+        u64 dirty_end = 0;
         std::size_t same_page = 0;
-        if (ends_jr) {
-            e.mov(rcx, rax);
-            e.alu(Alu::Xor, rcx, kPc);
-            e.shift_imm(Shift::Shr, rcx, 12, true);
-            same_page = e.jcc(Cond::E);
-        }
-        // Anywhere else (another page, or a jump through a register): look up
-        // the fetch translation and the block as run_block() would.
-        e.jmp_abs(jit_lookup_stub_[addr64], base);
+        auto emit_end = [&] {
+            if (last_handler) flag_checks();
+            e.mov(rdx, kTime);
+            e.alu_imm(Alu::Sub, rdx, static_cast<s32>(blk.count));  // the next block's budget
+            if (!pc_in_rax) e.mov(rax, m_pc);
+            std::vector<s64> outside;  // successors not in the region
+            for (s64 delta : successors) {
+                std::size_t to = rb.size();
+                for (std::size_t j = 0; j < rb.size(); ++j)
+                    if (static_cast<s64>(rb[j]->offset) == static_cast<s64>(page_offset) + delta) to = j;
+                if (to == rb.size() || !region_mode) {
+                    outside.push_back(delta);
+                    continue;
+                }
+                // The next block of the region: carry on with the registers held.
+                pc_plus(rcx, delta);
+                e.alu(Alu::Cmp, rax, rcx);
+                const std::size_t other = e.jcc(Cond::Ne);
+                e.alu_imm(Alu::Cmp, rdx, static_cast<s32>(rb[to]->count));
+                to_finish_dirty.push_back(e.jcc(Cond::L));
+                restore(alloc & ~loaded);
+                e.mov(kTime, rdx);
+                if (delta) e.alu_imm(Alu::Add, kPc, static_cast<s32>(delta));
+                if (to <= k) e.jmp_to(label[to]);
+                else to_label[to].push_back(e.jmp());
+                e.bind(other);
+            }
+            // (With no handler last the flags are clear, as each handler's checks
+            // left them, unless the block ended at a branch.)
+            if (!last_handler && is_branch_word(blk.ops[blk.count - 1].inst)) {
+                flag_checks();
+                e.mov(rax, m_pc);
+            }
+            dirty_end = dirty;
+            flush(dirty_end);
+            // On to the shared stubs (above), which come back to to_finish
+            // through r11 if they can't enter the next translation.
+            to_finish.push_back(e.lea_rip(r11));
+            for (s64 delta : outside) {
+                pc_plus(rcx, delta);
+                e.alu(Alu::Cmp, rax, rcx);
+                const std::size_t next = e.jcc(Cond::Ne);
+                const u8* const host = page_host + static_cast<u32>(static_cast<s64>(page_offset) + delta);
+                to_finish.push_back(link_to(host));
+                e.bind(next);
+            }
+            // A jump through a register to a place in the page with no link:
+            // learn it (see jit_jr_miss()).
+            const bool ends_jr = blk.count >= 2 && (blk.ops[blk.count - 2].inst >> 26) == 0 &&
+                                 ((blk.ops[blk.count - 2].inst & 63) == 0x08 || (blk.ops[blk.count - 2].inst & 63) == 0x09);
+            if (ends_jr) {
+                e.mov(rcx, rax);
+                e.alu(Alu::Xor, rcx, kPc);
+                e.shift_imm(Shift::Shr, rcx, 12, true);
+                same_page = e.jcc(Cond::E);
+            }
+            // Anywhere else (another page, or a jump through a register): look up
+            // the fetch translation and the block as run_block() would.
+            e.jmp_abs(jit_lookup_stub_[addr64], base);
+        };
+        if (!all_linked) emit_end();
 
         block_ends.push_back([&, k, same_page, pc_in_rax, dirty_end, to_finish_dirty = std::move(to_finish_dirty),
                               to_finish = std::move(to_finish), to_relink = std::move(to_relink),
@@ -2906,7 +2898,7 @@ bool R4000::jit_compile(Block& b) {
             const Block& ended = *rb[k];
             std::vector<std::size_t> to_finish_direct;
             for (const ShortBudget& x : short_budgets) {
-                e.bind(x.site);
+                for (std::size_t site : x.sites) e.bind(site);
                 pc_plus(rax, x.delta);
                 e.mov(m_pc, rax);
                 e.alu_imm(Alu::Add, rax, 4);
