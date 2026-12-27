@@ -85,7 +85,7 @@ public:
     u64 frames() const override { return frames_; }
     bool cursor_position(int& x, int& y) const override;
     u32 cursor_shape() const override;
-    u64 pixels_drawn() const override { return fifo_->drain(), pixels_drawn_; }
+    u64 pixels_drawn() const override { return fifo_->drain(), settle_pixels(), pixels_drawn_; }
 
     // GIO product ID: 32-bit ID word, product 0x10, revision 1, GIO64.
     static constexpr u32 kGioId = 0x00050190;
