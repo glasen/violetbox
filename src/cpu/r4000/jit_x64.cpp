@@ -173,7 +173,7 @@ bool R4000::jit_compile(Block& b) {
             s.alu(Alu::Add, rsi, rax);
             s.mov32(rcx, rsi);
             s.shift_imm(Shift::Shl, rcx, 2, false);
-            s.alu_imm(Alu::And, rcx, ((1u << kBlockBits) - 1) << 4, false);  // block_index() * sizeof(JitLink)
+            s.alu_imm(Alu::And, rcx, static_cast<s32>(block_mask_ << 4), false);  // block_index() * sizeof(JitLink)
             s.mov_imm64(rdi, reinterpret_cast<u64>(jit_links_[a].data()));
             s.alu(Alu::Cmp, rsi, Mem{rdi, link_key, rcx});
             miss.push_back(s.jcc(Cond::Ne));

@@ -88,7 +88,7 @@ inline u64 f_zimm(u32 i) { return i & 0xFFFF; }
 }  // namespace
 
 R4000::R4000(Bus& bus, const Options& options)
-    : bus_(bus), opts_(options), blocks_(1u << kBlockBits), jit_victims_(1u << kBlockBits) {
+    : bus_(bus), opts_(options), blocks_(1u << opts_.block_bits), jit_victims_(1u << opts_.block_bits) {
     r10k_ = opts_.core == Core::R10000;
     mips4_ = opts_.core == Core::R5000 || r10k_;
     two_way_ = opts_.core != Core::R4000;
@@ -123,7 +123,7 @@ R4000::~R4000() {
 
 void R4000::set_jit(bool enabled) {
     if (enabled && !jit_buf_) {
-        constexpr std::size_t kJitBufferSize = 128u << 20;
+        constexpr std::size_t kJitBufferSize = 256u << 20;
         jit_buf_ = std::make_unique<jit::ExecBuffer>(kJitBufferSize);
         if (!jit_buf_->ok() || !jit_compile_supported()) {
             jit_buf_.reset();

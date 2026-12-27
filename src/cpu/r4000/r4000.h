@@ -146,6 +146,9 @@ public:
         // system that keeps the R10000's speculative accesses out of its I/O
         // space (the IP28 board). Empty: none.
         u64 uncached_only_base = 0, uncached_only_end = 0;
+        // Slots for decoded blocks, as a power of two (see blocks_): one per
+        // instruction word of 1 MiB of code. Fewer make a CPU quicker to set up.
+        unsigned block_bits = 18;
     };
     // Config at reset for the R4600 and R5000 (Indy modules): 32-byte
     // primary lines, parity, sub-block ordering, big-endian, SysClock =
@@ -310,11 +313,10 @@ private:
 
     // Decoded blocks. Each instruction is decoded once, into a handler and
     // its register fields; uncommon instructions use a handler that runs
-    // execute() on the raw word. A slot per instruction word of 256 KiB of
-    // code (a slot is ~700 bytes): starting processes runs the kernel, libc,
+    // execute() on the raw word. A slot per instruction word of 1 MiB of
+    // code (Options::block_bits; a slot is ~700 bytes): starting processes runs the kernel, libc,
     // the shell and more in quick succession, and a smaller table kept
     // decoding and translating the same code again.
-    static constexpr unsigned kBlockBits = 16;
     static constexpr unsigned kMaxBlockLength = 32;
     static constexpr unsigned kMaxLinkedBlocks = 1024;  // per run_block() call
     struct Op;
@@ -432,8 +434,8 @@ private:
     static bool jit_compile_supported();
     static bool jit_fma_;
     void jit_flush();
-    static unsigned block_index(const u8* host) {
-        return static_cast<unsigned>(reinterpret_cast<uintptr_t>(host) >> 2) & ((1u << kBlockBits) - 1);
+    unsigned block_index(const u8* host) const {
+        return static_cast<unsigned>(reinterpret_cast<uintptr_t>(host) >> 2) & block_mask_;
     }
     void run_block(u64 cycle, const u64* limit);
     // Runs whole iterations of delay loop `b` (at its start), each taken back
@@ -635,12 +637,13 @@ private:
         return std::min(stop, timer);
     }
     bool io_quiet() const;
+    unsigned block_mask_ = (1u << opts_.block_bits) - 1;
     std::vector<Block> blocks_;
     // Where run_block() stopped inside a block at the end of a run.
     const u8* resume_host_ = nullptr;
     u32 resume_i_ = 0;
     // Translations of blocks recently replaced in each slot (the table is
-    // direct-mapped, so blocks 64 KiB apart evict each other), with the
+    // direct-mapped, so blocks 1 MiB apart evict each other), with the
     // instructions they were made from: a block decoded into its slot again
     // with the same instructions takes its translation back at once.
     static constexpr unsigned kJitVictims = 2;
@@ -696,7 +699,7 @@ private:
         u64 key = kNone;
         const u8* entry = nullptr;
     };
-    std::vector<JitLink> jit_links_[2] = {std::vector<JitLink>(1u << kBlockBits), std::vector<JitLink>(1u << kBlockBits)};
+    std::vector<JitLink> jit_links_[2] = {std::vector<JitLink>(1u << opts_.block_bits), std::vector<JitLink>(1u << opts_.block_bits)};
     void jit_publish(const Block& b) {  // whenever a slot's host or code changes
         const std::size_t slot = static_cast<std::size_t>(&b - blocks_.data());
         for (const bool other : {false, true}) {

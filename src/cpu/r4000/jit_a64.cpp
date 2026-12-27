@@ -127,7 +127,7 @@ bool R4000::jit_compile(Block& b) {
             s.and_imm(x1, x0, 0xFFF);
             s.add(x3, x3, x1);  // host address of the instruction
             s.lsr(x1, x3, 2);
-            s.and_imm(x1, x1, (1u << kBlockBits) - 1);
+            s.and_imm(x1, x1, block_mask_);
             s.mov_imm(kScratch0, sizeof(Block));
             s.load_constant(x4, reinterpret_cast<u64>(blocks_.data()));
             s.madd(x1, x1, kScratch0, x4);

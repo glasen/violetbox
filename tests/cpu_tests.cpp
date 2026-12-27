@@ -32,7 +32,15 @@ struct Rig {
     Bus bus;
     R4000 cpu;
 
-    explicit Rig(const R4000::Options& options = R4000::Options{}) : cpu(bus, options) {
+    // A small block table: many tests set up hundreds of CPUs. (The emulator's
+    // size: cpu_every_engine_matches_with_the_full_block_table, and the
+    // machines' tests.)
+    static inline unsigned block_bits = 16;
+    static R4000::Options sized(R4000::Options o) {
+        o.block_bits = block_bits;
+        return o;
+    }
+    explicit Rig(const R4000::Options& options = R4000::Options{}) : cpu(bus, sized(options)) {
         bus.map_ram(0, kRamSize, ram.data());
         cpu.cp0_write(cop0::Status, 0);  // kernel mode, BEV=0, ERL=0, interrupts off
         cpu.set_pc(kCode);
@@ -798,6 +806,11 @@ static void check_random_programs(u32 seeds, unsigned length, u64 base, bool mip
     }
 }
 
+TEST(cpu_every_engine_matches_with_the_full_block_table) {
+    Rig::block_bits = R4000::Options{}.block_bits;
+    check_random_programs(40, 600, 0x1000);
+    Rig::block_bits = 16;
+}
 TEST(cpu_block_cache_and_jit_match_interpreter_on_random_programs) { check_random_programs(200, 600, 0x1000); }
 
 TEST(cpu_block_cache_and_jit_match_interpreter_on_random_programs_across_pages) {
