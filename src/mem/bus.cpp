@@ -121,15 +121,15 @@ bool Bus::read_slow(u64 paddr, unsigned size, u64& out) {
     return false;
 }
 
+void Bus::write_error(u64 paddr, unsigned size) {
+    SG_LOG(Debug, "bus", "bus error: write%u @ %09llx", size * 8, static_cast<unsigned long long>(paddr));
+    if (error_handler_) error_handler_(paddr, size, true);
+}
+
+// A write to neither writable memory nor a device.
 bool Bus::write_slow(u64 paddr, unsigned size, u64 value) {
     if ((paddr >> 32) == 0) {
         const Page& p = pages_[paddr >> kPageShift];
-        if (p.device) {
-            if (p.device->write(static_cast<u32>(paddr) - p.device_base, size, value)) return true;
-            SG_LOG(Debug, "bus", "bus error: write%u @ %09llx", size * 8, static_cast<unsigned long long>(paddr));
-            if (error_handler_) error_handler_(paddr, size, true);
-            return true;
-        }
         if (p.host) {
             SG_LOG(Debug, "bus", "write%u to ROM @ %08llx ignored", size * 8,
                    static_cast<unsigned long long>(paddr));

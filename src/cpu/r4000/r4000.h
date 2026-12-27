@@ -639,7 +639,17 @@ private:
         const u64 timer = timer_event_fp_ > weight_ ? timer_event_fp_ - weight_ : 0;
         return std::min(stop, timer);
     }
-    bool io_quiet() const;
+    // After an access to a device or to CP0: whether the run loops can go on as
+    // if nothing had happened, as after nearly all of them (a word for the
+    // graphics, an entry for the TLB). No interrupt can be taken, neither the
+    // run limit nor the timer has come closer, and the running code's page is
+    // still fetched as it was (a TLB write, another ASID or a change of the
+    // memory map drops its soft-TLB entry). The mode must be the same as before.
+    SG_FORCEINLINE bool io_quiet() const {
+        const u64 vp = cur_pc_ >> 12;
+        return !interrupt_pending() && safe_time() >= safe_ &&
+               fast_[mode_][static_cast<unsigned>(Access::Fetch)][vp & (kFastEntries - 1)].tag == (vp | asid_tag_);
+    }
     unsigned block_mask_ = (1u << opts_.block_bits) - 1;
     std::vector<Block> blocks_;
     // Where run_block() stopped inside a block at the end of a run.

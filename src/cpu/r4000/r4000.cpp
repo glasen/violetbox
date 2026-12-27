@@ -568,18 +568,6 @@ void R4000::flush_blocks() {
 
 bool R4000::is_branch_word(u32 w) { return is_branch(w); }
 
-// After an access to a device or to CP0: whether the run loops can go on as
-// if nothing had happened, as after nearly all of them (a word for the
-// graphics, an entry for the TLB). No interrupt can be taken, neither the
-// run limit nor the timer has come closer, and the running code's page is
-// still fetched as it was (a TLB write, another ASID or a change of the
-// memory map drops its soft-TLB entry). The mode must be the same as before.
-bool R4000::io_quiet() const {
-    const u64 vp = cur_pc_ >> 12;
-    return !interrupt_pending() && safe_time() >= safe_ &&
-           fast_[mode_][static_cast<unsigned>(Access::Fetch)][vp & (kFastEntries - 1)].tag == (vp | asid_tag_);
-}
-
 // Runs blocks from pc, with exactly the per-instruction semantics of
 // step(). A block is left when control leaves the straight line (branch,
 // exception, interrupt) or its memory is written; execution then carries on

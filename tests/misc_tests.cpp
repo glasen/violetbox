@@ -412,3 +412,28 @@ TEST(worker_pool_does_every_job_whole_for_several_callers) {
     other.join();
     CHECK_EQ(wrong.load(), 0u);
 }
+
+// A write a device refuses reaches it once, and is reported once.
+TEST(bus_refused_device_write_happens_once) {
+    struct Refusing final : Device {
+        unsigned writes = 0;
+        u64 last = 0;
+        const char* name() const override { return "refusing"; }
+        bool read(u32, unsigned, u64&) override { return false; }
+        bool write(u32 offset, unsigned size, u64 value) override {
+            ++writes, last = value;
+            return offset >= 0x100 && size == 8;
+        }
+    } device;
+    Bus bus;
+    bus.map_device(0x1F000000, 0x10000, &device);
+    unsigned errors = 0;
+    bus.set_error_handler([&](u64 paddr, unsigned size, bool write) { errors += paddr == 0x1F000008 && size == 4 && write; });
+    CHECK(bus.write<u32>(0x1F000008, 0x1234));  // (a write's bus error is an interrupt, not an exception)
+    CHECK_EQ(device.writes, 1u);
+    CHECK_EQ(device.last, 0x1234u);
+    CHECK_EQ(errors, 1u);
+    CHECK(bus.write<u64>(0x1F000100, 5));
+    CHECK_EQ(device.writes, 2u);
+    CHECK_EQ(errors, 1u);
+}

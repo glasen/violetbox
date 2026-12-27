@@ -240,13 +240,19 @@ bool Impact::read(u32 offset, unsigned size, u64& value) {
     return true;
 }
 
-// A word for the user's command port: mostly another data word of the
-// command being collected. (Neither pixel data nor a context's image can be
+// A word for the user's command port: mostly a data word of the command
+// being collected. (Neither pixel data nor a context's image can be
 // due then: one follows a whole command, the other an emptied port.)
 SG_FORCEINLINE void Impact::user_word(u32 word) {
     FifoPort& p = user_port_;
-    if (SG_LIKELY(p.in_command && p.got + 1 < p.need)) p.data[p.got++] = word;
-    else fifo_push(p, word);
+    if (SG_LIKELY(p.in_command)) {
+        p.data[p.got++] = word;
+        if (p.got < p.need) return;
+        p.in_command = false;
+        run_command(p, p.cmd, p.data.data(), p.got, p.bytes);
+    } else {
+        fifo_push(p, word);
+    }
 }
 
 bool Impact::write(u32 offset, unsigned size, u64 value) {
@@ -617,6 +623,10 @@ void Impact::run_command(FifoPort& port, u32 cmd, const u32* data, unsigned word
     SG_LOG(Trace, "impact", "cmd %04x [%u] %08x %08x", cmd, words, words ? data[0] : 0, words > 1 ? data[1] : 0);
     port.last_token = cmd;
     port.last_words = words;
+    if (SG_LIKELY(cmd < 0x200)) {
+        ge_command(port, cmd, data, words, bytes);
+        return;
+    }
     if (cmd >= 0x1000) {  // raster register write; 0x400 = execute after it
         const u32 reg = cmd & 0x3FF;
         const bool go = (cmd & 0x400) != 0;
@@ -656,10 +666,6 @@ void Impact::run_command(FifoPort& port, u32 cmd, const u32* data, unsigned word
     }
     if (cmd == 0xC00) {  // formatter mode
         if (words) formatter_ = data[0];
-        return;
-    }
-    if (cmd < 0x200) {
-        ge_command(port, cmd, data, words, bytes);
         return;
     }
     unknown("command", cmd, words ? data[0] : 0);

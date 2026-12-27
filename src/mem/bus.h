@@ -130,6 +130,11 @@ public:
                     code_written(h - (paddr & ((u64{1} << kCodePageShift) - 1)));
                 return true;
             }
+            // (Not by way of write_slow: a GL program writes little else.)
+            if (p.device) {
+                if (SG_UNLIKELY(!p.device->write(static_cast<u32>(paddr) - p.device_base, sizeof(T), value))) write_error(paddr, sizeof(T));
+                return true;
+            }
         }
         return write_slow(paddr, sizeof(T), value);
     }
@@ -156,6 +161,7 @@ private:
     void check_range(u32 base, u64 size) const;
     bool read_slow(u64 paddr, unsigned size, u64& out);
     bool write_slow(u64 paddr, unsigned size, u64 value);
+    void write_error(u64 paddr, unsigned size);  // the device's
 
     std::vector<Page> pages_;
     std::vector<std::unique_ptr<Region>> regions_;
