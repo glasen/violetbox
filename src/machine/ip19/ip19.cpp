@@ -460,7 +460,7 @@ u8 Machine::rtc_read(unsigned reg) {
         case 6: v = t->tm_wday + 1; break;
         case 7: v = t->tm_mday; break;
         case 8: v = t->tm_mon + 1; break;
-        case 9: v = t->tm_year % 100; break;
+        case 9: v = (t->tm_year - 70) % 100; break;  // the PROM and IRIX count from 1970 (YRREF)
         case 0x0A: return rtc_regs_[reg] & 0x7F;  // no update in progress
         case 0x0D: return 0x80;                   // battery good
         default: return rtc_regs_[reg];

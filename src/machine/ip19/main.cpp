@@ -3,9 +3,13 @@
 //   sg_ip19 --prom FILE --flash FILE [--nvram FILE] [--seconds N] [--dip HEX]
 //           [--expect TEXT --send TEXT]... [--trace] [--no-jit]
 //           [--disk FILE] [--cdrom FILE]   (repeatable; ids 1, 2, ... on channel 0)
+//           [--stdin]   (what arrives on stdin is typed at the console)
 // The console goes to stdout; the CPU board's port (marked CC only in --trace)
 // too, as the machine uses it until the IO4 works. Front panel messages and
 // traces go to stderr.
+#include <fcntl.h>
+#include <unistd.h>
+
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -41,7 +45,7 @@ int main(int argc, char** argv) try {
     sg::ip19::Config config;
     std::string nvram_path;
     double seconds = 60;
-    bool trace = false, watching = false;
+    bool trace = false, watching = false, typing = false;
     sg::u64 watch = 0;  // a word of RAM: report changes, with the code's rough place
     std::vector<std::pair<std::string, std::string>> script;
     for (int i = 1; i < argc; ++i) {
@@ -66,6 +70,7 @@ int main(int argc, char** argv) try {
             script.back().second = unescape(next());
         } else if (a == "--trace") trace = true;
         else if (a == "--watch") watch = std::stoul(next(), nullptr, 16), watching = true;
+        else if (a == "--stdin") typing = true;
         else if (a == "--no-jit") config.jit = false;
         else throw std::runtime_error("unknown option " + a);
     }
@@ -106,8 +111,13 @@ int main(int argc, char** argv) try {
         };
     }
     sg::u32 last = 0;
+    if (typing) fcntl(0, F_SETFL, fcntl(0, F_GETFL) | O_NONBLOCK);
     while (stamp() < seconds && !machine.cpu().stop_requested()) {
         machine.run(watching ? 100 : static_cast<sg::u64>(machine.kCpuHz / 100));
+        if (char typed[256]; typing) {
+            for (ssize_t n = read(0, typed, sizeof typed), i = 0; i < n; ++i) machine.serial_input(static_cast<sg::u8>(typed[i]));
+            std::fflush(stdout);
+        }
         const sg::u32 now = watching ? machine.ram_word(static_cast<sg::u32>(watch)) : 0;
         if (now != last) {
             std::fprintf(stderr, "[%8.3f] word %llx: %08x -> %08x near pc %llx ra %llx\n", stamp(),
