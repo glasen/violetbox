@@ -10,8 +10,11 @@
 
 #include <array>
 #include <functional>
+#include <memory>
+#include <thread>
 #include <vector>
 
+#include "core/command_queue.h"
 #include "core/scheduler.h"
 #include "machine/ip22/gfx_board.h"
 #include "mem/bus.h"
@@ -37,7 +40,8 @@ public:
     static constexpr int kPitch = 1344;
     static constexpr int kRows = 1024;
 
-    Newport(Scheduler& scheduler, double cpu_hz, const Options& options);
+    // `threaded`: the REX3 draws beside the processor, on a thread of its own.
+    Newport(Scheduler& scheduler, double cpu_hz, const Options& options, bool threaded = std::thread::hardware_concurrency() > 1);
     void reset() override;
 
     const char* name() const override { return "newport"; }
@@ -51,7 +55,7 @@ public:
     // Bumped by anything that can change the picture (frame buffer writes,
     // VC2, XMAP, CMAP, RAMDAC, TOPSCAN): a front end can skip render() while
     // it stays the same.
-    u64 display_version() const override { return display_version_; }
+    u64 display_version() const override { return fifo_->drain(), display_version_ + drawn_version_; }
     // Scans out the visible screen as 0xAARRGGBB pixels. Returns false when
     // video timing is not running (no signal); width/height come from the
     // VC2 timing tables. `argb` should hold the previous call's picture: only
@@ -68,10 +72,10 @@ public:
     bool cursor_position(int& x, int& y) const override;
     u32 cursor_shape() const override;
     // Pixels the REX3 has drawn (a measure of how busy the board is).
-    u64 pixels_drawn() const override { return pixels_drawn_; }
+    u64 pixels_drawn() const override { return fifo_->drain(), pixels_drawn_; }
     // The two halves of the frame buffer: RGB/CI, and CID, PUP and overlay.
-    const std::vector<u32>& pixel_planes() const { return rgbci_; }
-    const std::vector<u32>& aux_planes() const { return cidaux_; }
+    const std::vector<u32>& pixel_planes() const { return fifo_->drain(), rgbci_; }
+    const std::vector<u32>& aux_planes() const { return fifo_->drain(), cidaux_; }
 
 private:
     class Slot final : public Device {
@@ -88,6 +92,7 @@ private:
     Slot slot_{*this};
 
     // ---- REX3 ----
+    void write_now(u32 offset, unsigned size, u64 value);
     u32 rex3_read(u32 reg);
     void rex3_write(u32 reg, u32 value);
     void execute();
@@ -255,7 +260,8 @@ private:
     } shown_;
     void latch_shown();
 
-    u64 display_version_ = 0;
+    u64 display_version_ = 0;            // but for what was drawn:
+    u64 drawn_version_ = 0;
     u64 vc2_version_ = 1;                // bumped by VC2 register and RAM writes
     mutable u64 timing_version_ = 0;     // vc2_version_ the cached video timing is for
     mutable VideoTiming timing_;
@@ -306,6 +312,12 @@ private:
         std::array<u8, 16> config{};    // CRS 6
     } ramdac_;
     bool gamma_bypassed(u32 mode) const;
+
+    // Accesses to the REX3 on their way to its thread: the offset and size,
+    // then the value. The REX3 state, the frame buffer, row_dirty_,
+    // drawn_version_ and pixels_drawn_ are that thread's until it is drained;
+    // the display side (display_register()) never is.
+    std::unique_ptr<CommandQueue> fifo_;
 };
 
 }  // namespace sg::ip22

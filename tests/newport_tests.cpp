@@ -29,7 +29,7 @@ struct Rig {
     Scheduler sched;
     Newport np;
     // CLIPMODE resets with no CID codes selected: allow them all, as drivers do.
-    explicit Rig(Newport::Options o = {}) : np((sched.set_clock([this] { return now; }), sched), 150.0e6, o) { w(0x1328, 0x1E00); }
+    explicit Rig(Newport::Options o = {}, bool threaded = true) : np((sched.set_clock([this] { return now; }), sched), 150.0e6, o, threaded) { w(0x1328, 0x1E00); }
     void w(u32 off, u32 v) { CHECK(np.write(off, 4, v)); }
     u32 r(u32 off) {
         u64 v = 0;
@@ -891,4 +891,81 @@ TEST(newport_rows_match_the_pixels) {
     CHECK(drawn > 10000);
     CHECK(copied > 2000);
     CHECK(untouched > 1000);
+}
+
+// The REX3 on a thread of its own gives the processor every answer, and shows
+// every picture, as when each access is carried out at once.
+TEST(newport_thread_changes_nothing_the_processor_sees) {
+    Rig with({}, true), without({}, false);
+    u32 random = 11;
+    const auto next = [&random](u32 n) { return random = random * 1103515245u + 12345u, (random >> 16) % n; };
+    const auto both = [&](auto&& f) { f(with), f(without); };
+    const auto wr = [&](u32 off, u32 v) { both([&](Rig& t) { t.w(off, v); }); };
+    const auto same = [&](u32 off, unsigned size) {
+        u64 a = 0, b = 0;
+        CHECK_EQ(with.np.read(off, size, a), without.np.read(off, size, b));
+        CHECK_EQ(a, b);
+    };
+    both([](Rig& t) {  // a picture 60 pixels wide, high enough to be shared out
+        t.vc2_ram(0x000, {static_cast<u16>(0x8080 | (62 << 7))});
+        t.vc2_ram(0x400, {0x000, 500, 0, 0});
+        t.vc2_reg(0x1F, 1);
+        t.vc2_reg(0x00, 0x400);
+        t.vc2_reg(0x10, 0x0007);           // interrupt, display and video timing
+        t.xmap_mode(0, 0x000404);          // 8bpp CI, gamma bypass
+        for (u32 i = 0; i < 256; ++i) t.cmap_entry(i, i * 0x010203);
+    });
+    std::vector<u32> pa, pb, full;
+    unsigned width = 0, height = 0, pictures = 0, interrupts = 0;
+    for (unsigned round = 0; round < 60000; ++round) {
+        const u32 what = next(round < 30000 ? 1000 : 60);  // long stretches of drawing, then short ones
+        const auto place = [&] { const u32 x = next(next(2) ? 80 : 1200); return x << 16 | next(1000); };
+        switch (what) {
+            case 0: same(0x1338, 4); break;                              // STATUS, which acknowledges the interrupt
+            case 1: same(0x133C, 4); break;
+            case 2: same(std::array<u32, 6>{0x100, 0x104, 0x200, 0x208, 0x230, 0x1324}[next(6)], 4); break;
+            case 3: same(0x230 + 4 * next(2), next(2) ? 1 : 2); break;
+            case 4: same(0x1320, 8); break;
+            case 5: both([c = next(256), v = random](Rig& t) { t.cmap_entry(c, v & 0xFFFFFF); }); break;
+            case 6: wr(0x1320, next(0x400)); break;                      // TOPSCAN
+            case 7: both([](Rig& t) { t.now += 2500001, t.sched.run_due(t.now); }); break;  // a retrace
+            case 8: wr(kDcbMode | kGo, 0x780); break;  // a register of each side at once
+            case 9: both([v = random](Rig& t) { t.np.write(0x1320, 8, u64{v & 0x3FF} << 32 | 0x10001000 | (v >> 8 & 0x3F003F)); }); break;
+            case 10: {  // a picture, and as it is from scratch
+                const bool shown = with.np.render(pa, width, height);
+                CHECK_EQ(shown, without.np.render(pb, width, height));
+                CHECK(pa == pb);
+                if (shown && ++pictures % 8 == 0) CHECK(with.np.render_full(full, width, height) && full == pa);
+                break;
+            }
+            case 11: CHECK_EQ(with.np.pixels_drawn(), without.np.pixels_drawn()); break;
+            case 12: CHECK_EQ(with.np.display_version(), without.np.display_version()); break;
+            case 13: {  // pixels read back
+                const u32 at = place();
+                wr(kDrawMode1, 3u << 28 | 1u << 3 | 1u | 0x7000u), wr(kXYStartI, at), wr(kXYEndI, at + 0x70000);
+                wr(kDrawMode0 | kGo, 1u | 1u << 5 | 1u << 8);
+                same(kHostRw0, 8);
+                break;
+            }
+            case 14: both([at = place(), v = random](Rig& t) {  // host pixels, in doublewords and bytes
+                t.w(kDrawMode1, 3u << 28 | 1u << 3 | 1u | 0x7000u | 1u << 7 | 1u << 10);
+                t.w(kDrawMode0, 2u | 1u << 2 | 1u << 6 | 1u << 5 | 1u << 8);
+                t.w(kXYStartI, at), t.w(kXYEndI, at + 0x1F0003);
+                t.np.write(kHostRw0 | kGo, 8, u64{v} << 32 | ~v);
+                t.np.write(kHostRw0 + 1, 1, v & 0xFF), t.np.write(kHostRw0 + 2, 2, v & 0xFFFF);
+                t.np.write(kHostRw0 | kGo, 8, u64{v} * 77);
+            }); same(kHostRw0, 8); break;
+            default: both([&, a = place(), w = next(40), h = next(6), c = next(256)](Rig& t) {
+                t.fill(static_cast<int>(a >> 16), static_cast<int>(a & 0xFFFF), static_cast<int>((a >> 16) + w), static_cast<int>((a & 0xFFFF) + h), c);
+            });
+        }
+        interrupts += what == 7;
+        if (round % 200 == 0) CHECK(with.np.pixel_planes() == without.np.pixel_planes());
+    }
+    CHECK(pictures > 200);
+    CHECK(interrupts > 200);
+    CHECK(with.np.pixel_planes() == without.np.pixel_planes());
+    CHECK(with.np.aux_planes() == without.np.aux_planes());
+    both([](Rig& t) { t.fill(0, 0, 900, 900, 3), t.np.reset(); });
+    CHECK(with.np.pixel_planes() == without.np.pixel_planes());
 }

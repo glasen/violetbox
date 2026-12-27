@@ -12,6 +12,7 @@
 
 #include "core/endian.h"
 #include "core/log.h"
+#include "core/worker_pool.h"
 #include "machine/ip22/memmap.h"
 
 namespace sg::ip22 {
@@ -122,17 +123,27 @@ u32 depth_mask(unsigned depth) {
 
 }  // namespace
 
-Newport::Newport(Scheduler& scheduler, double cpu_hz, const Options& options)
+Newport::Newport(Scheduler& scheduler, double cpu_hz, const Options& options, bool threaded)
     : scheduler_(scheduler),
       cpu_hz_(cpu_hz),
       opts_(options),
       retrace_timer_(scheduler, [this] { retrace(); }),
       rgbci_(static_cast<std::size_t>(kPitch) * kRows),
-      cidaux_(static_cast<std::size_t>(kPitch) * kRows) {
+      cidaux_(static_cast<std::size_t>(kPitch) * kRows),
+      fifo_(std::make_unique<CommandQueue>(
+          [this](const u32* w, unsigned n) {
+              for (const u32* const end = w + n; w != end;) {
+                  const u32 offset = *w & 0xFFFF, size = *w >> 16;
+                  if (size == 8) write_now(offset, 8, u64{w[1]} << 32 | w[2]), w += 3;
+                  else write_now(offset, size, w[1]), w += 2;
+              }
+          },
+          threaded)) {
     reset();
 }
 
 void Newport::reset() {
+    fifo_->drain();
     picture_changed();
     drawmode0_ = 0;
     drawmode1_ = kDefaultDrawMode1;
@@ -179,12 +190,25 @@ bool decode(u32 offset, u32& reg, bool& go) {
     reg = offset & ~0x800u;
     return true;
 }
+
+// The registers beside the REX3's drawing: the display control bus, the
+// status (which never shows the drawing as busy) and the like.
+bool display_register(u32 word) {
+    return (word >= kDcbMode && word <= kDcbData1) || word == kTopScan || (word >= kConfig && word <= kDcbReset);
+}
+// Whether an access must find the drawing done: any but a plain one to those
+// (TOPSCAN's doubleword has XYWIN in it).
+bool needs_rex3(u32 reg, bool go, unsigned size) {
+    const u32 word = reg & (size == 8 ? ~7u : ~3u);
+    return go || !display_register(word) || (size == 8 && word == kTopScan);
+}
 }  // namespace
 
 bool Newport::read(u32 offset, unsigned size, u64& value) {
     u32 reg;
     bool go;
     if (!decode(offset, reg, go)) return false;  // outside the REX3 window: no response
+    if (needs_rex3(reg, go, size)) fifo_->drain();
     const u32 word = reg & ~3u;
     if (word == kDcbData0 || word == kDcbData1) {
         value = dcb_read(reg, size);
@@ -205,6 +229,22 @@ bool Newport::write(u32 offset, unsigned size, u64 value) {
     u32 reg;
     bool go;
     if (!decode(offset, reg, go)) return false;
+    if (SG_LIKELY(!display_register(reg & (size == 8 ? ~7u : ~3u)))) {
+        u32* const c = fifo_->claim();
+        c[0] = size << 16 | offset;
+        if (size == 8) c[1] = static_cast<u32>(value >> 32), c[2] = static_cast<u32>(value);
+        else c[1] = static_cast<u32>(value);
+        fifo_->add(size == 8 ? 3 : 2);
+        return true;
+    }
+    if (needs_rex3(reg, go, size)) fifo_->drain();
+    write_now(offset, size, value);
+    return true;
+}
+
+void Newport::write_now(u32 offset, unsigned size, u64 value) {
+    const u32 reg = offset & ~0x800u;
+    const bool go = (offset & 0x800) != 0;
     const u32 word = reg & (size == 8 ? ~7u : ~3u);  // a doubleword is a register pair
     if (word == kDcbData0 || word == kDcbData1) {
         dcb_write(size, value);
@@ -225,7 +265,6 @@ bool Newport::write(u32 offset, unsigned size, u64 value) {
         rex3_write(word, (old & ~mask) | ((static_cast<u32>(value) << shift) & mask));
     }
     if (go) execute();
-    return true;
 }
 
 u32 Newport::rex3_read(u32 reg) {
@@ -795,7 +834,7 @@ void Newport::store(int px, int py, u32 colour) {
     const u32 updated = (dst & ~mask) | (v & mask);
     if (updated != dst) {
         dst = updated;
-        ++display_version_;
+        ++drawn_version_;
         row_dirty_[static_cast<std::size_t>(py)] = 1;
     }
 }
@@ -891,7 +930,7 @@ inline void Newport::paint_pixel(const Paint& p, int px, int py, u32 laid_out) {
     const u32 change = (at ^ p.combine(laid_out, at)) & p.write;
     if (!change) return;
     at ^= change;
-    ++display_version_;
+    ++drawn_version_;
     row_dirty_[static_cast<std::size_t>(py)] = 1;
 }
 
@@ -924,7 +963,7 @@ void Newport::paint_row(const Paint& p, int py, int first, int last, const u32* 
         else with(op);
     }
     if (changed) {
-        ++display_version_;
+        ++drawn_version_;
         row_dirty_[static_cast<std::size_t>(py)] = 1;
     }
 }
@@ -2256,6 +2295,7 @@ u32 Newport::special_colour(u32 mode, u32 pix, u32 aux, unsigned cursor) const {
 // As render_full(), but converting only the lines that may have changed,
 // with a colour table per display mode instead of decoding every pixel.
 bool Newport::render(std::vector<u32>& argb, unsigned& width, unsigned& height) {
+    fifo_->drain();
     const u16 dcr = vc2_.reg[kVc2Control];
     if (!(vc2_.reg[kVc2Config] & 1) || !(dcr & kDcrVTiming) || !screen_size(width, height)) return false;
     const unsigned pipeline_delay = static_cast<unsigned>(video_timing().scan_column);  // see render_full()
@@ -2279,74 +2319,83 @@ bool Newport::render(std::vector<u32>& argb, unsigned& width, unsigned& height) 
     const int cursor_x0 = static_cast<int>(shown_.cursor_x) - timing.cursor_x + timing.scan_column;  // frame buffer column
     const int cursor_y0 = static_cast<int>(shown_.cursor_y) - timing.cursor_y;
 
-    std::vector<std::pair<int, u8>> records;
-    for (unsigned y = 0; y < height; ++y) {
-        const unsigned row = (topscan_ + 1 + y) & 0x3FF;
-        bool needed = full || row_dirty_[row];
-        for (std::size_t i = 0; !needed && i < cursor_rows_.size(); ++i)
-            needed = static_cast<int>(y) >= cursor_rows_[i].first && static_cast<int>(y) < cursor_rows_[i].second;
-        if (!needed && !modes_changed_) continue;
-        records.clear();
-        if (dcr & kDcrDid) {
-            unsigned p = vc2_.ram[(shown_.did_entry + y) & 0x7FFF];
-            for (int i = 0; i < 1024; ++i) {
-                const u16 r = vc2_.ram[p++ & 0x7FFF];
-                const int rx = r >> 5;
-                if (rx == 0x7FF) break;
-                records.emplace_back(rx, static_cast<u8>(r & 31));
-            }
-        }
-        const bool cursor_row = cursor_on && !crosshair && static_cast<int>(y) >= cursor_y0 &&
-                                static_cast<int>(y) < cursor_y0 + cursor_size;
-        const u32* const pix_row = &rgbci_[static_cast<std::size_t>(row) * kPitch];
-        const u32* const aux_row = &cidaux_[static_cast<std::size_t>(row) * kPitch];
-        u32* const out = &argb[static_cast<std::size_t>(y) * width];
-        std::size_t rec = 0;
-        u8 did = 0;
-        unsigned x = pipeline_delay;  // scan-out position
-        const unsigned end = width + pipeline_delay;
-        while (x < end) {
-            // DID records give frame buffer columns, as x is here.
-            while (rec < records.size() && records[rec].first <= static_cast<int>(x)) did = records[rec++].second;
-            // A run of one display mode: up to the next DID change.
-            unsigned stop = end;
-            if (rec < records.size()) stop = std::min<unsigned>(stop, static_cast<unsigned>(std::max(records[rec].first, 0)));
-            if (stop <= x) stop = x + 1;
-            if (!needed && !((modes_changed_ >> did) & 1)) {
-                x = stop;
-                continue;
-            }
-            const ModeTable& t = mode_table(did);
-            const u32 mode = t.mode;
-            bool underlay = false;
-            const u32 special = aux_mask(mode, underlay);  // aux bits that can override the pixel
-            const u32* const lut = t.lut.data();
-            auto own = [&, direct = t.direct, shift = t.shift, mask = t.mask](u32 pix) {
-                return direct ? lut[pix & 0xFF] | lut[256 + ((pix >> 8) & 0xFF)] | lut[512 + ((pix >> 16) & 0xFF)] : lut[(pix >> shift) & mask];
-            };
-            if (!cursor_row && !(cursor_on && crosshair) && !underlay && stop <= static_cast<unsigned>(kPitch)) {
-                u32 aux = 0;
-                for (unsigned i = x; i < stop; ++i) aux |= aux_row[i];
-                if (!(aux & special)) {  // nothing over the pixels anywhere in the run
-                    u32* const o = out - pipeline_delay;
-                    for (; x < stop; ++x) o[x] = own(pix_row[x]);
-                    continue;
+    const auto convert = [&](unsigned first, unsigned last) {
+        std::vector<std::pair<int, u8>> records;
+        for (unsigned y = first; y < last; ++y) {
+            const unsigned row = (topscan_ + 1 + y) & 0x3FF;
+            bool needed = full || row_dirty_[row];
+            for (std::size_t i = 0; !needed && i < cursor_rows_.size(); ++i)
+                needed = static_cast<int>(y) >= cursor_rows_[i].first && static_cast<int>(y) < cursor_rows_[i].second;
+            if (!needed && !modes_changed_) continue;
+            records.clear();
+            if (dcr & kDcrDid) {
+                unsigned p = vc2_.ram[(shown_.did_entry + y) & 0x7FFF];
+                for (int i = 0; i < 1024; ++i) {
+                    const u16 r = vc2_.ram[p++ & 0x7FFF];
+                    const int rx = r >> 5;
+                    if (rx == 0x7FF) break;
+                    records.emplace_back(rx, static_cast<u8>(r & 31));
                 }
             }
-            for (; x < stop; ++x) {
-                const bool inside = x < static_cast<unsigned>(kPitch);
-                const u32 pix = inside ? pix_row[x] : 0;
-                const u32 aux = inside ? aux_row[x] : 0;
-                const unsigned cp =
-                    (cursor_row && static_cast<int>(x) >= cursor_x0 && static_cast<int>(x) < cursor_x0 + cursor_size) ||
-                            (cursor_on && crosshair && (static_cast<int>(x) == cursor_x0 || static_cast<int>(y) == cursor_y0))
-                        ? cursor_pixel(static_cast<int>(x), static_cast<int>(y))
-                        : 0;
-                u32& o = out[x - pipeline_delay];
-                if (cp || (aux & special) || underlay) o = special_colour(mode, pix, aux, cp);
-                else o = own(pix);
+            const bool cursor_row = cursor_on && !crosshair && static_cast<int>(y) >= cursor_y0 &&
+                                    static_cast<int>(y) < cursor_y0 + cursor_size;
+            const u32* const pix_row = &rgbci_[static_cast<std::size_t>(row) * kPitch];
+            const u32* const aux_row = &cidaux_[static_cast<std::size_t>(row) * kPitch];
+            u32* const out = &argb[static_cast<std::size_t>(y) * width];
+            std::size_t rec = 0;
+            u8 did = 0;
+            unsigned x = pipeline_delay;  // scan-out position
+            const unsigned end = width + pipeline_delay;
+            while (x < end) {
+                // DID records give frame buffer columns, as x is here.
+                while (rec < records.size() && records[rec].first <= static_cast<int>(x)) did = records[rec++].second;
+                // A run of one display mode: up to the next DID change.
+                unsigned stop = end;
+                if (rec < records.size()) stop = std::min<unsigned>(stop, static_cast<unsigned>(std::max(records[rec].first, 0)));
+                if (stop <= x) stop = x + 1;
+                if (!needed && !((modes_changed_ >> did) & 1)) {
+                    x = stop;
+                    continue;
+                }
+                const ModeTable& t = mode_table(did);
+                const u32 mode = t.mode;
+                bool underlay = false;
+                const u32 special = aux_mask(mode, underlay);  // aux bits that can override the pixel
+                const u32* const lut = t.lut.data();
+                auto own = [&, direct = t.direct, shift = t.shift, mask = t.mask](u32 pix) {
+                    return direct ? lut[pix & 0xFF] | lut[256 + ((pix >> 8) & 0xFF)] | lut[512 + ((pix >> 16) & 0xFF)] : lut[(pix >> shift) & mask];
+                };
+                if (!cursor_row && !(cursor_on && crosshair) && !underlay && stop <= static_cast<unsigned>(kPitch)) {
+                    u32 aux = 0;
+                    for (unsigned i = x; i < stop; ++i) aux |= aux_row[i];
+                    if (!(aux & special)) {  // nothing over the pixels anywhere in the run
+                        u32* const o = out - pipeline_delay;
+                        for (; x < stop; ++x) o[x] = own(pix_row[x]);
+                        continue;
+                    }
+                }
+                for (; x < stop; ++x) {
+                    const bool inside = x < static_cast<unsigned>(kPitch);
+                    const u32 pix = inside ? pix_row[x] : 0;
+                    const u32 aux = inside ? aux_row[x] : 0;
+                    const unsigned cp =
+                        (cursor_row && static_cast<int>(x) >= cursor_x0 && static_cast<int>(x) < cursor_x0 + cursor_size) ||
+                                (cursor_on && crosshair && (static_cast<int>(x) == cursor_x0 || static_cast<int>(y) == cursor_y0))
+                            ? cursor_pixel(static_cast<int>(x), static_cast<int>(y))
+                            : 0;
+                    u32& o = out[x - pipeline_delay];
+                    if (cp || (aux & special) || underlay) o = special_colour(mode, pix, aux, cp);
+                    else o = own(pix);
+                }
             }
         }
+    };
+    // (A cursor's or a line of text's rows are not worth waking threads for.)
+    if (full || std::count(row_dirty_.begin(), row_dirty_.end(), u8{1}) >= 64) {
+        for (unsigned did = 0; did < 32; ++did) mode_table(did);  // which the threads then only read
+        WorkerPool::shared().run(height, convert);
+    } else {
+        convert(0, height);
     }
     std::fill(row_dirty_.begin(), row_dirty_.end(), u8{0});
     cursor_rows_.clear();
@@ -2356,6 +2405,7 @@ bool Newport::render(std::vector<u32>& argb, unsigned& width, unsigned& height) 
 }
 
 bool Newport::render_full(std::vector<u32>& argb, unsigned& width, unsigned& height) const {
+    fifo_->drain();
     const u16 dcr = vc2_.reg[kVc2Control];
     if (!(vc2_.reg[kVc2Config] & 1) || !(dcr & kDcrVTiming) || !screen_size(width, height)) return false;
     // The first pixel clocks of each active line fill the display pipeline;
