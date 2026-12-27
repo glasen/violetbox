@@ -3,12 +3,14 @@
 // IMPACT graphics tests, driven through the board's register window as a
 // console driver does.
 #include <bit>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -1723,4 +1725,156 @@ TEST(impact_command_port_takes_words_and_doublewords) {
     for (std::size_t i = pictures[0].size() - kSize * (250 + kSize); i < pictures[0].size(); ++i) drawn += pictures[0][i] != 0;
     CHECK(drawn > 10000);
     for (unsigned way = 1; way < 4; ++way) CHECK(pictures[way] == pictures[0]);
+}
+
+namespace {
+
+// Keeps the triangles the geometry stage draws.
+struct TriangleList final : ImpactRaster {
+    std::vector<GeVertex> v;
+    void ge_triangle(const GeDraw&, const GeVertex& a, const GeVertex& b, const GeVertex& c) override { v.insert(v.end(), {a, b, c}); }
+    void ge_line(const GeDraw&, const GeVertex&, const GeVertex&, float, bool, u32, u32, u32&) override {}
+    void ge_point(const GeDraw&, const GeVertex&, float) override {}
+    void ge_zst_put(const GeDraw&, int, int, bool, u32) override {}
+    void ge_fragment(const GeDraw&, int, int, const std::array<float, 4>&, float) override {}
+    unsigned ge_host_bpp(u32) const override { return 4; }
+    u32 ge_host_pixel(const u8*, u32) const override { return 0; }
+    void ge_bracket(bool, const GeDraw*) override {}
+    void ge_rss_write(u32, u32) override {}
+    void ge_read_pixels(const GeDraw&, u32, u32, u32, bool, u32, bool, unsigned) override {}
+    void ge_clear_colour(const GeDraw&, u32) override {}
+    void ge_clear_zst(const GeDraw&, bool, u32, u32) override {}
+    void ge_tex_load(const GeTexLoad&, unsigned, const u8*, unsigned) override {}
+    void ge_tex_read(const GeTexture&, u32, bool, unsigned, unsigned) override {}
+};
+
+using Vec3 = std::array<float, 3>;
+float dot(const Vec3& a, const Vec3& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+Vec3 unit_length(const Vec3& v) {
+    const float l = std::sqrt(dot(v, v));
+    return l > 1e-20f ? Vec3{v[0] / l, v[1] / l, v[2] / l} : v;
+}
+
+// OpenGL 1.1's lighting equation (2.13.1) term by term, for a modelview
+// that is the identity.
+std::array<float, 4> lit_colour(const ImpactGe::State& s, const Vec3& p, Vec3 n) {
+    const ImpactGe::Material& m = s.mat[0];
+    if (s.normalize) n = unit_length(n);
+    Vec3 c{};
+    for (unsigned k = 0; k < 3; ++k) c[k] = m.emission[k] + m.ambient[k] * s.lmodel_ambient[k];
+    for (unsigned i = 0; i < ImpactGe::kLights; ++i) {
+        if (!(s.lights_on >> i & 1)) continue;
+        const ImpactGe::Light& l = s.lights[i];
+        Vec3 to{l.position[0], l.position[1], l.position[2]};
+        float att = 1;
+        if (l.position[3] != 0) {
+            for (unsigned k = 0; k < 3; ++k) to[k] = l.position[k] / l.position[3] - p[k];
+            const float dist = std::sqrt(dot(to, to)), den = l.atten[0] + l.atten[1] * dist + l.atten[2] * dist * dist;
+            att = den > 0 ? 1 / den : 1;
+        }
+        to = unit_length(to);
+        const Vec3 eye = s.local_viewer ? unit_length({-p[0], -p[1], -p[2]}) : Vec3{0, 0, 1};
+        const Vec3 half = unit_length({to[0] + eye[0], to[1] + eye[1], to[2] + eye[2]});
+        const float nl = dot(n, to), nh = dot(n, half);
+        const float shine = nl > 0 && nh > 0 ? (m.shininess > 0 ? std::pow(nh, m.shininess) : 1.0f) : 0.0f;
+        for (unsigned k = 0; k < 3; ++k) {
+            float t = m.ambient[k] * l.ambient[k];
+            if (nl > 0) t += nl * m.diffuse[k] * l.diffuse[k];
+            if (nl > 0) t += shine * m.specular[k] * l.specular[k];
+            c[k] += att * t;
+        }
+    }
+    return {std::clamp(c[0], 0.0f, 1.0f), std::clamp(c[1], 0.0f, 1.0f), std::clamp(c[2], 0.0f, 1.0f), std::clamp(m.diffuse[3], 0.0f, 1.0f)};
+}
+
+}  // namespace
+
+// A vertex's lit colour is that of the state it is drawn with, whatever was
+// kept from the ones before: the same as from a GE that has seen nothing
+// else, and (without a modelview) as the equation written out.
+TEST(impact_ge_lighting_follows_every_change) {
+    u32 seed = 3;
+    auto unit = [&] { return seed = seed * 1664525u + 1013904223u, static_cast<float>(seed >> 16) / 65535.0f; };
+    auto side = [&] { return unit() * 2 - 1; };
+    TriangleList out;
+    ImpactGe ge(out);
+    const u32 rgb = 0;
+    ge.token(0x009, &rgb, 0);  // INIT_RGB
+    std::array<u32, 4> port{0, 0, 200, 200};
+    ge.token(0x033, port.data(), 4);
+    ge.state().lighting = 1;
+    unsigned wrong = 0, stale = 0, vertices = 0, plain = 0, bright = 0;
+    for (int k = 0; k < 20000; ++k) {
+        ImpactGe::State& s = ge.state();
+        // One thing at a time, so that what stayed is still in use.
+        const unsigned i = static_cast<unsigned>(unit() * 2.99f);
+        ImpactGe::Light& l = s.lights[i];
+        ImpactGe::Material& m = s.mat[0];
+        switch (k % 11) {
+            case 0: l.position[static_cast<unsigned>(unit() * 2.99f)] = side(); break;
+            case 1: l.position[3] = unit() < 0.6f ? 0.0f : 0.2f + unit(); break;
+            case 2: s.lights_on ^= 1u << i; break;
+            case 3: l.diffuse = {unit(), unit(), unit(), 1}, l.ambient = {unit() * 0.2f, 0, unit() * 0.2f, 1}; break;
+            case 4: l.specular = {unit(), unit(), unit(), 1}; break;
+            case 5: m.shininess = unit() < 0.2f ? 0.0f : unit() * 128; break;
+            case 6: s.local_viewer = unit() < 0.5f, s.normalize = unit() < 0.7f; break;
+            case 7: m.specular = {unit(), unit(), unit(), 1}, m.diffuse = {unit(), unit(), unit(), unit()}; break;
+            case 8: s.lmodel_ambient = {unit() * 0.3f, unit() * 0.3f, unit() * 0.3f, 1}, l.atten = {0.5f + unit(), unit(), unit()}; break;
+            case 9: s.mv.m[0].m[unit() < 0.5f ? 0 : 6] = 0.3f + unit() * 0.6f; break;
+            default:
+                if (unit() < 0.7f) {
+                    s.mv.m[0] = ImpactGe::Mat4{};
+                    for (unsigned d = 0; d < 4; ++d) s.mv.m[0].m[5 * d] = 1;
+                }
+        }
+        ImpactGe::Mat4 id;
+        for (unsigned d = 0; d < 4; ++d) id.m[5 * d] = 1;
+        const bool no_modelview = s.mv.m[0].m == id.m;
+        TriangleList out2;
+        std::unique_ptr<ImpactGe> fresh = std::make_unique<ImpactGe>(out2);
+        fresh->state() = s;
+        std::array<Vec3, 3> at, normal;
+        for (Vec3& p : at) p = {side() * 0.3f, side() * 0.3f, side() * 0.3f};
+        for (Vec3& n : normal) n = {side(), side(), side()};
+        out.v.clear();
+        for (ImpactGe* g : {&ge, fresh.get()}) {
+            g->token(0x01A, &rgb, 0);
+            for (unsigned j = 0; j < 3; ++j) {
+                const std::array<u32, 3> n{fbits(normal[j][0]), fbits(normal[j][1]), fbits(normal[j][2])};
+                const std::array<u32, 4> p{fbits(at[j][0]), fbits(at[j][1]), fbits(at[j][2]), fbits(1)};
+                g->token(0x007, n.data(), 3), g->token(0x000, p.data(), 4);
+            }
+            g->token(0x024, &rgb, 0);
+        }
+        CHECK_EQ(out.v.size(), out2.v.size());
+        for (std::size_t j = 0; j < out.v.size() && j < 3; ++j) {
+            ++vertices;
+            stale += out.v[j].c != out2.v[j].c;
+            bright += out.v[j].c[0] > 0.1f && out.v[j].c[0] < 1;
+            if (no_modelview) ++plain, wrong += out.v[j].c != lit_colour(s, at[j], normal[j]);
+        }
+    }
+    CHECK_EQ(stale, 0u);
+    CHECK_EQ(wrong, 0u);
+    CHECK(vertices > 50000);
+    CHECK(plain > 10000);
+    CHECK(bright > 10000);
+}
+
+TEST(impact_ge_power_is_exact) {
+    unsigned differ = 0, zero = 0, tiny = 0;
+    auto check = [&](float x, float y) {
+        const float p = ImpactGe::power(x, y), q = std::pow(x, y);
+        differ += p != q, zero += q == 0, tiny += q > 0 && q < 1e-37f;
+    };
+    for (int e = 0; e < 40; ++e)
+        for (int m = 0; m < 400; ++m)
+            for (int k = 1; k <= 512; k += 3) check(std::ldexp(1.0f + static_cast<float>(m) / 400, -e), static_cast<float>(k) / 4);
+    // Where the results turn to 0.
+    for (int k = 1; k <= 1280; ++k)
+        for (int j = -200; j <= 200; ++j) check(static_cast<float>(std::exp2(-(150 + j / 100.0) / (k / 10.0))), static_cast<float>(k) / 10);
+    CHECK_EQ(differ, 0u);
+    CHECK(zero > 100000);
+    CHECK(tiny > 10000);
+    CHECK_EQ(ImpactGe::power(1.0f, 128.0f), 1.0f);
 }

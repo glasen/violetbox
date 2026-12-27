@@ -309,6 +309,8 @@ public:
     };
 
     explicit ImpactGe(ImpactRaster& raster);
+    // std::pow of two positive numbers, quicker where the result is 0.
+    static float power(float x, float y);
     void reset();
 
     // One GE token with its data words (already converted to floats where
@@ -421,6 +423,7 @@ private:
     // for every vertex.
     std::array<PVertex, kMaxPoly> poly_{};
     std::array<GeVertex, kMaxPoly> window_{};
+    mutable std::array<PVertex, kMaxPoly> clipped_{};  // clip_polygon()'s
     GeDraw draw_;              // draw()'s last answer,
     bool draw_known_ = false;  // which still holds
     u64 draw_serial_ = 0;
@@ -428,6 +431,14 @@ private:
     // mv_inverse's cache: the modelview it was made from, and its inverse.
     mutable Mat4 inv_of_, inv_;
     mutable bool inv_valid_ = false;
+    // The same for lights at infinity: the position, and what light() needs.
+    struct FarLight {
+        std::array<float, 4> of{};
+        std::array<float, 3> to{}, half{};
+        bool valid = false;
+    };
+    const FarLight& far_light(unsigned i) const;
+    mutable std::array<FarLight, kLights> far_{};
     // The colour tables (glPixelMap, INIT_COLOR_TABLE): the board's, not a
     // context's; libGLcore sends them before each operation using them.
     std::vector<u32> lut_ = std::vector<u32>(0x1000);

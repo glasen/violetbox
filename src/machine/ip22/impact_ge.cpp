@@ -6,6 +6,7 @@
 #include "machine/ip22/impact_te.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -949,6 +950,31 @@ bool ImpactGe::run_token(u32 cmd, const u32* d, unsigned n) {
 
 // ---- vertices ---------------------------------------------------------------
 
+// x to the power y, both positive. A highlight's edge is full of powers too
+// small for a float, which std::pow is slow to find out: it raises the
+// underflow exception. Here a bound shows them to be 0: a float's bits grow
+// by 2^23 for every power of two, and between two of them log2 is at most
+// 0.0861 above a straight line.
+float ImpactGe::power(float x, float y) {
+    const float log2_at_most = static_cast<float>(std::bit_cast<u32>(x)) / 8388608.0f - 127 + 0.0862f;
+    if (y * log2_at_most < -151.0f) return 0;
+    return std::pow(x, y);
+}
+
+// The direction to light `i`, which is at infinity, and the half-way vector
+// to a viewer at infinity: worked out anew only when the light has moved.
+const ImpactGe::FarLight& ImpactGe::far_light(unsigned i) const {
+    FarLight& f = far_[i];
+    const std::array<float, 4>& at = s_.lights[i].position;
+    if (!f.valid || std::memcmp(&f.of, &at, sizeof at) != 0) {
+        f.to = normalised({at[0], at[1], at[2]});
+        f.half = normalised({f.to[0], f.to[1], f.to[2] + 1});
+        f.of = at;
+        f.valid = true;
+    }
+    return f;
+}
+
 // OpenGL's lighting equation at eye position `eye` with object normal `n`
 // (front face, or back with the normal reversed and the back material).
 std::array<float, 4> ImpactGe::light(const std::array<float, 4>& eye, const std::array<float, 3>& n0, bool back) const {
@@ -969,7 +995,7 @@ std::array<float, 4> ImpactGe::light(const std::array<float, 4>& eye, const std:
         std::array<float, 3> L;
         float att = 1;
         if (l.position[3] == 0) {
-            L = normalised({l.position[0], l.position[1], l.position[2]});
+            L = far_light(i).to;
         } else {
             const float w = l.position[3];
             L = {l.position[0] / w - p[0], l.position[1] / w - p[1], l.position[2] / w - p[2]};
@@ -990,16 +1016,17 @@ std::array<float, 4> ImpactGe::light(const std::array<float, 4>& eye, const std:
         if (nl > 0) {
             for (unsigned k = 0; k < 3; ++k) term[k] += nl * m.diffuse[k] * l.diffuse[k];
             std::array<float, 3> h;
-            if (s.local_viewer) {
+            if (!s.local_viewer && l.position[3] == 0) {
+                h = far_light(i).half;
+            } else if (s.local_viewer) {
                 const auto v = normalised({-p[0], -p[1], -p[2]});
-                h = {L[0] + v[0], L[1] + v[1], L[2] + v[2]};
+                h = normalised({L[0] + v[0], L[1] + v[1], L[2] + v[2]});
             } else {
-                h = {L[0], L[1], L[2] + 1};
+                h = normalised({L[0], L[1], L[2] + 1});
             }
-            h = normalised(h);
             const float nh = dot3(n, h);
             if (nh > 0) {
-                const float sp = m.shininess > 0 ? std::pow(nh, m.shininess) : 1.0f;
+                const float sp = m.shininess > 0 ? power(nh, m.shininess) : 1.0f;
                 for (unsigned k = 0; k < 3; ++k) term[k] += sp * m.specular[k] * l.specular[k];
             }
         }
@@ -1165,7 +1192,7 @@ unsigned ImpactGe::clip_polygon(PVertex* v, unsigned n) const {
         }
         if (in) return n;
     }
-    PVertex tmp[kMaxPoly];
+    std::array<PVertex, kMaxPoly>& tmp = clipped_;
     for (unsigned plane = 0; plane < 12 && n; ++plane) {
         if (plane >= 6 && !(s_.clip_on & (1u << (plane - 6)))) continue;
         auto dist = [&](const PVertex& p) {
@@ -1198,7 +1225,7 @@ unsigned ImpactGe::clip_polygon(PVertex* v, unsigned n) const {
                 tmp[m++].edge = da >= 0 ? 1 : a.edge;
             }
         }
-        std::copy(tmp, tmp + m, v);
+        std::copy_n(tmp.begin(), m, v);
         n = m;
     }
     return n;
@@ -1836,7 +1863,7 @@ bool ImpactGe::texturing() const { return s_.tex_on && (s_.te[0] & 1); }
 // until the modelview changes: lighting needs it for every vertex.
 const ImpactGe::Mat4& ImpactGe::mv_inverse() const {
     const Mat4& m = s_.mv.m[s_.mv.top];
-    if (!inv_valid_ || inv_of_.m != m.m) {
+    if (!inv_valid_ || std::memcmp(&inv_of_, &m, sizeof m) != 0) {
         if (!invert(m, inv_)) inv_ = identity();
         inv_of_ = m;
         inv_valid_ = true;
