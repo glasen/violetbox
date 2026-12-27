@@ -455,6 +455,37 @@ TEST(cpu_idle_skip_ignores_loops_that_progress_or_store) {
     CHECK_EQ(u.cpu.instructions(), 10002u);
 }
 
+// Loops that come round with the same registers: one that counts in memory
+// is no idle loop, whatever the size of the store; one that stores the same
+// each time is.
+TEST(cpu_idle_skip_sees_what_a_loop_stores) {
+    const u64 at = 0xFFFFFFFF80002000ull;
+    struct Case {
+        u32 load, store;
+    };
+    const Case cases[] = {{LW(t1, 0, t0), SW(t1, 0, t0)}, {LD(t1, 0, t0), SD(t1, 0, t0)}, 
+                          {I(0x25, t0, t1, 0), I(0x29, t0, t1, 0)}, {I(0x24, t0, t1, 0), I(0x28, t0, t1, 0)}};
+    for (const Case& c : cases)
+        for (int engine = 0; engine < 3; ++engine)
+            for (const int step : {1, 0}) {
+                Rig a, b;
+                for (Rig* t : {&a, &b}) {
+                    t->cpu.set_block_cache(engine > 0);
+                    t->cpu.set_jit(engine > 1);
+                    t->cpu.gpr[t0] = at;
+                    t->load({c.load, ADDIU(t1, t1, step), c.store, ADDIU(t1, zero, 0), BEQ(zero, zero, -5), NOP});
+                }
+                b.cpu.set_idle_skip(false);
+                for (u64 stop : {200u, 5000u, 30011u, 60000u}) {
+                    a.cpu.run_until(stop), b.cpu.run_until(stop);
+                    CHECK(std::equal(a.ram.begin() + 0x2000, a.ram.begin() + 0x2008, b.ram.begin() + 0x2000));
+                    CHECK_EQ(a.cpu.cycles(), b.cpu.cycles());
+                }
+                if (step) CHECK_EQ(a.cpu.idle_skipped_cycles(), 0u);
+                else CHECK(a.cpu.idle_skipped_cycles() > 40000);
+            }
+}
+
 TEST(cpu_fractional_cycles_per_instruction) {
     Rig t;
     t.load({BEQ(zero, zero, -1), NOP});

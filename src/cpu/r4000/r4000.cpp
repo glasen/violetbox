@@ -670,7 +670,7 @@ void R4000::run_block(u64 cycle, const u64* limit) {
                 // the interrupt check above); left set, it would end the code
                 // after every block.
                 io_ = false;
-                i = blk->code(this, ipc, jit_budget0_);
+                i = jit_enter_ ? jit_enter_(this, ipc, jit_budget0_, blk->code) : blk->code(this, ipc, jit_budget0_);
                 if (SG_UNLIKELY(jit_group_fail_ != nullptr)) jit_group_failed();
                 // It may have gone on into other blocks, in this page or others.
                 blk = jit_block_;

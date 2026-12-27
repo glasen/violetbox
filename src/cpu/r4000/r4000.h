@@ -338,6 +338,8 @@ private:
     // of instructions completed (see jit_x64.cpp). `budget`: how many
     // instructions may start (jit_budget0_).
     using JitFn = u32 (*)(R4000* cpu, u64 pc, u64 budget);
+    // x86-64: translations share the code that enters them.
+    using JitEnterFn = u32 (*)(R4000* cpu, u64 pc, u64 budget, JitFn code);
     // A region's other blocks (see jit_region()): where they are, and a hash
     // of their instructions, so that its code can be taken back.
     static constexpr unsigned kJitRegionBlocks = 32, kJitRegionOps = 512;
@@ -696,6 +698,8 @@ private:
     const u8* jit_block_host_ = nullptr;  // the block it should hold (it may need decoding again)
     u64 jit_entry_pc_ = 0;
     std::size_t jit_link_offset_ = 0;  // offset of the linked entry point in every translation
+    JitEnterFn jit_enter_ = nullptr;      // the way in from run_block(), if the translations share it,
+    const u8* jit_leave_stub_ = nullptr;  // and the way back
     // Block-end code every translation shares (per addressing mode): enter
     // a block's translation, and look a pc's block up then enter it.
     const u8* jit_enter_stub_[2]{};

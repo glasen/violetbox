@@ -69,11 +69,11 @@ bool host_has_fma() {
 // are callee-saved; every call needs 32 bytes of shadow space above the
 // return address, which the callee may use. System V: rdi, rsi, rdx.
 #if defined(_WIN32)
-constexpr Reg kArg0 = rcx, kArg1 = rdx, kArg2 = r8;
+constexpr Reg kArg0 = rcx, kArg1 = rdx, kArg2 = r8, kArg3 = r9;
 constexpr s32 kShadow = 32;
 constexpr bool kSaveSiDi = true;
 #else
-constexpr Reg kArg0 = rdi, kArg1 = rsi, kArg2 = rdx;
+constexpr Reg kArg0 = rdi, kArg1 = rsi, kArg2 = rdx, kArg3 = rcx;
 constexpr s32 kShadow = 0;
 constexpr bool kSaveSiDi = false;
 #endif
@@ -116,27 +116,13 @@ bool R4000::jit_compile(Block& b) {
     const Mem m_asid_tag{kCpu, offset_of(this, &asid_tag_)};
     const Mem m_entry_mode{rsp, kShadow};  // above the callees' shadow space
 
-    // Prologue: the callee-saved registers used, then the entry-mode slot
-    // and any shadow space, keeping calls 16-byte aligned (six or eight
-    // pushes plus the return address, then 8 or 40 bytes).
-    e.push(rbx), e.push(rbp), e.push(r12), e.push(r13), e.push(r14), e.push(r15);
-    if (kSaveSiDi) e.push(rsi), e.push(rdi);
-    e.sub_rsp(8 + kShadow);
     const Mem m_cpu{kCpu, offset_of(this, reinterpret_cast<const u8*>(this))};  // the R4000 itself
-    e.lea(kCpu, Mem{kArg0, -m_cpu.disp});
-    e.mov(kPc, kArg1);
-    e.mov(kTime, kArg2);
-    e.mov(rax, m_mode, false);
-    e.mov(m_entry_mode, rax, false);
     static_assert(sizeof(FastEntry) == 32);
     constexpr s32 kTableBytes = kFastEntries * sizeof(FastEntry);
-    e.imul_imm(kTlb, rax, 3 * kTableBytes);
-    e.alu(Alu::Add, kTlb, kCpu);
-    e.alu_imm(Alu::Add, kTlb, offset_of(this, &fast_[0][static_cast<unsigned>(Access::Load)][0]));
-    const std::size_t to_body = e.jmp();
-    // Other translations come in here, with the pc in rax and the budget in
-    // rdx, or go back to r11 if the block does not fit in it. The prologue
-    // must be the same everywhere.
+    // The start of a translation: it is entered with the pc in rax and the
+    // budget in rdx, by another one or the entry stub below, and goes back to
+    // r11 if the block does not fit in the budget. (run_block() sees to it
+    // that it does.)
     const std::size_t too_long = e.size();
     e.jmp(r11);
     const std::size_t top = e.size();
@@ -146,7 +132,6 @@ bool R4000::jit_compile(Block& b) {
     e.jcc_to(Cond::L, too_long);
     e.mov(kTime, rdx);
     e.mov(kPc, rax);
-    e.bind(to_body);
     // Code the translations share, once per buffer of code: finds the block
     // at pc rax as run_block() would, through the fetch soft-TLB, and goes
     // on into its translation, or back to r11 if there is none, with rax,
@@ -198,8 +183,37 @@ bool R4000::jit_compile(Block& b) {
         s.jmp_to(lookup_at[1]);
         for (std::size_t site : miss) s.bind(site);
         s.jmp(r11);
+        // The way in from run_block() (see JitEnterFn), to `code`: saves the
+        // callee-saved registers used, then makes room for the entry-mode
+        // slot and any shadow space, keeping calls 16-byte aligned (six or
+        // eight pushes plus the return address, then 8 or 40 bytes).
+        const std::size_t enter_at = s.size();
+        s.push(rbx), s.push(rbp), s.push(r12), s.push(r13), s.push(r14), s.push(r15);
+        if (kSaveSiDi) s.push(rsi), s.push(rdi);
+        s.sub_rsp(8 + kShadow);
+        s.lea(kCpu, Mem{kArg0, -m_cpu.disp});
+        s.mov(r11, kArg3);
+        s.mov(r10, kArg1);
+        if (kArg2 != rdx) s.mov(rdx, kArg2);
+        s.mov(rax, m_mode, false);
+        s.mov(m_entry_mode, rax, false);
+        s.imul_imm(kTlb, rax, 3 * kTableBytes);
+        s.alu(Alu::Add, kTlb, kCpu);
+        s.alu_imm(Alu::Add, kTlb, offset_of(this, &fast_[0][static_cast<unsigned>(Access::Load)][0]));
+        s.mov(rax, r10);
+        s.alu_imm(Alu::Add, r11, static_cast<s32>(jit_link_offset_));
+        s.jmp(r11);
+        // And the way out, with the count in rax.
+        const std::size_t leave_at = s.size();
+        s.mov(Mem{kCpu, offset_of(this, &jit_entry_pc_)}, kPc);
+        s.add_rsp(8 + kShadow);
+        if (kSaveSiDi) s.pop(rdi), s.pop(rsi);
+        s.pop(r15), s.pop(r14), s.pop(r13), s.pop(r12), s.pop(rbp), s.pop(rbx);
+        s.ret();
         const u8* at = static_cast<const u8*>(jit_buf_->add(s.code(), s.size()));
         if (!at) return false;
+        jit_enter_ = reinterpret_cast<JitEnterFn>(const_cast<u8*>(at + enter_at));
+        jit_leave_stub_ = at + leave_at;
         for (unsigned a = 0; a < 2; ++a) jit_lookup_stub_[a] = at + lookup_at[a];
         jit_relink_stub_ = at + relink_at;
         jit_stub_generation_ = jit_generation_;
@@ -1637,16 +1651,18 @@ bool R4000::jit_compile(Block& b) {
     };
     auto finish_store = [&](u32 w, unsigned size, bool fp, unsigned freg) {
         const unsigned opc = w >> 26, rt = f_rt(w);
-        // log_store(), while stores are logged
+        // log_store(), while stores are logged: seldom, so out of line.
         e.cmp8_imm(Mem{kCpu, offset_of(this, &log_stores_)}, 0);
-        const std::size_t unlogged = e.jcc(Cond::E);
-        e.mov(rdx, m_store_count, false);
-        e.alu_imm(Alu::Add, m_store_count, 1);
-        e.alu_imm(Alu::And, rdx, (1u << kStoreLogBits) - 1, false);
-        e.imul_imm(rdx, rdx, static_cast<s32>(sizeof(StoreRec)));
-        e.mov(Mem{kCpu, log_host, rdx}, rcx);
-        e.mov_store_imm32(Mem{kCpu, log_size, rdx}, size);
-        e.bind(unlogged);
+        alt_paths.push_back({{e.jcc(Cond::Ne)},
+                             [&e, m_store_count, log_host, log_size, size](std::vector<std::size_t>&) {
+                                 e.mov(rdx, m_store_count, false);
+                                 e.alu_imm(Alu::Add, m_store_count, 1);
+                                 e.alu_imm(Alu::And, rdx, (1u << kStoreLogBits) - 1, false);
+                                 e.imul_imm(rdx, rdx, static_cast<s32>(sizeof(StoreRec)));
+                                 e.mov(Mem{kCpu, log_host, rdx}, rcx);
+                                 e.mov_store_imm32(Mem{kCpu, log_size, rdx}, size);
+                             },
+                             e.size()});
         if (fp) fp_read_gpr(rax, freg, size == 8);
         else read(rax, rt, size == 8);
         switch (size) {
@@ -2994,7 +3010,6 @@ bool R4000::jit_compile(Block& b) {
     }
     // Tell run_block() which block (its slot, and the block that belongs
     // there) and entry pc the count belongs to.
-    std::vector<std::size_t> to_epilogue;
     for (std::size_t k = 0; k < rb.size(); ++k) {
         if (to_tail[k].empty() && to_elsewhere[k].empty()) continue;
         if (!to_elsewhere[k].empty()) {  // on to where a handler went, or out with the count after all
@@ -3011,14 +3026,8 @@ bool R4000::jit_compile(Block& b) {
         e.mov(Mem{kCpu, offset_of(this, &jit_block_)}, rcx);
         e.mov_imm64(rcx, reinterpret_cast<u64>(rb[k]->host));
         e.mov(Mem{kCpu, offset_of(this, &jit_block_host_)}, rcx);
-        to_epilogue.push_back(e.jmp());
+        e.jmp_abs(jit_leave_stub_, base);
     }
-    for (std::size_t site : to_epilogue) e.bind(site);
-    e.mov(Mem{kCpu, offset_of(this, &jit_entry_pc_)}, kPc);
-    e.add_rsp(8 + kShadow);
-    if (kSaveSiDi) e.pop(rdi), e.pop(rsi);
-    e.pop(r15), e.pop(r14), e.pop(r13), e.pop(r12), e.pop(rbp), e.pop(rbx);
-    e.ret();
 
     const std::size_t hot = e.split_at();
     if (jit_buf_->add(e.code() + hot, e.size() - hot, jit::ExecBuffer::kCold) != cold_base) return false;  // full
