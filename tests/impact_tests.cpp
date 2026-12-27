@@ -1665,3 +1665,62 @@ TEST(impact_smooth_line_misses_no_pixel) {
     CHECK(looked_at < 3 * covered);
     CHECK(looked_at < around / 3);
 }
+
+// The command stream is the same however it is stored: word by word, in
+// doublewords (which begin and end anywhere in the commands), or mixed, at
+// any of the port's addresses. It holds commands of all lengths, pixel
+// data and a change of context.
+TEST(impact_command_port_takes_words_and_doublewords) {
+    constexpr int kSize = 200;
+    std::array<std::vector<u32>, 2> streams;  // one for each context
+    u32 seed = 77;
+    auto unit = [&] { return seed = seed * 1664525u + 1013904223u, static_cast<float>(seed >> 16) / 65535.0f; };
+    for (std::vector<u32>& s : streams) {
+        auto put = [&s](u32 cmd, std::initializer_list<u32> d = {}) {
+            s.push_back((cmd << 8) | static_cast<u32>(4 * d.size()));
+            s.insert(s.end(), d);
+        };
+        put(0x009), put(0x09A, {0x2200}), put(0x049, {1, 1, 0}), put(0x033, {0, 0, kSize, kSize});
+        for (int k = 0; k < 300; ++k) {
+            const u32 kind = k % 3 ? 4 : 1;
+            const float x = unit() * 2 - 1, y = unit() * 2 - 1;
+            put(0x016 + kind);
+            for (u32 i = 0; i < (kind == 4 ? 3 : 2); ++i) {
+                if (i || k % 2) put(0x002, {fbits(unit()), fbits(unit()), fbits(unit()), fbits(1)});
+                put(0x000, {fbits(x + unit() * 0.4f), fbits(y + unit() * 0.4f), fbits(0), fbits(1)});
+            }
+            put(0x020 + kind);
+            if (k % 20 == 0) {  // a bitmap: its rows follow as pixel data
+                put(0x038, {fbits(x), fbits(y), fbits(0), fbits(1)});
+                put(0x094, {0, 8, 2, fbits(0), fbits(0), fbits(8), fbits(0), 1});
+                s.insert(s.end(), {0x80000000u | 2, 0xF05A0000u | static_cast<u32>(k), 0});
+            }
+        }
+        // It ends in the middle of a command: the next context's image
+        // must not be taken for the rest of it.
+        s.insert(s.end(), {(0x002u << 8) | 16, fbits(1), fbits(1)});
+    }
+    constexpr std::array<u32, 4> kPorts{0x70080, 0x70084, 0x74080, 0x74084};
+    std::vector<u32> pictures[4];
+    for (unsigned way = 0; way < 4; ++way) {
+        Rig t;
+        t.console_setup();
+        for (unsigned c = 0; c < 2; ++c) {
+            gl_context(t, 0x1000 + 0x1000 * c, true, 100 + 250 * static_cast<int>(c), 200, kSize, kSize);
+            const std::vector<u32>& s = streams[c];
+            for (std::size_t i = 0; i < s.size();) {
+                const bool pair = i + 1 < s.size() && (way == 1 || (way == 2 && i) || (way == 3 && i % 7 < 3));
+                if (pair) t.w64(kPorts[i % 5 < 2 ? 0 : 2], u64{s[i]} << 32 | s[i + 1]), i += 2;
+                else t.w(kPorts[way ? i % 4 : 0], s[i]), ++i;
+            }
+        }
+        unsigned width = 0, height = 0;
+        CHECK(t.board.render(pictures[way], width, height));
+        for (int y = 0; y < kSize; ++y)
+            for (int x = 0; x < 250 + kSize; ++x) pictures[way].push_back(gl_pixel(t, x, y));
+    }
+    unsigned drawn = 0;
+    for (std::size_t i = pictures[0].size() - kSize * (250 + kSize); i < pictures[0].size(); ++i) drawn += pictures[0][i] != 0;
+    CHECK(drawn > 10000);
+    for (unsigned way = 1; way < 4; ++way) CHECK(pictures[way] == pictures[0]);
+}

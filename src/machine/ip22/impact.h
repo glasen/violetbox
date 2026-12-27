@@ -112,6 +112,8 @@ private:
         u32 last_words = 0;   // and its data words
     };
     void fifo_push(FifoPort& port, u32 word);
+    void user_word(u32 word);
+    bool write_other(u32 offset, unsigned size, u64 value);
     void run_command(FifoPort& port, u32 cmd, const u32* data, unsigned words, unsigned bytes);
     void ge_command(FifoPort& port, u32 cmd, const u32* data, unsigned words, unsigned bytes);
     void pixel_data(FifoPort& port, const std::vector<u8>& bytes);

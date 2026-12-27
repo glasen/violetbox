@@ -240,7 +240,33 @@ bool Impact::read(u32 offset, unsigned size, u64& value) {
     return true;
 }
 
+// A word for the user's command port: mostly another data word of the
+// command being collected. (Neither pixel data nor a context's image can be
+// due then: one follows a whole command, the other an emptied port.)
+SG_FORCEINLINE void Impact::user_word(u32 word) {
+    FifoPort& p = user_port_;
+    if (SG_LIKELY(p.in_command && p.got + 1 < p.need)) p.data[p.got++] = word;
+    else fifo_push(p, word);
+}
+
 bool Impact::write(u32 offset, unsigned size, u64 value) {
+    // The command port (kUFifo0, kUFifo1, kUFifoGl0, kUFifoGl1) takes nearly
+    // all of what a GL program writes.
+    if (SG_LIKELY((offset & ~0x4004u) == kUser + kUFifo0)) {
+        if (size == 8 && !(offset & 4)) {
+            user_word(static_cast<u32>(value >> 32));
+            user_word(static_cast<u32>(value));
+            return true;
+        }
+        if (size == 4) {
+            user_word(static_cast<u32>(value));
+            return true;
+        }
+    }
+    return write_other(offset, size, value);
+}
+
+bool Impact::write_other(u32 offset, unsigned size, u64 value) {
     if (offset >= kWindow) return true;
     if (offset >= kDcb && offset < kDcbEnd && !(size == 8 && offset >= kDcbTiming)) {
         dcb_write(offset - kDcb, size, value);
@@ -499,7 +525,7 @@ void Impact::user_write(u32 offset, u32 value) {
 // in whole words. A pixel data header (bit 31 set) announces a byte count
 // (19:0) starting at a byte offset (24:22) into its first word; the data
 // follows as whole doublewords and belongs to the command before it.
-void Impact::fifo_push(FifoPort& port, u32 word) {
+SG_NOINLINE void Impact::fifo_push(FifoPort& port, u32 word) {
     if (ctx_words_) {  // a context switch's incoming image
         ctx_image_[kContextImageWords - ctx_words_] = word;
         if (--ctx_words_ == 0) load_context();
