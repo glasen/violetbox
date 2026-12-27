@@ -1994,6 +1994,84 @@ TEST(cpu_jit_fpu_rounding_and_conversions_match_interpreter) {
     }
 }
 
+// What translated code keeps of the FPU between operations: which registers
+// need no check again, with 32-bit register pairs that doubles overlap, and
+// the operation whose Cause.I is still to be worked out.
+TEST(cpu_jit_fpu_state_between_operations_matches_interpreter) {
+    auto cop1 = [](u32 fmt, u32 ft, u32 fs, u32 fd, u32 func) {
+        return (0x11u << 26) | (fmt << 21) | (ft << 16) | (fs << 11) | (fd << 6) | func;
+    };
+    auto run = [](Engine engine, const std::vector<u32>& body, const std::vector<u64>& values, bool fr) {
+        Rig t;
+        use_engine(t, engine);
+        t.cpu.set_idle_skip(false);
+        t.cpu.cp0_write(cop0::Status, sr::CU1 | (fr ? sr::FR : 0));
+        for (std::size_t i = 0; i < values.size(); ++i) t.cpu.fpr[i] = values[i];
+        t.cpu.gpr[s0] = 0xFFFFFFFF80010000ull;
+        std::vector<u32> prog = {ADDIU(s1, zero, 20)};
+        prog.insert(prog.end(), body.begin(), body.end());
+        prog.push_back(ADDIU(s1, s1, -1));
+        prog.push_back(BNE(s1, zero, 1 - static_cast<s32>(prog.size()) - 1));
+        prog.push_back(NOP);
+        prog.push_back(BEQ(zero, zero, -1));
+        prog.push_back(NOP);
+        u64 paddr = 0x1000;
+        for (u32 w : prog) {
+            t.w32(paddr, w);
+            paddr += 4;
+        }
+        // Exceptions are counted, and the instruction skipped.
+        t.load({MFC0(k0, cop0::EPC), ADDIU(k0, k0, 4), MTC0(k0, cop0::EPC), LUI(k1, 0x8001), LW(k0, 0xFFC, k1),
+                ADDIU(k0, k0, 1), SW(k0, 0xFFC, k1), ERET},
+               0x180);
+        t.cpu.set_pc(0xFFFFFFFF80001000ull);
+        t.cpu.run_until(20000);
+        return capture(t, 0x10000, 0x1000);
+    };
+    constexpr u32 kOne = 0x3F800000u, kTiny = 0x00100001u;  // as a single, a denormal
+    // f2/f3 as singles (1.0 both), used, then a double over them whose
+    // halves are denormal singles, then used again.
+    std::vector<u64> regs(32, u64{kOne} << 32 | kOne);
+    regs[4] = u64{kTiny} << 32 | kTiny;
+    for (unsigned half : {2u, 3u}) {
+        const std::vector<u32> body = {
+            cop1(16, 8, 9, 2, 0), cop1(16, 8, 9, 3, 0),  // ADD.S f2, f3: checked
+            cop1(17, 0, 4, 2, 6),                        // MOV.D f2, f4
+            cop1(16, 8, half, 10, 0),                    // ADD.S f10, half, f8: an unimplemented operation
+            SW(s1, 0, s0)};
+        const CpuState reference = run(Engine::Interpreter, body, regs, false);
+        CHECK(run(Engine::Blocks, body, regs, false) == reference);
+        CHECK(run(Engine::Jit, body, regs, false) == reference);
+    }
+    // Each operation after each other, on operands that make it exact or
+    // not, then FCR31.
+    auto bits = [](float f) {
+        u32 b;
+        std::memcpy(&b, &f, 4);
+        return u64{b};
+    };
+    std::vector<u64> v(32, bits(1.0f));
+    v[1] = bits(3.0f), v[2] = bits(1.0f / 3.0f), v[3] = bits(1.5f), v[4] = bits(4.0f);
+    std::vector<u32> body = {cop1(16, 1, 2, 20, 3)};  // DIV.S: the sticky flag set
+    s32 slot = 0;
+    for (unsigned first : {0u, 1u, 2u, 3u, 4u})
+        for (unsigned second : {0u, 1u, 2u, 3u, 4u})
+            for (unsigned fs : {2u, 3u, 4u}) {
+                body.push_back(cop1(16, first == 4 ? 0 : 1, 2, 21, first));
+                body.push_back(cop1(16, second == 4 ? 0 : 1, fs, 22, second));
+                body.push_back(cop1(0x02, t0, 31, 0, 0));  // CFC1
+                body.push_back(SW(t0, slot, s0));
+                slot += 4;
+            }
+    for (bool fma : {true, false}) {
+        R4000::set_jit_fma(fma);
+        const CpuState reference = run(Engine::Interpreter, body, v, true);
+        CHECK(run(Engine::Blocks, body, v, true) == reference);
+        CHECK(run(Engine::Jit, body, v, true) == reference);
+    }
+    R4000::set_jit_fma(true);
+}
+
 TEST(cpu_block_cache_and_jit_match_interpreter_on_random_fpu_programs_with_fma) { check_random_fpu_programs(); }
 
 TEST(cpu_block_cache_and_jit_match_interpreter_on_random_fpu_programs_without_fma) {

@@ -616,6 +616,9 @@ bool R4000::jit_compile(Block& b) {
         };
         std::array<Group, kJitGroups> groups{};
         unsigned next_group = 0;
+        // FPU registers, read as singles [0] and as doubles [1], that hold a
+        // zero or a normal number: what the arithmetic can take unchecked.
+        std::array<u32, 2> ordinary{};
     } known;
     // Whether `w` only adds a constant to base register `reg`, as far as
     // addresses go.
@@ -831,22 +834,44 @@ bool R4000::jit_compile(Block& b) {
         if (!known.touched) e.alu_imm(Alu::Add, m_change_epoch, 1);
         known.touched = true;
     };
-    // `r` holds a zero or a normal number (else slow); rcx is clobbered.
-    auto fp_ordinary = [&](Reg r, bool dbl, std::vector<std::size_t>& slow) {
-        e.mov(rcx, r);
-        e.shift_imm(Shift::Shl, rcx, 1, dbl);
-        const std::size_t zero = e.jcc(Cond::E);
-        e.shift_imm(Shift::Shr, rcx, dbl ? 53 : 24, dbl);
-        e.alu_imm(Alu::Sub, rcx, 1, false);
-        e.alu_imm(Alu::Cmp, rcx, dbl ? 0x7FD : 0xFD, false);
-        slow.push_back(e.jcc(Cond::A));
-        e.bind(zero);
+    // Cond::Ae unless the number in `r` has an exponent field of at least
+    // `min` and below the maximum; rcx is clobbered.
+    auto fp_range = [&](Reg r, bool dbl, s32 min) {
+        if (dbl) {
+            e.lea(rcx, Mem{r, 0, r});
+            e.shift_imm(Shift::Shr, rcx, 53, true);
+            e.alu_imm(Alu::Sub, rcx, min, false);
+            e.alu_imm(Alu::Cmp, rcx, 0x7FF - min, false);
+        } else {  // in place, at the top of the word: the fraction below it changes nothing
+            e.lea(rcx, Mem{r, -(min << 24), r}, false);
+            e.alu_imm(Alu::Cmp, rcx, static_cast<s32>(static_cast<u32>(0xFF - min) << 24), false);
+        }
     };
-    // FPU register n (zero or normal) into rax, and as an xmm register.
-    auto fp_operand = [&](unsigned n, bool dbl, unsigned scratch, std::vector<std::size_t>& slow) -> unsigned {
+    // `r` holds a zero or a normal number (else slow); rcx is clobbered.
+    // Zeros are told apart out of line, or here for code that is itself so.
+    auto fp_ordinary = [&](Reg r, bool dbl, std::vector<std::size_t>& slow, bool here = false) {
+        fp_range(r, dbl, 1);
+        auto zero = [=, &e](std::vector<std::size_t>& s) {
+            e.mov(rcx, r);
+            e.shift_imm(Shift::Shl, rcx, 1, dbl);
+            s.push_back(e.jcc(Cond::Ne));
+        };
+        if (here) {
+            const std::size_t normal = e.jcc(Cond::B);
+            zero(slow);
+            e.bind(normal);
+        } else {
+            const std::size_t site = e.jcc(Cond::Ae);
+            alt_paths.push_back({{site}, zero, e.size()});
+        }
+    };
+    // FPU register n (zero or normal) as an xmm register, and with `bits` in rax.
+    auto fp_operand = [&](unsigned n, bool dbl, unsigned scratch, std::vector<std::size_t>& slow, bool bits = false) -> unsigned {
         const unsigned x = fp_src(n, dbl, scratch);
-        e.movq_from_xmm(rax, x, dbl);
-        fp_ordinary(rax, dbl, slow);
+        const bool check = !((known.ordinary[dbl] >> n) & 1);
+        if (check || bits) e.movq_from_xmm(rax, x, dbl);
+        if (check) fp_ordinary(rax, dbl, slow);
+        known.ordinary[dbl] |= 1u << n;
         return x;
     };
     auto fp_not_denormal = [&](Reg r, bool dbl, std::vector<std::size_t>& slow) {  // rcx is clobbered
@@ -907,11 +932,17 @@ bool R4000::jit_compile(Block& b) {
     // of line, after the region's code), which rejoins where fp_join() is
     // called. The body sees the machine state at the split, so it must not
     // use the register cache: only the xmm registers it was given.
+    std::size_t directed_path = 0;  // in alt_paths
     auto fp_if_directed = [&](AltBody path) {
         e.test8_imm(m_fcr31, 3);
+        directed_path = alt_paths.size();
         alt_paths.push_back({{e.jcc(Cond::Ne)}, std::move(path), 0});
     };
-    auto fp_join = [&] { alt_paths.back().join = e.size(); };
+    auto fp_join = [&] { alt_paths[directed_path].join = e.size(); };
+    // The operation being emitted leaves a zero or a normal number in FPU
+    // register n, unless its handler works it out.
+    std::optional<std::pair<unsigned, bool>> fp_result;
+    auto gives_ordinary = [&](unsigned n, bool dbl) { fp_result = {n, dbl}; };
     auto emit_fpu = [&](u32 w, std::vector<std::size_t>& slow) -> bool {
         const unsigned opc = w >> 26;
         if (opc == 0x00 && (w & 63) == 0x01 && mips4_) {  // MOVF, MOVT
@@ -1029,6 +1060,7 @@ bool R4000::jit_compile(Block& b) {
                 fp_join();
             }
             fp_write_xmm(fd, to_d, 0);
+            gives_ordinary(fd, to_d);
             touch_();
             return true;
         }
@@ -1038,39 +1070,37 @@ bool R4000::jit_compile(Block& b) {
             e.shift_imm(Shift::Shl, rcx, 1, dbl);
             e.shift_imm(Shift::Shr, rcx, dbl ? 53 : 24, dbl);
         };
-        const s32 exp_max = dbl ? 0x7FF : 0xFF;
         // A zero result passes only if one of `zeros` is zero; a nonzero
         // one needs an exponent of at least `min_exp` and below the maximum.
-        auto result_check = [&](std::initializer_list<unsigned> zeros, s32 min_exp) {
-            e.mov(rcx, rax);
-            e.shift_imm(Shift::Shl, rcx, 1, dbl);
-            const std::size_t zero = e.jcc(Cond::E);
-            e.shift_imm(Shift::Shr, rcx, dbl ? 53 : 24, dbl);
-            e.alu_imm(Alu::Cmp, rcx, min_exp, false);
-            slow.push_back(e.jcc(Cond::B));
-            e.alu_imm(Alu::Cmp, rcx, exp_max, false);
-            slow.push_back(e.jcc(Cond::E));
-            const std::size_t ok = e.jmp();
-            e.bind(zero);
-            std::vector<std::size_t> exact;
-            for (unsigned x : zeros) {
-                e.movq_from_xmm(rcx, x, dbl);
-                e.shift_imm(Shift::Shl, rcx, 1, dbl);
-                exact.push_back(e.jcc(Cond::E));
-            }
-            slow.push_back(e.jmp());
-            for (std::size_t site : exact) e.bind(site);
-            e.bind(ok);
+        auto result_check = [&](std::vector<unsigned> zeros, s32 min_exp) {
+            fp_range(rax, dbl, min_exp);
+            const std::size_t site = e.jcc(Cond::Ae);
+            alt_paths.push_back({{site},
+                                 [=, &e](std::vector<std::size_t>& s) {
+                                     e.mov(rcx, rax);
+                                     e.shift_imm(Shift::Shl, rcx, 1, dbl);
+                                     s.push_back(e.jcc(Cond::Ne));
+                                     std::vector<std::size_t> exact;
+                                     for (unsigned x : zeros) {
+                                         e.movq_from_xmm(rcx, x, dbl);
+                                         e.shift_imm(Shift::Shl, rcx, 1, dbl);
+                                         exact.push_back(e.jcc(Cond::E));
+                                     }
+                                     s.push_back(e.jmp());
+                                     for (std::size_t to : exact) e.bind(to);
+                                 },
+                                 e.size()});
         };
         // rcx = 1 if the error term in xmm `x` is nonzero.
-        auto nonzero = [&](unsigned x) {
+        // (These go into code emitted later: they keep copies.)
+        auto nonzero = [=, &e](unsigned x) {
             e.movq_from_xmm(rcx, x, dbl);
             e.shift_imm(Shift::Shl, rcx, 1, dbl);
             e.setcc(Cond::Ne, rcx);
             e.movzx8(rcx, rcx);
         };
         // fp_commit() with rcx = 1 for an inexact result.
-        auto commit_inexact_rcx = [&] {
+        auto commit_inexact_rcx = [=, &e] {
             e.mov(rdx, m_fcr31, false);
             e.alu_imm(Alu::And, rdx, static_cast<s32>(~kCauseMask), false);
             e.imul_imm(rcx, rcx, static_cast<s32>(kCauseInexact | kFlagInexact));
@@ -1083,14 +1113,14 @@ bool R4000::jit_compile(Block& b) {
         // Without FMA, the exact error of a product comes from splitting each
         // factor in two halves (Dekker): x1 = x * y - p, with xmm2, xmm5-7.
         const Mem m_split{kCpu, dbl ? offset_of(this, &jit_split_d_) : offset_of(this, &jit_split_s_)};
-        auto split_ok = [&](unsigned x) {  // splitting x cannot overflow
+        auto split_ok = [=, &e](unsigned x, std::vector<std::size_t>& s) {  // splitting x cannot overflow
             e.movq_from_xmm(rcx, x, dbl);
             e.shift_imm(Shift::Shl, rcx, 1, dbl);
             e.shift_imm(Shift::Shr, rcx, dbl ? 53 : 24, dbl);
             e.alu_imm(Alu::Cmp, rcx, dbl ? 1995 : 240, false);
-            slow.push_back(e.jcc(Cond::A));
+            s.push_back(e.jcc(Cond::A));
         };
-        auto two_product = [&](unsigned x, unsigned y, unsigned p) {
+        auto two_product = [=, &e](unsigned x, unsigned y, unsigned p) {
             using S = Emitter::Sse;
             auto half = [&](unsigned v, unsigned vh, unsigned vl) {  // v = vh + vl
                 if (dbl) e.movq_load(vh, m_split);
@@ -1115,11 +1145,11 @@ bool R4000::jit_compile(Block& b) {
             e.test8_imm(m_fcr31, kFlagInexact);
             return e.jcc(Cond::Ne);
         };
-        auto store_operand = [&](Mem m, unsigned x) {
+        auto store_operand = [=, &e](Mem m, unsigned x) {
             if (dbl) e.movq_store(m, x);
             else e.movd_store(m, x);
         };
-        auto pend_inexact = [&] {  // Cause cleared, Cause.I pending
+        auto pend_inexact = [=, &e] {  // Cause cleared, Cause.I pending
             e.mov_store_imm32(m_lazy_w, w);
             e.mov(rdx, m_fcr31, false);
             e.alu_imm(Alu::And, rdx, static_cast<s32>(~kCauseMask), false);
@@ -1143,7 +1173,7 @@ bool R4000::jit_compile(Block& b) {
                 else if (dbl) e.movq_load(2, m_fr);
                 else e.movd_load(2, m_fr);
                 e.movq_from_xmm(rax, xc, dbl);
-                fp_ordinary(rax, dbl, s);
+                fp_ordinary(rax, dbl, s, true);
                 fp_host_rounded(
                     kGuestRounding,
                     [&] {
@@ -1168,7 +1198,7 @@ bool R4000::jit_compile(Block& b) {
                 e.movapd(1, 0);
                 e.fmsub231(dbl, 1, a, m);  // a * m - p
             } else {
-                split_ok(a), split_ok(m);
+                split_ok(a, slow), split_ok(m, slow);
                 two_product(a, m, 0);
             }
             nonzero(1);
@@ -1208,6 +1238,7 @@ bool R4000::jit_compile(Block& b) {
             } else {
                 fp_write_xmm(fd, dbl, 0);
             }
+            gives_ordinary(fd, dbl);
             touch_();
             return true;
         }
@@ -1237,41 +1268,37 @@ bool R4000::jit_compile(Block& b) {
         }
         const bool recip = func == 0x15 && mips4_;
         // Other rounding for the operations below: by the host's flags.
-        auto directed = [&](unsigned op, unsigned a, unsigned c) {
-            fp_if_directed([=, &e](std::vector<std::size_t>& s) {
-                static constexpr Emitter::Sse kOps[] = {Emitter::Sse::Add, Emitter::Sse::Sub, Emitter::Sse::Mul,
-                                                        Emitter::Sse::Div, Emitter::Sse::Sqrt};
-                fp_host_rounded(
-                    kGuestRounding,
-                    [&] {
-                        e.movapd(0, a);
-                        e.sse(kOps[op], dbl, 0, op == 0x04 ? a : c);
-                    },
-                    s);
-                e.movq_from_xmm(rax, 0, dbl);
-                fp_not_denormal(rax, dbl, s);
-                fp_commit_inexact();
-            });
+        auto directed = [=, &e](unsigned op, unsigned a, unsigned c, std::vector<std::size_t>& s) {
+            static constexpr Emitter::Sse kOps[] = {Emitter::Sse::Add, Emitter::Sse::Sub, Emitter::Sse::Mul,
+                                                    Emitter::Sse::Div, Emitter::Sse::Sqrt};
+            fp_host_rounded(
+                kGuestRounding,
+                [&] {
+                    e.movapd(0, a);
+                    e.sse(kOps[op], dbl, 0, op == 0x04 ? a : c);
+                },
+                s);
+            e.movq_from_xmm(rax, 0, dbl);
+            fp_not_denormal(rax, dbl, s);
+            fp_commit_inexact();
         };
         if (func <= 0x01 || ((func <= 0x04 || recip) && (jit_fma_ || kDekker))) {  // ADD, SUB; MUL, DIV, SQRT, RECIP exactly
             if (recip) need_mips4(slow);
             fp_usable(slow);
             fp_trap_off(slow);
-            unsigned a = 4;
+            unsigned a = 4, c = 4;
             if (recip) {
                 if (dbl) e.mov_imm64(rax, 0x3FF0000000000000ull);
                 else e.mov_imm32(rax, 0x3F800000u);
                 e.movq_to_xmm(4, rax, dbl);
             } else {
-                a = fp_operand(fs, dbl, 4, slow);
+                a = fp_operand(fs, dbl, 4, slow, func == 0x04);
             }
             if (recip) func = 0x03;  // RECIP: 1 / fs, as DIV
             // The exact error of the result into xmm1 (zero if exact), and the
             // operands to keep for a pending Cause.I.
-            std::function<void()> residual;
-            std::optional<unsigned> lazy_b;
+            AltBody residual;
             if (func == 0x04) {  // SQRT: a zero or a positive number not too small
-                directed(func, a, a);  // (rax still holds the operand)
                 e.test(rax, rax);
                 if (!dbl) e.test_imm(rax, 0x80000000u);
                 const std::size_t positive = e.jcc(dbl ? Cond::Ge : Cond::E);
@@ -1288,7 +1315,8 @@ bool R4000::jit_compile(Block& b) {
                 e.bind(zero);
                 e.movapd(0, a);
                 e.sse(Emitter::Sse::Sqrt, dbl, 0, 0);
-                residual = [&, a] {
+                c = a;
+                residual = [=, this, &e](std::vector<std::size_t>&) {
                     if (jit_fma_) {
                         e.movapd(1, a);
                         e.fnmadd231(dbl, 1, 0, 0);  // a - r * r
@@ -1301,8 +1329,7 @@ bool R4000::jit_compile(Block& b) {
                     }
                 };
             } else {
-                const unsigned c = fp_operand(recip ? fs : ft, dbl, 3, slow);
-                directed(func, a, c);  // (rax still holds c)
+                c = fp_operand(recip ? fs : ft, dbl, 3, slow, func == 0x03);
                 if (func == 0x03) {  // DIV: a nonzero divisor, a dividend zero or not too small
                     e.mov(rcx, rax);
                     e.shift_imm(Shift::Shl, rcx, 1, dbl);
@@ -1320,7 +1347,7 @@ bool R4000::jit_compile(Block& b) {
                                                         Emitter::Sse::Div};
                 e.movapd(0, a);
                 e.sse(kOps[func], dbl, 0, c);
-                residual = [&, a, c] {
+                residual = [=, this, &e](std::vector<std::size_t>& s) {
                     if (func == 0x00) {  // TwoSum: (a - (s - (s - a))) + (b - (s - a))
                         e.movapd(1, 0), e.sse(Emitter::Sse::Sub, dbl, 1, a);
                         e.movapd(2, c), e.sse(Emitter::Sse::Sub, dbl, 2, 1);
@@ -1338,14 +1365,14 @@ bool R4000::jit_compile(Block& b) {
                             e.movapd(1, 0);
                             e.fmsub231(dbl, 1, a, c);  // a * b - p
                         } else {
-                            split_ok(a), split_ok(c);
+                            split_ok(a, s), split_ok(c, s);
                             two_product(a, c, 0);
                         }
                     } else if (jit_fma_) {
                         e.movapd(1, a);
                         e.fnmadd231(dbl, 1, 0, c);  // a - q * b
                     } else {  // (a - p) - (q * b - p), p = q * b rounded
-                        split_ok(0), split_ok(c);
+                        split_ok(0, s), split_ok(c, s);
                         e.movapd(8, 0), e.sse(Emitter::Sse::Mul, dbl, 8, c);
                         two_product(0, c, 8);
                         e.movapd(2, a), e.sse(Emitter::Sse::Sub, dbl, 2, 8);
@@ -1353,23 +1380,46 @@ bool R4000::jit_compile(Block& b) {
                         e.movapd(1, 2);
                     }
                 };
-                lazy_b = c;
             }
             e.movq_from_xmm(rax, 0, dbl);
             if (func <= 0x01) result_check({0}, 1);  // a zero sum is exact
             else if (func == 0x02) result_check({a, fp_src(ft, dbl, 3)}, min_result);
             else if (func == 0x03) result_check({a}, min_result);
-            const std::size_t lazy = if_flag_set();
-            residual();
-            nonzero(1);
-            commit_inexact_rcx();
-            const std::size_t done = e.jmp();
-            e.bind(lazy);
-            store_operand(m_lazy_a, a);
-            if (lazy_b) store_operand(m_lazy_b, *lazy_b);
-            pend_inexact();
-            e.bind(done);
-            fp_join();
+            // Mostly the rounding is to nearest, the sticky flag set and
+            // Cause.I pending already, for an operation before: then FCR31
+            // stays as it is, and only what is pending changes.
+            const bool two = func != 0x04;
+            auto operands = [=, &e] {
+                store_operand(m_lazy_a, a);
+                if (two) store_operand(m_lazy_b, c);
+            };
+            e.mov(rdx, m_fcr31, false);
+            e.alu_imm(Alu::And, rdx, static_cast<s32>(kCauseMask | kFlagInexact | 3), false);
+            e.alu_imm(Alu::Cmp, rdx, static_cast<s32>(kFcrLazyI | kFlagInexact), false);
+            const std::size_t other = e.jcc(Cond::Ne);
+            operands();
+            e.mov_store_imm32(m_lazy_w, w);
+            alt_paths.push_back({{other},
+                                 [=, &e](std::vector<std::size_t>& s) {
+                                     e.test8_imm(m_fcr31, 3);
+                                     const std::size_t nearest = e.jcc(Cond::E);
+                                     directed(func, a, c, s);
+                                     const std::size_t rounded = e.jmp();
+                                     e.bind(nearest);
+                                     e.test8_imm(m_fcr31, kFlagInexact);
+                                     const std::size_t lazy = e.jcc(Cond::Ne);
+                                     residual(s);
+                                     nonzero(1);
+                                     commit_inexact_rcx();
+                                     const std::size_t done = e.jmp();
+                                     e.bind(lazy);
+                                     operands();
+                                     pend_inexact();
+                                     e.bind(done);
+                                     e.bind(rounded);
+                                 },
+                                 e.size()});
+            gives_ordinary(fd, dbl);
             fp_write_xmm(fd, dbl, 0);
             touch_();
             return true;
@@ -1387,6 +1437,7 @@ bool R4000::jit_compile(Block& b) {
             fp_not_denormal(rax, dbl, slow);
             fp_commit_inexact();
             fp_write_xmm(fd, dbl, 0);
+            gives_ordinary(fd, dbl);
             touch_();
             return true;
         }
@@ -1394,12 +1445,13 @@ bool R4000::jit_compile(Block& b) {
             case 0x06:  // MOV: a plain copy, Cause untouched
                 fp_usable(slow);
                 fp_write_xmm(fd, dbl, fp_src(fs, dbl, 0));
+                if ((known.ordinary[dbl] >> fs) & 1) gives_ordinary(fd, dbl);
                 touch_();
                 return true;
             case 0x05:  // ABS
             case 0x07: {  // NEG
                 fp_usable(slow);
-                fp_operand(fs, dbl, 0, slow);
+                fp_operand(fs, dbl, 0, slow, true);
                 if (dbl) e.mov_imm64(rcx, u64{1} << 63);
                 else e.mov_imm32(rcx, 0x80000000u);
                 if (func == 0x05) {
@@ -1410,6 +1462,7 @@ bool R4000::jit_compile(Block& b) {
                 }
                 fp_commit_exact();
                 fp_write_gpr(fd, dbl, rax);
+                gives_ordinary(fd, dbl);
                 touch_();
                 return true;
             }
@@ -1452,6 +1505,7 @@ bool R4000::jit_compile(Block& b) {
                     fp_commit_exact();
                 }
                 fp_write_xmm(fd, !dbl, 0);
+                gives_ordinary(fd, !dbl);
                 touch_();
                 return true;
             }
@@ -1539,6 +1593,7 @@ bool R4000::jit_compile(Block& b) {
             fp_usable(slow);
             auto not_nan = [&](unsigned n, unsigned scratch) {
                 const unsigned x = fp_src(n, dbl, scratch);
+                if ((known.ordinary[dbl] >> n) & 1) return x;
                 e.movq_from_xmm(rcx, x, dbl);
                 e.shift_imm(Shift::Shl, rcx, 1, dbl);
                 if (dbl) e.mov_imm64(rdx, 0xFFE0000000000000ull);
@@ -2748,6 +2803,7 @@ bool R4000::jit_compile(Block& b) {
         bool fpu = false, trap_off = false, kernel = false;  // checked by this operation for those after it
         unsigned pages = 0;                  // bit per jit_pages_[] entry those after it may use
         std::array<Known::Group, kJitGroups> groups{};  // likewise
+        std::vector<std::pair<unsigned, bool>> ordinary;  // FPU registers (and whether as doubles) those after it take unchecked
     };
     std::vector<Cold> colds;
     // Each block of the region in turn: its code, then the way out of it,
@@ -2806,6 +2862,7 @@ bool R4000::jit_compile(Block& b) {
             cold.dirty_before = dirty;
             const Known before = known;
             alt_paths.clear();
+            fp_result.reset();
             const bool fast = emit_alu(w, cold.slow) || emit_fpu(w, cold.slow) || emit_cop0(w, cold.slow) ||
                               emit_memory(w, blk, i, cold.slow);
             cold.alts = std::move(alt_paths);
@@ -2818,6 +2875,16 @@ bool R4000::jit_compile(Block& b) {
                 cold.fpu = known.fpu && !before.fpu, cold.trap_off = known.trap_off && !before.trap_off;
                 cold.kernel = known.kernel && !before.kernel;
                 cold.groups = known.groups;
+                jit_fp_uses(w, [&](unsigned n, bool dbl, bool written_to) {  // a register written may overlap a double, or two singles
+                    if (!written_to) return;
+                    known.ordinary[0] &= ~(dbl && !fr ? 3u << (n & ~1u) : 1u << n);
+                    known.ordinary[1] &= ~((fr ? 1u : 3u) << (fr ? n : n & ~1u));
+                });
+                if (fp_result) known.ordinary[fp_result->second] |= 1u << fp_result->first;
+                jit_fp_uses(w, [&](unsigned n, bool dbl, bool written_to) {
+                    if (((known.ordinary[dbl] >> n) & 1) && (written_to || !((before.ordinary[dbl] >> n) & 1)))
+                        cold.ordinary.push_back({n, dbl});
+                });
                 colds.push_back(std::move(cold));
                 synced = delay_slot;
                 return false;
@@ -3102,6 +3169,13 @@ bool R4000::jit_compile(Block& b) {
             if (c.fpu) test_usable(), exit_if(Cond::Ne, c.i + 1, 0);
             if (c.kernel) test_kernel(), exit_if(Cond::Be, c.i + 1, 0);
             if (c.trap_off) e.test8_imm(m_fcr31, 0x80), exit_if(Cond::Ne, c.i + 1, 0);
+            // What the handler took or gave may be anything.
+            std::vector<std::size_t> special;
+            for (const auto& [n, dbl] : c.ordinary) {
+                e.mov(rax, fp_mem(n, dbl), dbl);
+                fp_ordinary(rax, dbl, special, true);
+            }
+            for (std::size_t site : special) exits.push_back({site, c.i + 1, 0, cur_k});
             // Groups: look their pages up again.
             std::vector<std::size_t> gone;
             for (std::size_t k = 0; k < kJitGroups; ++k) {
