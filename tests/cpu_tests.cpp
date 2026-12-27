@@ -256,6 +256,29 @@ TEST(cpu_tlb_mapped_access_and_invalid_page) {
     CHECK_EQ(t.cpu.cp0_read(cop0::EntryHi), 0x00400000ull | 5);
 }
 
+// The R4000 keeps one PTEBase for Context and XContext (IRIX's IP19 kernel
+// writes the one and reads the other); the later processors keep two.
+TEST(cpu_context_and_xcontext_share_the_r4000s_ptebase) {
+    constexpr u64 kBase = 0x3F000000000ull, kOther = 0x6000000000ull;
+    {
+        Rig t;
+        t.cpu.cp0_write(cop0::Context, kBase);
+        CHECK_EQ(t.cpu.cp0_read(cop0::XContext), kBase);
+        t.cpu.cp0_write(cop0::Context, kBase | 0x7800000);  // bits 32:23 are Context's alone
+        CHECK_EQ(t.cpu.cp0_read(cop0::XContext), kBase);
+        t.cpu.cp0_write(cop0::XContext, kOther);
+        CHECK_EQ(t.cpu.cp0_read(cop0::Context), kOther | 0x7800000);
+    }
+    R4000::Options o;
+    o.core = Core::R10000;
+    o.prid = 0x0925;
+    o.config = R4000::kR10000Config;
+    Rig t(o);
+    t.cpu.cp0_write(cop0::XContext, kOther);
+    t.cpu.cp0_write(cop0::Context, kBase);
+    CHECK_EQ(t.cpu.cp0_read(cop0::XContext), kOther);
+}
+
 TEST(cpu_tlb_refill_sets_context) {
     Rig t;
     setup_tlb(t, true);
