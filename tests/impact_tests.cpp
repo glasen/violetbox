@@ -16,6 +16,7 @@
 #include "core/scheduler.h"
 #include "machine/ip22/impact.h"
 #include "machine/ip22/impact_sampler.h"
+#include "machine/ip22/smooth_line.h"
 #include "mem/bus.h"
 #include "test.h"
 
@@ -1611,4 +1612,56 @@ TEST(impact_render_converts_only_what_changed) {
     t.w(dcb(3, 0, 2), 0x00FFu << 16);
     t.w(dcb(3, 2, 3), 0x00FF00u << 8);
     same();
+}
+
+// The pixels looked at for an antialiased line, and their coverage, against
+// all of the rectangle around it, sample by sample.
+TEST(impact_smooth_line_misses_no_pixel) {
+    u32 seed = 5;
+    auto unit = [&] { return seed = seed * 1664525u + 1013904223u, static_cast<float>(seed >> 16) / 65535.0f; };
+    u64 covered = 0, looked_at = 0, around = 0;
+    unsigned missed = 0, differ = 0;
+    for (int k = 0; k < 6000; ++k) {
+        // Short and long, all directions; a third along an axis or nearly;
+        // some at half pixels, some far out.
+        const float size = k % 3 ? 12.0f : 90.0f, off = k % 10 ? 0.0f : 4000.0f, width = k % 2 ? 1.0f : 0.5f + 5 * unit();
+        const float ax = off + unit() * 50 - 10, ay = off + unit() * 50 - 10;
+        float bx = ax + (unit() - 0.5f) * size, by = ay + (unit() - 0.5f) * size;
+        if (k % 9 == 0) bx = ax + (k % 2 ? 0.0f : 0.01f * unit());
+        if (k % 9 == 3) by = ay + (k % 2 ? 0.0f : 0.01f * unit());
+        float x = k % 4 ? ax : std::round(ax) + 0.5f, y = k % 4 ? ay : std::round(ay) + 0.5f;
+        if (k % 12 == 5) {  // samples exactly on its ends and sides
+            x = std::round(ax) + 0.125f, y = std::round(ay) + 0.375f, bx = x, by = y;
+            (k % 24 == 5 ? bx : by) += (k % 48 < 24 ? 0.25f : -0.25f) * static_cast<float>(1 + k % 37);
+        }
+        const float dx = bx - x, dy = by - y, len2 = dx * dx + dy * dy;
+        if (len2 == 0) continue;
+        const float len = std::sqrt(len2), hw = std::max(width, 1.0f) / 2, ux = dx / len, uy = dy / len;
+        const ip22::SmoothLine line(x, y, bx, by, width);
+        const int r = static_cast<int>(hw) + 3;
+        const int x0 = static_cast<int>(std::min(x, bx)) - r, x1 = static_cast<int>(std::max(x, bx)) + r;
+        const int y0 = static_cast<int>(std::min(y, by)) - r, y1 = static_cast<int>(std::max(y, by)) + r;
+        for (int py = y0; py <= y1; ++py) {
+            int first = 0, end = 0;
+            if (py >= line.first_row() && py < line.end_row()) line.row(py, first, end);
+            if (end > first) looked_at += static_cast<u64>(end - first);
+            for (int px = x0; px <= x1; ++px, ++around) {
+                unsigned n = 0;
+                for (unsigned i = 0; i < 16; ++i) {
+                    const float rx = static_cast<float>(px) + (static_cast<float>(i % 4) + 0.5f) / 4 - x;
+                    const float ry = static_cast<float>(py) + (static_cast<float>(i / 4) + 0.5f) / 4 - y;
+                    const float along = rx * ux + ry * uy, across = rx * uy - ry * ux;
+                    n += along >= 0 && along < len && std::abs(across) <= hw;
+                }
+                covered += n != 0;
+                missed += n && (px < first || px >= end);
+                differ += line.coverage(px, py) != n;
+            }
+        }
+    }
+    CHECK_EQ(missed, 0u);
+    CHECK_EQ(differ, 0u);
+    CHECK(covered > 100000);
+    CHECK(looked_at < 3 * covered);
+    CHECK(looked_at < around / 3);
 }

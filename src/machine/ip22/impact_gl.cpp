@@ -20,6 +20,7 @@
 #include "machine/ip22/impact.h"
 #include "machine/ip22/impact_pp1.h"
 #include "machine/ip22/impact_sampler.h"
+#include "machine/ip22/smooth_line.h"
 
 namespace sg::ip22 {
 
@@ -849,20 +850,17 @@ void Impact::smooth_line(const GeDraw& d, const GeVertex& a, const GeVertex& b, 
                          u32 repeat, u32& pos) {
     const float dx = b.x - a.x, dy = b.y - a.y, len2 = dx * dx + dy * dy;
     if (len2 == 0 || !std::isfinite(len2)) return;
-    const float len = std::sqrt(len2), hw = std::max(width, 1.0f) / 2;
-    const float ux = dx / len, uy = dy / len;
+    const SmoothLine line(a.x, a.y, b.x, b.y, width);
+    const float len = line.length(), ux = line.ux(), uy = line.uy();
     const float major = std::max(std::abs(dx), std::abs(dy));
     if (major > 8192) return;
-    const int x0 = static_cast<int>(std::floor(std::min(a.x, b.x) - hw)), x1 = static_cast<int>(std::ceil(std::max(a.x, b.x) + hw));
-    const int y0 = static_cast<int>(std::floor(std::min(a.y, b.y) - hw)), y1 = static_cast<int>(std::ceil(std::max(a.y, b.y) + hw));
     const bool xmajor = std::abs(dx) >= std::abs(dy);
     const StorePlan plan = store_plan(gl_target(d));
-    for (int y = y0; y < y1; ++y)
-        for (int x = x0; x < x1; ++x) {
-            const unsigned n = coverage(x, y, [&](float sx, float sy) {
-                const float rx = sx - a.x, ry = sy - a.y, along = rx * ux + ry * uy, across = rx * uy - ry * ux;
-                return along >= 0 && along < len && std::abs(across) <= hw;
-            });
+    for (int y = line.first_row(); y < line.end_row(); ++y) {
+        int first, end;
+        line.row(y, first, end);
+        for (int x = first; x < end; ++x) {
+            const unsigned n = line.coverage(x, y);
             if (n == 0 || (d.ci && n < 8)) continue;
             const float cx = static_cast<float>(x) + 0.5f, cy = static_cast<float>(y) + 0.5f;
             const float t = std::clamp(((cx - a.x) * ux + (cy - a.y) * uy) / len, 0.0f, 1.0f);
@@ -880,6 +878,7 @@ void Impact::smooth_line(const GeDraw& d, const GeVertex& a, const GeVertex& b, 
             if (!d.ci) col[3] *= static_cast<float>(n) / 16;
             gl_fragment(d, plan, x, y, col, a.z + (b.z - a.z) * t);
         }
+    }
     pos += static_cast<unsigned>(std::lround(major));
     ++display_version_;
 }
