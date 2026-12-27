@@ -1272,6 +1272,133 @@ TEST(cpu_every_engine_keeps_random_r10000_address_spaces_apart) {
     check_random_address_spaces(1001, 40, o);
 }
 
+// Accesses through one base register, which translated code looks up as a
+// group: the register is anywhere around the border of two pages whose memory
+// lies apart, at times misaligned, or in a page that is missing or may not
+// be written; entries change in the middle of a group; a register moves on,
+// or is loaded, between two accesses.
+static void check_random_access_groups(u32 first_seed, u32 seeds, u32 status) {
+    constexpr u32 kList = 0x100000, kFrames = 0x200000, kCycles = 60000;
+    u64 faults = 0, rounds = 0;
+    for (u32 seed = first_seed; seed < first_seed + seeds; ++seed) {
+        u64 x = seed * 0x9E3779B97F4A7C15ull + 1;
+        auto rnd = [&](u32 n) {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            return static_cast<u32>(x % n);
+        };
+        auto entry_lo = [&](u32 frame, u32 bits) { return (((kFrames >> 12) + frame) << 6) | (3u << 3) | bits | 1u; };
+        // s0 and s1 come from a list, a new pair every round; v0 mixes what was read.
+        std::vector<u32> prog{LW(s0, 0, s5), LW(s1, 4, s5), ADDIU(s5, s5, 8)};
+        for (unsigned n = 0, ops = 10 + rnd(14); n < ops; ++n) {
+            const unsigned base = rnd(3) ? s0 : s1;
+            const u32 kind = rnd(26);
+            auto at = [&](u32 size) { return static_cast<s32>(size * rnd(96 / size)) - 48 + (rnd(40) ? 0 : 1); };
+            const unsigned opcode[] = {0x23, 0x23, 0x23, 0x37, 0x20, 0x24, 0x21, 0x25, 0x27, 0x2B, 0x2B, 0x2B, 0x3F, 0x28, 0x29};
+            const u32 size[] = {4, 4, 4, 8, 1, 1, 2, 2, 4, 4, 4, 4, 8, 1, 2};
+            if (kind < 15) {
+                prog.push_back(I(opcode[kind], base, v1, at(size[kind])));
+                if (kind < 9) prog.push_back(R(0x26, v0, v1, v0));
+            } else if (kind < 18) {
+                prog.push_back(ADDIU(base, base, 8 * (static_cast<s32>(rnd(9)) - 4)));
+            } else if (kind < 20) {
+                prog.push_back(I(0x19, base, base, 8 * (static_cast<s32>(rnd(9)) - 4)));  // DADDIU
+            } else if (kind == 20) {
+                prog.push_back(LW(s0, 4, s5));  // another base
+            } else if (kind == 21) {
+                prog.insert(prog.end(), {MTC0(rnd(2) ? a2 : a3, cop0::EntryLo1), TLBWI});  // the second page elsewhere, or gone
+            } else {
+                prog.push_back(ADDIU(v0, v0, static_cast<s32>(rnd(0x7000))));
+            }
+        }
+        prog.push_back(BEQ(zero, zero, -static_cast<s32>(prog.size() + 1)));
+        prog.push_back(rnd(2) ? NOP : SW(v0, 16, s1));
+        std::vector<u32> list;
+        const u32 often = rnd(4);  // how often near the border
+        while (list.size() < 0x8000) list.push_back(0x00400000u + (rnd(4) < often ? 0xFC0 + 4 * rnd(32) : 0x40 + 8 * rnd(0x3E0)) + (rnd(50) ? 0 : 0x1000 + rnd(8)));
+        auto run = [&](Engine engine) {
+            Rig t;
+            use_engine(t, engine);
+            t.cpu.set_idle_skip(false);
+            auto put = [&](u64 to, const std::vector<u32>& words) {
+                for (const u32 w : words) t.w32(to, w), to += 4;
+            };
+            put(0x1000, prog);
+            put(kList, list);
+            for (u32 a = 0; a < 0x6000; a += 4) t.w32(kFrames + a, a * 0x01234567u);
+            for (const u64 vector : {0x000, 0x080, 0x180})  // skip the access; the second page is there again
+                t.load({ADDIU(k1, k1, 1), MFC0(k0, cop0::EPC), ADDIU(k0, k0, 4), MTC0(k0, cop0::EPC), MTC0(a0, cop0::EntryHi),
+                        MTC0(a1, cop0::EntryLo0), MTC0(a2, cop0::EntryLo1), TLBWI, ERET},
+                       vector);
+            t.cpu.gpr[a0] = 0x00400000;
+            t.cpu.gpr[a1] = entry_lo(0, 6);
+            t.cpu.gpr[a2] = entry_lo(3, 6);
+            t.cpu.gpr[a3] = entry_lo(5, seed % 3 == 0 ? 0 : seed % 3 == 1 ? 2 : 6);  // missing, read-only, another frame
+            t.cpu.gpr[s5] = 0xFFFFFFFF80000000ull + kList;
+            t.cpu.cp0_write(cop0::EntryHi, t.cpu.gpr[a0]);
+            t.cpu.cp0_write(cop0::EntryLo0, t.cpu.gpr[a1]);
+            t.cpu.cp0_write(cop0::EntryLo1, t.cpu.gpr[a2]);
+            t.load({TLBWI});
+            t.steps(1);
+            t.cpu.cp0_write(cop0::Status, status);
+            t.cpu.set_pc(0xFFFFFFFF80001000ull);
+            t.cpu.run_until(kCycles);
+            return capture(t, kFrames, 0x6000);
+        };
+        const CpuState reference = run(Engine::Interpreter);
+        faults += reference.gpr[k1];
+        rounds += ((reference.gpr[s5] & 0xFFFFFF) - kList) / 8;
+        for (const Engine engine : {Engine::Blocks, Engine::Jit}) {
+            if (run(engine) == reference) continue;
+            CHECK_EQ(seed, 0u);  // report the failing seed and engine
+            CHECK_EQ(static_cast<int>(engine), -1);
+            return;
+        }
+    }
+    CHECK(faults > 50 * seeds);
+    CHECK(rounds > 300 * u64{seeds});
+}
+TEST(cpu_every_engine_matches_on_random_access_groups) { check_random_access_groups(1, 120, 0); }
+TEST(cpu_every_engine_matches_on_random_access_groups_in_64_bit_addressing) { check_random_access_groups(1001, 120, sr::KX); }
+
+// Stores through one base register, looked up as a group, into code that is
+// translated by then: what they write is what runs next.
+TEST(cpu_every_engine_notices_a_group_of_stores_into_translated_code) {
+    constexpr u32 kLoop = 0x1000, kRoutine = 0x3000, kRounds = 3000;
+    auto run = [&](Engine engine) {
+        Rig t;
+        use_engine(t, engine);
+        t.cpu.set_idle_skip(false);
+        auto put = [&](u32 to, const std::vector<u32>& words) {
+            for (const u32 w : words) t.w32(to, w), to += 4;
+        };
+        // Every 64th round s0 leads to the routine, else to plain data; the
+        // three words stored there are its additions, with new amounts.
+        put(kLoop, {ANDI(t0, s2, 63), I(0x0B, t0, t0, 1), SUBU(t0, zero, t0), R(0x24, t0, s4, t0), ADDU(s0, s3, t0),
+                    ADDIU(s5, s5, 1), ADDIU(s6, s6, 3), ADDIU(s7, s7, 5),
+                    ANDI(t1, s5, 0xFFF), ANDI(t2, s6, 0xFFF), ANDI(t3, s7, 0xFFF),
+                    R(0x25, t1, a0, t1), R(0x25, t2, a0, t2), R(0x25, t3, a0, t3),
+                    SW(t1, 0, s0), SW(t2, 4, s0), SW(t3, 8, s0),
+                    R(0x09, s1, 0, ra), ADDIU(s2, s2, 1),
+                    BNE(s2, a1, -20), NOP, BEQ(zero, zero, -1), NOP});
+        put(kRoutine, {ADDIU(v0, v0, 1), ADDIU(v0, v0, 1), ADDIU(v0, v0, 1), JR(ra), NOP});
+        t.cpu.gpr[a0] = ADDIU(v0, v0, 0);
+        t.cpu.gpr[a1] = kRounds;
+        t.cpu.gpr[s1] = 0xFFFFFFFF80000000ull + kRoutine;
+        t.cpu.gpr[s3] = 0xFFFFFFFF80000000ull + 0x200000;
+        t.cpu.gpr[s4] = static_cast<u64>(static_cast<s64>(static_cast<s32>(kRoutine - 0x200000)));
+        t.cpu.set_pc(0xFFFFFFFF80000000ull + kLoop);
+        t.cpu.run_until(kRounds * 40);
+        return capture(t, kRoutine, 0x20);
+    };
+    const CpuState reference = run(Engine::Interpreter);
+    CHECK_EQ(reference.gpr[s2], u64{kRounds});
+    CHECK(reference.gpr[v0] > 3 * kRounds);  // not the amounts it began with
+    CHECK(run(Engine::Blocks) == reference);
+    CHECK(run(Engine::Jit) == reference);
+}
+
 // One routine, called at two addresses until it is translated and both calls
 // go straight to it, then rewritten: neither may still find the old one.
 // (The addresses share no soft-TLB slot with the loop's.)

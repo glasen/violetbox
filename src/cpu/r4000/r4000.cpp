@@ -416,6 +416,8 @@ void R4000::build_block(Block& b, const u8* host, u32 page_offset) {
     b.jit_host = nullptr;
     b.jr_n = 0;
     b.hot = false;
+    b.no_groups = false;
+    b.group_fails = 0;
     b.runs = 0;
     b.code = b.other.code = nullptr;
     b.jit_region = false;
@@ -681,6 +683,7 @@ void R4000::run_block(u64 cycle, const u64* limit) {
                 // after every block.
                 io_ = false;
                 i = blk->code(this, ipc, jit_budget0_);
+                if (SG_UNLIKELY(jit_group_fail_ != nullptr)) jit_group_failed();
                 // It may have gone on into other blocks, in this page or others.
                 blk = jit_block_;
                 ipc = jit_entry_pc_ + 4 * u64{i};
@@ -941,6 +944,18 @@ void R4000::promote_loop(u64 target) {
         b.jit_host = nullptr;
         b.runs = kJitThreshold - 1;
     }
+}
+
+// Accesses translated as a group were not in one page (or not in memory).
+void R4000::jit_group_failed() {
+    Block& b = *jit_group_fail_;
+    jit_group_fail_ = nullptr;
+    if (b.no_groups || !b.code || b.jit_host != b.host || ++b.group_fails < kMaxGroupFails) return;
+    b.no_groups = true;
+    b.code = b.other.code = nullptr;
+    jit_publish(b);
+    b.jit_host = nullptr;
+    b.runs = kJitThreshold - 1;
 }
 
 // Fast-forwards whole iterations of a confirmed spin loop, stopping strictly

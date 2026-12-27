@@ -526,7 +526,27 @@ bool R4000::jit_compile(Block& b) {
         };
         std::array<Page, kJitPages> pages{};
         unsigned next_page = 0;
+        // What jit_groups_[] hold: the host address of `first`, for accesses
+        // at offsets from `lo` to `hi` (exclusive) of the base register as it
+        // was when the group began; it has moved on by `moved` since.
+        // Those a multiple of their size away from `first` are aligned, up
+        // to size `align`.
+        struct Group {
+            unsigned base = 0;  // 0: none
+            bool store = false;
+            unsigned align = 1;
+            s32 first = 0, lo = 0, hi = 0, moved = 0;
+            u32 last = 0;  // the last operation it was made for
+        };
+        std::array<Group, kJitGroups> groups{};
+        unsigned next_group = 0;
     } known;
+    // Whether `w` only adds a constant to base register `reg`, as far as
+    // addresses go.
+    auto moves_base = [&](u32 w, unsigned reg) {
+        const unsigned opc = w >> 26;
+        return (opc == 0x19 || (opc == 0x09 && !addr64)) && f_rs(w) == reg && f_rt(w) == reg;
+    };
     // After an inline operation: base registers it changed.
     auto note_writes = [&](u32 w) {
         const u32 writes = jit_writes(w);
@@ -535,6 +555,11 @@ bool R4000::jit_compile(Block& b) {
             const unsigned opc = w >> 26;
             if ((opc == 0x09 || opc == 0x19) && f_rs(w) == p.base) p.offset -= static_cast<s16>(w & 0xFFFF);  // moved on a little
             else p.base = 0;
+        }
+        for (Known::Group& g : known.groups) {
+            if (!g.base || !((writes >> g.base) & 1)) continue;
+            if (moves_base(w, g.base)) g.moved += static_cast<s16>(w & 0xFFFF);
+            else g.base = 0;
         }
     };
     auto need64 = [&](std::vector<std::size_t>& slow) {
@@ -1657,6 +1682,98 @@ bool R4000::jit_compile(Block& b) {
         }
         return false;
     };
+    // The size of a plain load or store (0: another instruction).
+    auto access_size = [](u32 w, bool& store) -> unsigned {
+        store = false;
+        switch (w >> 26) {
+            case 0x20: case 0x24: return 1;
+            case 0x21: case 0x25: return 2;
+            case 0x23: case 0x27: case 0x31: return 4;
+            case 0x37: case 0x35: return 8;
+            case 0x28: store = true; return 1;
+            case 0x29: store = true; return 2;
+            case 0x2B: case 0x39: store = true; return 4;
+            case 0x3F: case 0x3D: store = true; return 8;
+            default: return 0;
+        }
+    };
+    // The accesses that can go with ops[i], the first of a group; none if
+    // there are too few of them. (A store's page will do for loads too.)
+    auto plan_group = [&](const Block& blk, u32 i) {
+        constexpr s32 kMaxSpan = 1024;
+        constexpr unsigned kFewest = 3;
+        Known::Group g;
+        const u32 w0 = blk.ops[i].inst;
+        const unsigned size0 = access_size(w0, g.store), reg = f_rs(w0);
+        if (b.no_groups || !size0 || !reg || (i > 0 && is_branch_word(blk.ops[i - 1].inst))) return Known::Group{};
+        g.first = static_cast<s16>(w0 & 0xFFFF);
+        g.lo = g.first, g.hi = g.first + static_cast<s32>(size0), g.align = size0;
+        unsigned n = 1;
+        s32 moved = 0;
+        for (u32 j = i; j < blk.count; ++j) {
+            const u32 w = blk.ops[j].inst;
+            bool store = false;
+            const unsigned size = access_size(w, store);
+            if (j > i && size && f_rs(w) == reg && (g.store || !store)) {
+                const s32 at = static_cast<s16>(w & 0xFFFF) + moved, from = std::min(g.lo, at),
+                          to = std::max(g.hi, at + static_cast<s32>(size));
+                if (to - from <= kMaxSpan && ((at - g.first) & static_cast<s32>(size - 1)) == 0) {
+                    g.lo = from, g.hi = to, g.align = std::max(g.align, size), g.last = j;
+                    ++n;
+                }
+            }
+            if ((jit_writes(w) >> reg) & 1) {
+                if (!moves_base(w, reg)) break;
+                moved += static_cast<s16>(w & 0xFFFF);
+            }
+        }
+        if (n < kFewest) return Known::Group{};
+        g.base = reg;
+        return g;
+    };
+    auto group_mem = [&](std::size_t k) { return Mem{kCpu, offset_of(this, &jit_groups_[k])}; };
+    // With the address of a group's first access in rax: looks its page up
+    // (`slow`: not to be had) and leaves the access's host address in rcx
+    // and jit_groups_[k]; `fail`: the group is not in one page, or not
+    // aligned.
+    auto group_lookup = [&](const Known::Group& g, std::size_t k, std::vector<std::size_t>& slow, std::vector<std::size_t>& fail) {
+        const s32 table = g.store ? kTableBytes : 0;
+        auto entry = [&](std::size_t field) { return Mem{kTlb, table + static_cast<s32>(field), rdx}; };
+        e.mov(rcx, rax);
+        e.mov32(rdx, rax);
+        e.shift_imm(Shift::Shr, rcx, 12, true);
+        e.shift_imm(Shift::Shr, rdx, 7, false);
+        e.alu(Alu::Or, rcx, m_asid_tag);
+        e.alu_imm(Alu::And, rdx, (kFastEntries - 1) << 5, false);
+        e.alu(Alu::Cmp, rcx, entry(offsetof(FastEntry, tag)));
+        slow.push_back(e.jcc(Cond::Ne));
+        e.mov(rcx, entry(offsetof(FastEntry, host)));
+        if (g.store) {
+            e.mov(rdx, entry(offsetof(FastEntry, code)));
+            e.cmp8_imm(Mem{rdx, 0}, 0);
+            slow.push_back(e.jcc(Cond::Ne));
+        }
+        e.alu_imm(Alu::And, rax, 0xFFF, false);
+        e.alu(Alu::Add, rcx, rax);
+        const s32 before = g.first - g.lo;
+        if (before) e.alu_imm(Alu::Sub, rax, before, false);
+        e.alu_imm(Alu::Cmp, rax, 0x1000 - (g.hi - g.lo), false);
+        fail.push_back(e.jcc(Cond::A));
+        e.mov(group_mem(k), rcx);
+    };
+    std::size_t cur_k = 0;
+    // Where a group failed: the rest of its block is interpreted, from ops[i].
+    struct GroupFail {
+        std::vector<std::size_t> sites;
+        u32 i = 0;
+        u64 dirty = 0;
+        std::size_t k = 0;
+    };
+    std::vector<GroupFail> group_fails;
+    auto note_group_fail = [&] {
+        e.mov_imm64(rax, reinterpret_cast<u64>(&blocks_[block_index(b.host)]));
+        e.mov(Mem{kCpu, offset_of(this, &jit_group_fail_)}, rax);
+    };
     auto emit_memory = [&](u32 w, const Block& blk, u32 i, std::vector<std::size_t>& slow) -> bool {
         const unsigned opc = w >> 26, rs = f_rs(w), rt = f_rt(w);
         unsigned size;
@@ -1713,12 +1830,50 @@ bool R4000::jit_compile(Block& b) {
             slow.push_back(e.jcc(Cond::E));
         }
         // Operands are loaded before the paths split, so both agree.
+        // In a group whose page is known: at the host address of its first.
+        if (bool store; access_size(w, store) && rs != 0) {
+            const s32 off = static_cast<s16>(w & 0xFFFF), n = static_cast<s32>(size);
+            for (std::size_t k = 0; k < kJitGroups; ++k) {
+                const Known::Group& g = known.groups[k];
+                const s32 at = off + g.moved;
+                if (g.base != rs || (is_store && !g.store) || at < g.lo || at + n > g.hi || size > g.align ||
+                    ((at - g.first) & (n - 1)) != 0)
+                    continue;
+                if (is_store && !fp) ensure(rt);
+                if (is_store) {
+                    e.mov(rcx, group_mem(k));
+                    if (at != g.first) e.alu_imm(Alu::Add, rcx, at - g.first);
+                    return finish_store(w, size, fp, freg);
+                }
+                e.mov(rax, group_mem(k));
+                return finish_load(w, size, fp, freg, Mem{rax, at - g.first});
+            }
+        }
         ensure(rs);
         if (((is_store || merge) && !fp) || indexed) ensure(rt);
         const s32 table = is_store ? kTableBytes : 0;
         if (indexed) read(rax, rs), alu_g(Alu::Add, rax, rt);
         else add_imm(rax, rs, static_cast<s16>(w & 0xFFFF), addr64);
         if (!addr64) e.movsxd(rax, rax);
+        // The first of a group.
+        if (const Known::Group g = plan_group(blk, i); g.base) {
+            const std::size_t k = known.next_group++ % kJitGroups;
+            GroupFail failed;
+            failed.i = i, failed.dirty = dirty, failed.k = cur_k;
+            if (size > 1) {
+                e.test_imm(rax, size - 1);
+                slow.push_back(e.jcc(Cond::Ne));
+            }
+            if (g.align > size) {
+                e.test_imm(rax, g.align - 1);
+                failed.sites.push_back(e.jcc(Cond::Ne));
+            }
+            group_lookup(g, k, slow, failed.sites);
+            group_fails.push_back(std::move(failed));
+            known.groups[k] = g;
+            if (is_store) return finish_store(w, size, fp, freg);
+            return finish_load(w, size, fp, freg, Mem{rcx, 0});
+        }
         // An access like those before it: their page's lookup may do.
         const bool simple = !merge && !indexed && opc != 0x30 && opc != 0x38 && rs != 0;
         const s32 offset = static_cast<s16>(w & 0xFFFF);
@@ -2140,7 +2295,6 @@ bool R4000::jit_compile(Block& b) {
 
     // The block of the region being emitted.
     const Block* cur = &b;
-    std::size_t cur_k = 0;
     struct Exit {
         std::size_t site;
         u32 completed;
@@ -2460,6 +2614,7 @@ bool R4000::jit_compile(Block& b) {
         std::vector<AltPath> alts;
         bool fpu = false, trap_off = false, kernel = false;  // checked by this operation for those after it
         unsigned pages = 0;                  // bit per jit_pages_[] entry those after it may use
+        std::array<Known::Group, kJitGroups> groups{};  // likewise
     };
     std::vector<Cold> colds;
     // Each block of the region in turn: its code, then the way out of it,
@@ -2518,6 +2673,7 @@ bool R4000::jit_compile(Block& b) {
                 for (unsigned p = 0; p < kJitPages; ++p) cold.pages |= known.pages[p].base ? 1u << p : 0;
                 cold.fpu = known.fpu && !before.fpu, cold.trap_off = known.trap_off && !before.trap_off;
                 cold.kernel = known.kernel && !before.kernel;
+                cold.groups = known.groups;
                 colds.push_back(std::move(cold));
                 synced = delay_slot;
                 return false;
@@ -2771,6 +2927,16 @@ bool R4000::jit_compile(Block& b) {
     e.split(cold_base - (base + e.size()));
     for (auto& emit_end : block_ends) emit_end();
 
+    // Groups that did not hold, before the access that began them.
+    for (const GroupFail& g : group_fails) {
+        for (std::size_t site : g.sites) e.bind(site);
+        flush(g.dirty);
+        note_group_fail();
+        pc_plus(rax, 4 * g.i);
+        e.mov(m_pc, rax);
+        set_time(g.i);
+        exits.push_back({e.jmp(), g.i, 0, g.k});
+    }
     // Inline operations that need their handler after all: it runs, then
     // the checks after it, then back to where the inline form ends.
     for (const Cold& c : colds) {
@@ -2792,6 +2958,27 @@ bool R4000::jit_compile(Block& b) {
             if (c.fpu) test_usable(), exit_if(Cond::Ne, c.i + 1, 0);
             if (c.kernel) test_kernel(), exit_if(Cond::Be, c.i + 1, 0);
             if (c.trap_off) e.test8_imm(m_fcr31, 0x80), exit_if(Cond::Ne, c.i + 1, 0);
+            // Groups: look their pages up again.
+            std::vector<std::size_t> gone;
+            for (std::size_t k = 0; k < kJitGroups; ++k) {
+                const Known::Group& g = c.groups[k];
+                if (!g.base || g.last <= c.i) continue;
+                e.mov(rax, gpr_at(g.base));
+                if (g.first != g.moved) e.alu_imm(Alu::Add, rax, g.first - g.moved);
+                if (!addr64) e.movsxd(rax, rax);
+                if (g.align > 1) {
+                    e.test_imm(rax, g.align - 1);
+                    gone.push_back(e.jcc(Cond::Ne));
+                }
+                group_lookup(g, k, gone, gone);
+            }
+            if (!gone.empty()) {
+                const std::size_t held = e.jmp();
+                for (std::size_t site : gone) e.bind(site);
+                note_group_fail();
+                exits.push_back({e.jmp(), c.i + 1, 0, cur_k});
+                e.bind(held);
+            }
         }
         restore(c.loaded_after);  // as the inline path leaves them
         if (c.delay_slot && !c.to) e.mov(rax, m_pc);  // likewise (leave_delay_slot())

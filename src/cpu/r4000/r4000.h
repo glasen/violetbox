@@ -374,6 +374,8 @@ private:
         bool jit_addr64 = false;  // addressing mode the code was translated for
         bool jit_region = false;  // the code also runs other blocks of the page (see jit_region())
         bool hot = false;         // the head of a loop that keeps running: translated as a large region
+        bool no_groups = false;   // translated without access groups (see jit_groups_)
+        u16 group_fails = 0;      // times one did not hold
         DelayLoop delay;          // the block is a delay loop (never translated)
         JitRegion region;
         // The same for the other addressing mode, if the block runs in both.
@@ -803,6 +805,16 @@ private:
         u64 page = kNone, to_host = 0;
     };
     std::array<JitPage, kJitPages> jit_pages_{};
+    // Groups of accesses through one base register that lie in one page: the
+    // first looks the page up for all of them, and leaves the host address
+    // of its own here. If they turn out not to, the rest of the block is
+    // interpreted; a translation (of the block in `jit_group_fail_`'s slot)
+    // to which that keeps happening is made again without groups.
+    static constexpr unsigned kJitGroups = 4;
+    static constexpr u16 kMaxGroupFails = 500;
+    std::array<const u8*, kJitGroups> jit_groups_{};
+    Block* jit_group_fail_ = nullptr;
+    void jit_group_failed();
     // The operands (raw bits) and the instruction of the operation whose
     // Cause.I is pending (see kFcrLazyI).
     u64 fp_lazy_a_ = 0, fp_lazy_b_ = 0, fp_lazy_c_ = 0;
