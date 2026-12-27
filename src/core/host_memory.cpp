@@ -47,4 +47,21 @@ HostMemory::~HostMemory() {
 #endif
 }
 
+// Tables too small for a huge page of their own gain nothing.
+constexpr std::size_t kLargePageSize = 2u << 20;
+
+static std::align_val_t large_page_alignment(std::size_t size) {
+    return std::align_val_t{size >= kLargePageSize ? kLargePageSize : 64};
+}
+
+void* large_page_alloc(std::size_t size) {
+    void* p = ::operator new(size, large_page_alignment(size));
+#if !defined(_WIN32) && defined(MADV_HUGEPAGE)
+    if (size >= kLargePageSize) madvise(p, size & ~(kLargePageSize - 1), MADV_HUGEPAGE);
+#endif
+    return p;
+}
+
+void large_page_free(void* p, std::size_t size) { ::operator delete(p, large_page_alignment(size)); }
+
 }  // namespace sg

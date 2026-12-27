@@ -14,6 +14,7 @@
 #include <memory>
 #include <vector>
 
+#include "core/host_memory.h"
 #include "core/store_port.h"
 #include "core/types.h"
 
@@ -656,7 +657,7 @@ private:
                fast_[mode_][static_cast<unsigned>(Access::Fetch)][vp & (kFastEntries - 1)].tag == (vp | asid_tag_);
     }
     unsigned block_mask_ = (1u << opts_.block_bits) - 1;
-    std::vector<Block> blocks_;
+    std::vector<Block, LargePageAllocator<Block>> blocks_;
     // Where run_block() stopped inside a block at the end of a run.
     const u8* resume_host_ = nullptr;
     u32 resume_i_ = 0;
@@ -675,7 +676,7 @@ private:
         bool is_region = false;
         JitRegion region;
     };
-    std::vector<std::array<JitVictim, kJitVictims>> jit_victims_;
+    std::vector<std::array<JitVictim, kJitVictims>, LargePageAllocator<std::array<JitVictim, kJitVictims>>> jit_victims_;
     u32 jit_generation_ = 1;  // bumped whenever the code buffer is emptied
     u64 jit_compiles_ = 0, jit_reuses_ = 0;
     u64 code_page_writes_ = 0, jit_buffer_flushes_ = 0;  // pages of decoded code written; code buffers filled
@@ -723,7 +724,8 @@ private:
         u64 key = kNone;
         const u8* entry = nullptr;
     };
-    std::vector<JitLink> jit_links_[2] = {std::vector<JitLink>(1u << opts_.block_bits), std::vector<JitLink>(1u << opts_.block_bits)};
+    using JitLinks = std::vector<JitLink, LargePageAllocator<JitLink>>;
+    JitLinks jit_links_[2] = {JitLinks(1u << opts_.block_bits), JitLinks(1u << opts_.block_bits)};
     void jit_publish(const Block& b) {  // whenever a slot's host or code changes
         const std::size_t slot = static_cast<std::size_t>(&b - blocks_.data());
         for (const bool other : {false, true}) {

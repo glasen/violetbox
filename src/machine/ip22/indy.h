@@ -78,6 +78,10 @@ public:
     // Serial output from the Z85230: channel 0 = A, 1 = B.
     using SerialOutput = std::function<void(unsigned channel, u8 byte)>;
 
+    // (In huge pages: the CPU's soft TLBs are megabytes, looked up at random.)
+    static void* operator new(std::size_t size) { return large_page_alloc(size); }
+    static void operator delete(void* p, std::size_t size) { large_page_free(p, size); }
+
     explicit Indy(const IndyConfig& config);
     ~Indy();
 
