@@ -37,7 +37,9 @@ private:
     static constexpr std::size_t kAlign = 16;
     static constexpr std::size_t kLargePage = std::size_t{2} << 20;
     std::size_t size_ = 0, used_[2]{};
-    std::size_t hot_size() const { return size_ / 2 & ~(kLargePage - 1); }
+    // Two fifths: both areas then fill up at about the same time (x86-64: 70
+    // and 110 bytes for each guest instruction). All code goes when one does.
+    std::size_t hot_size() const { return size_ / 5 * 2 & ~(kLargePage - 1); }
     std::size_t begin(Area area) const { return area == kHot ? 0 : hot_size(); }
     std::size_t start(Area area) const { return (used_[area] + kAlign - 1) & ~(kAlign - 1); }
     // Linux: of each area, how much is in large pages, if they are to be had.
