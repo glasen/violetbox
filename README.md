@@ -38,8 +38,8 @@ Violetbox does not include any SGI software: you need a dump of the
 machine's boot PROM and, for IRIX, your own installation CDs (raw images of
 the discs).
 
-1. [Build it](#building) and start it once. It makes a `Violetbox` folder in
-   your Documents folder.
+1. [Build it](#building) and start it once. It makes the folder
+   `~/.local/share/violetbox`.
 2. Put your PROM dump in its `roms` folder, under any name. Violetbox
    recognises it and picks the right one for each machine.
 3. Open *Machine > Settings*: choose the machine, make a new NVRAM and a new
@@ -278,9 +278,9 @@ replace `dcsoRND` with `cso` in `/var/sysgen/master.d/kdsp_a2`, write the line
 
 ### The window
 
-Violetbox keeps its files in one folder, made on first start:
-`Violetbox` in your Documents folder (`~/Documents/Violetbox`). It holds `settings.ini`, the message log
-`violetbox.log`, and `roms`, `diskImages` and `nvram` folders for PROM
+Violetbox keeps its settings in `~/.config/violetbox/settings.ini` and its
+other files in `~/.local/share/violetbox` (or where `XDG_CONFIG_HOME` and
+`XDG_DATA_HOME` say): the message log `violetbox.log`, and `roms`, `diskImages` and `nvram` folders for PROM
 dumps, disk and CD-ROM images and NVRAM files, where the file choosers
 start. Started headless, it looks for PROMs in the same `roms` folder.
 

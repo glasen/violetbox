@@ -156,14 +156,14 @@ void apply_log_level(const std::string& level);
 // key is unknown or the value malformed.
 bool set_option(Settings& s, const std::string& key, const std::string& value, std::string& error);
 
-// The user's folder for Violetbox: the settings, the log, and roms,
-// diskImages and nvram folders for machine files: Violetbox in the
-// user's Documents folder. Empty if the home folder is unknown.
+// The user's folder for Violetbox: the log, and roms, diskImages and nvram
+// folders for machine files (~/.local/share/violetbox). Empty if the home
+// folder is unknown.
 std::string user_data_folder();
-// Makes the folder and its subfolders where they are missing.
-void make_user_data_folders();
-// A file in that folder, which is made if it is missing.
-std::string user_file(const std::string& name);
+// The settings (~/.config/violetbox/settings.ini) and the log; their folders,
+// and with the settings those for machine files, are made if they are missing.
+std::string user_settings_file();
+std::string user_log_file();
 
 // The settings file: one "key=value" per line, repeated keys for lists.
 bool load_settings(const std::string& path, Settings& s, std::string& error);

@@ -186,7 +186,7 @@ int main(int argc, char** argv) {
     // its messages were asked for (--log).
     std::string log_file;
     if (!options.headless && !options.foreground) {
-        log_file = sg::app::user_file("violetbox.log");
+        log_file = sg::app::user_log_file();
         if (sg::app::detach_from_terminal(argc, argv, log_file) == sg::app::Detach::Parent) return 0;
     }
 

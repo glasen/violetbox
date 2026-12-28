@@ -43,7 +43,7 @@ void set_light(QLabel* label, const QString& text, bool on, const char* colour) 
 
 MainWindow::MainWindow(Settings settings, const WindowOptions& options)
     : options_(options), settings_(std::move(settings)), emulation_(settings_), screen_(new ScreenWidget(emulation_)) {
-    settings_path_ = str(options.settings_file.empty() ? user_file("settings.ini") : options.settings_file);
+    settings_path_ = str(options.settings_file.empty() ? user_settings_file() : options.settings_file);
     setWindowTitle(kName);
     setCentralWidget(screen_);
     for (unsigned port = 0; port < 2; ++port)
@@ -491,7 +491,7 @@ int run_window(Settings settings, const WindowOptions& options, volatile std::si
     QApplication::setWindowIcon(QIcon(":/icon.png"));
     QApplication::setQuitOnLastWindowClosed(false);
     if (!options.power_on && options.settings_file.empty()) {
-        const std::string path = user_file("settings.ini");
+        const std::string path = user_settings_file();
         Settings saved;
         std::string error;
         if (!std::filesystem::exists(path)) settings = first_run_settings();

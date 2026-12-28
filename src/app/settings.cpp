@@ -435,37 +435,44 @@ bool set_option(Settings& s, const std::string& key, const std::string& v, std::
     return ok;
 }
 
-std::string user_data_folder() {
+namespace {
+
+// A folder of the desktop's (XDG) base directories; `standard` is below the home folder.
+std::string user_folder([[maybe_unused]] const char* variable, [[maybe_unused]] const char* standard) {
 #if defined(_WIN32)
-    PWSTR documents = nullptr;
+    PWSTR data = nullptr;
     std::string folder;
-    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &documents)))
-        folder = (std::filesystem::path(documents) / "Violetbox").string();
-    CoTaskMemFree(documents);
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &data)))
+        folder = (std::filesystem::path(data) / "violetbox").string();
+    CoTaskMemFree(data);
     return folder;
 #else
+    if (const char* set = std::getenv(variable); set && *set == '/') return (std::filesystem::path(set) / "violetbox").string();
     const char* home = std::getenv("HOME");
     if (!home || !*home) return {};
-    return (std::filesystem::path(home) / "Documents" / "Violetbox").string();
+    return (std::filesystem::path(home) / standard / "violetbox").string();
 #endif
 }
 
-void make_user_data_folders() {
-    const std::string base = user_data_folder();
-    if (base.empty()) return;
-    for (const char* sub : {"roms", "diskImages", "nvram"}) {
-        std::error_code ec;
-        std::filesystem::create_directories(std::filesystem::path(base) / sub, ec);
-        if (ec) SG_LOG(Warn, "settings", "cannot make %s/%s: %s", base.c_str(), sub, ec.message().c_str());
-    }
+std::string file_in(const std::string& folder, const char* name) {
+    if (folder.empty()) return name;
+    std::error_code ec;
+    std::filesystem::create_directories(folder, ec);
+    if (ec) SG_LOG(Warn, "settings", "cannot make %s: %s", folder.c_str(), ec.message().c_str());
+    return (std::filesystem::path(folder) / name).string();
 }
 
-std::string user_file(const std::string& name) {
-    const std::string base = user_data_folder();
-    if (base.empty()) return name;
-    make_user_data_folders();
-    return (std::filesystem::path(base) / name).string();
+}  // namespace
+
+std::string user_data_folder() { return user_folder("XDG_DATA_HOME", ".local/share"); }
+
+std::string user_settings_file() {
+    if (const std::string data = user_data_folder(); !data.empty())
+        for (const char* sub : {"roms", "diskImages", "nvram"}) file_in((std::filesystem::path(data) / sub).string(), "");
+    return file_in(user_folder("XDG_CONFIG_HOME", ".config"), "settings.ini");
 }
+
+std::string user_log_file() { return file_in(user_data_folder(), "violetbox.log"); }
 
 bool load_settings(const std::string& path, Settings& s, std::string& error) {
     std::ifstream f(path);

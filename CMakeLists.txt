@@ -182,7 +182,7 @@ add_library(sg_app STATIC
 target_link_libraries(sg_app PUBLIC sg_emu PRIVATE sg_warnings)
 target_compile_definitions(sg_app PRIVATE SG_VERSION="${SG_VERSION}")
 if(WIN32)
-  target_link_libraries(sg_app PRIVATE shell32 ole32)  # the Documents folder
+  target_link_libraries(sg_app PRIVATE shell32 ole32)  # the user's folder
 endif()
 
 add_executable(violetbox src/app/main.cpp)

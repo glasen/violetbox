@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Andy Taylor
+#include <array>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <string>
+#include <utility>
 
 #include "app/options.h"
 #include "app/proms.h"
@@ -520,3 +524,22 @@ TEST(options_describe_a_machine) {
     CHECK_STR(o.settings.disk, std::string("a.img"));
     std::filesystem::remove(path);
 }
+
+#if !defined(_WIN32)
+TEST(app_user_folders) {
+    const auto set = [](const char* name, const char* value) { value ? setenv(name, value, 1) : unsetenv(name); };
+    std::array<std::pair<const char*, std::optional<std::string>>, 3> before{{{"HOME", {}}, {"XDG_CONFIG_HOME", {}}, {"XDG_DATA_HOME", {}}}};
+    for (auto& [name, value] : before) if (const char* v = std::getenv(name)) value = v;
+    const std::string home = temp_path("sg_home_test");
+    std::filesystem::create_directory(home);
+    set("HOME", home.c_str()), set("XDG_CONFIG_HOME", nullptr), set("XDG_DATA_HOME", nullptr);
+    CHECK_STR(app::user_settings_file(), home + "/.config/violetbox/settings.ini");
+    CHECK_STR(app::user_log_file(), home + "/.local/share/violetbox/violetbox.log");
+    CHECK(std::filesystem::is_directory(home + "/.config/violetbox"));
+    CHECK(std::filesystem::is_directory(home + "/.local/share/violetbox/roms"));
+    set("XDG_DATA_HOME", (home + "/data").c_str());
+    CHECK_STR(app::user_data_folder(), home + "/data/violetbox");
+    for (const auto& [name, value] : before) set(name, value ? value->c_str() : nullptr);
+    std::filesystem::remove_all(home);
+}
+#endif
