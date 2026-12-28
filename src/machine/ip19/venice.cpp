@@ -211,6 +211,8 @@ bool Venice::window_read(u32 off, unsigned size, u64& v) {
     v = it == regs_.end() ? 0 : it->second;
     if (off == kVideo + 0xA630 * 8) v = 0xF;  // the display board's four programmable chips are loaded
     if (off == kVideo + 0xA430 * 8) v = 0x8;  // and the fifth
+    if (off == kVideo + 0xA130 * 8) v = 0x0;  // four raster memory boards (a bit is 0 for each)
+    if (off == kVideo + 0xA230 * 8) v = 0xF;  // and the terminators are right
     trace("r", off, size, v);
     return true;
 }

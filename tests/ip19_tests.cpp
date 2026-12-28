@@ -255,6 +255,15 @@ TEST(ip19_venice_chip_number) {
     CHECK_EQ(id, 0x01808057u);
 }
 
+TEST(ip19_venice_raster_boards) {
+    Board b;
+    u64 present = 1, terminated = 0;
+    b.venice.window_read(0x850980, 4, present);  // (a bit is 0 for each board)
+    b.venice.window_read(0x851180, 4, terminated);
+    CHECK_EQ(present & 15, 0u);
+    CHECK_EQ(terminated & 15, 15u);
+}
+
 TEST(ip19_venice_boxes_and_clipping) {
     Board b;
     b.context(3, 0);
