@@ -209,12 +209,18 @@ void VeniceGl::draw_pixels() {
         if (image_.format == kDepth) return {decode(take(pixels_, bit, image_.size[0]), image_.type, image_.size[0]) * transfer_.depth_scale + transfer_.depth_bias, 0, 0, 0};
         return transferred(image_(pixels_, bit));
     };
+    // Small ones go to the card, for large ones the picture comes here.
+    const float top = s_.raster[1] + zoom_[1] * static_cast<float>(image_.height);
+    const bool spans = image_.format != kStencil && std::abs(zoom_[0] * zoom_[1]) * static_cast<float>(image_.width) * static_cast<float>(image_.height) < 8192 && spans_begin();
+    const auto row_of = [](float v) { return static_cast<int>(std::floor(std::clamp(v, -8192.0f, 8192.0f))); };
+    if (!spans) to_host(row_of(std::min(s_.raster[1], top)) - 1, row_of(std::max(s_.raster[1], top)) + 2, image_.format == kStencil);
     int last_i = -1, last_j = -1;
     Vec c{};
     spread(static_cast<int>(image_.width), static_cast<int>(image_.height), [&](int x, int y, int i, int j) {
         if (i != last_i || j != last_j) c = value(last_i = i, last_j = j);
         draw_value(x, y, image_.format, c);
     });
+    spans_end();
     ++planes_.changes;
 }
 
@@ -225,15 +231,27 @@ const std::vector<u32>& VeniceGl::read_plane() const {
     return planes_.color[back ? front ^ 1 : front];
 }
 
+u32 VeniceGl::read_pixel(std::size_t at) const {
+    const auto& plane = read_plane();
+    const int row = static_cast<int>(at) / VenicePlanes::kWidth;
+    planes_.host(&plane == &planes_.color[1], row, row + 1, false);
+    return plane[at];
+}
+
 VeniceGl::Vec VeniceGl::fetch(int x, int y, u32 format) const {
     const auto at = place_of(x, y);
     if (!at) return {};
+    const int row = static_cast<int>(*at) / VenicePlanes::kWidth;
     switch (format) {
-        case kDepth: return {planes_.depth[*at] * transfer_.depth_scale + transfer_.depth_bias, 0, 0, 0};
-        case kStencil: return {transferred_index(planes_.stencil[*at], true), 0, 0, 0};
+        case kDepth:
+            planes_.host(2, row, row + 1, false);
+            return {planes_.depth[*at] * transfer_.depth_scale + transfer_.depth_bias, 0, 0, 0};
+        case kStencil:
+            planes_.host(3, row, row + 1, false);
+            return {transferred_index(planes_.stencil[*at], true), 0, 0, 0};
         default: break;
     }
-    const u32 pixel = read_plane()[*at];
+    const u32 pixel = read_pixel(*at);
     if (indexed()) return format == kIndex ? Vec{transferred_index(static_cast<float>(pixel), false), 0, 0, 1} : from_index(static_cast<float>(pixel));
     return transferred(unpack_color(pixel));
 }
@@ -264,7 +282,7 @@ std::vector<u32> VeniceGl::read_pixels(u32 width, u32 height, int x, int y) cons
 std::vector<u32> VeniceGl::read_shorts(u32 count, u32 width, int x, int y) const {
     std::vector<u32> out((std::min(count, 1u << 22) + 1) / 2);
     for (u32 i = 0; i < std::min(count, 1u << 22); ++i)
-        if (const auto at = place_of(x + static_cast<int>(i % width), y + static_cast<int>(i / width))) out[i / 2] |= (read_plane()[*at] & 0xFFFF) << (i & 1 ? 0 : 16);
+        if (const auto at = place_of(x + static_cast<int>(i % width), y + static_cast<int>(i / width))) out[i / 2] |= (read_pixel(*at) & 0xFFFF) << (i & 1 ? 0 : 16);
     return out;
 }
 
@@ -319,7 +337,7 @@ bool VeniceGl::iris_pixels(u32 cmd, std::span<const u32> w) {
             if (cmd == 0x154) for (const u32 v : read_shorts(count, count, x, y)) out.push_back(v);
             else for (u32 i = 0; i < count; ++i) {
                 const auto at = place_of(x + static_cast<int>(i), y);
-                out.push_back(at ? read_plane()[*at] : 0);
+                out.push_back(at ? read_pixel(*at) : 0);
             }
             s_.raster[0] += static_cast<float>(count);
             answer_(out);
@@ -337,7 +355,12 @@ void VeniceGl::copy_pixels(int width, int height, int x, int y) {
     std::vector<Vec> box;
     box.reserve(static_cast<std::size_t>(width) * static_cast<std::size_t>(height));
     for (int j = 0; j < height; ++j) for (int i = 0; i < width; ++i) box.push_back(fetch(x + i, y + j, format));
+    const float top = s_.raster[1] + zoom_[1] * static_cast<float>(height);
+    const bool spans = format != kStencil && std::abs(zoom_[0] * zoom_[1]) * static_cast<float>(width) * static_cast<float>(height) < 8192 && spans_begin();
+    const auto row_of = [](float v) { return static_cast<int>(std::floor(std::clamp(v, -8192.0f, 8192.0f))); };
+    if (!spans) to_host(row_of(std::min(s_.raster[1], top)) - 1, row_of(std::max(s_.raster[1], top)) + 2, format == kStencil);
     spread(width, height, [&](int px, int py, int i, int j) { draw_value(px, py, format, box[static_cast<std::size_t>(j * width + i)]); });
+    spans_end();
     ++planes_.changes;
 }
 

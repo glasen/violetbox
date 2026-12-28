@@ -107,6 +107,11 @@ void Venice::add_context() {
     context_ = static_cast<u32>(contexts_.size() - 1);
 }
 
+bool Venice::use_gpu(std::string& error) {
+    raster_.planes_gl.gpu = VeniceGpu::create(raster_.planes_gl, error);
+    return raster_.planes_gl.gpu != nullptr;
+}
+
 void Venice::feed(std::span<const u32> words) {
     if (words.size() > feed_words_) feed_full_ = true;
     words = words.first(std::min<std::size_t>(words.size(), feed_words_));

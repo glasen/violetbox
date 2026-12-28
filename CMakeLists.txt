@@ -75,6 +75,8 @@ add_library(sg_emu STATIC
   src/machine/ip19/venice.cpp
   src/machine/ip19/venice_gl.cpp
   src/machine/ip19/venice_iris.cpp
+  src/machine/ip19/venice_gl_gpu.cpp
+  src/machine/ip19/venice_gpu.cpp
   src/machine/ip19/venice_modes.cpp
   src/machine/ip19/venice_pixels.cpp
   src/machine/ip19/venice_raster.cpp
@@ -124,26 +126,29 @@ if(SG_WITH_SLIRP)
   endif()
 endif()
 
-# IMPACT's GL drawing on the host's graphics card (optional): Vulkan, and
+# IMPACT's and RealityEngine2's drawing on the host's graphics card (optional): Vulkan, and
 # glslc to compile its shaders into the program
 option(SG_WITH_VULKAN "Build drawing on the host's graphics card with Vulkan" ON)
 if(SG_WITH_VULKAN)
   find_package(Vulkan QUIET)
   find_program(SG_GLSLC glslc)
   if(Vulkan_FOUND AND SG_GLSLC)
-    set(SG_SHADER_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/machine/ip22/gpu)
     set(SG_SHADER_OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/shaders)
-    file(MAKE_DIRECTORY ${SG_SHADER_OUTPUT})
-    foreach(shader small large draw)
-      add_custom_command(OUTPUT ${SG_SHADER_OUTPUT}/${shader}.spv.inc
-        COMMAND ${SG_GLSLC} -O --target-env=vulkan1.2 -mfmt=c -I${SG_SHADER_SOURCES}
-                ${SG_SHADER_SOURCES}/${shader}.comp -o ${SG_SHADER_OUTPUT}/${shader}.spv.inc
-        DEPENDS ${SG_SHADER_SOURCES}/${shader}.comp ${SG_SHADER_SOURCES}/common.glsl ${SG_SHADER_SOURCES}/layout.h
-        COMMENT "Compiling shader ${shader}.comp"
-        VERBATIM)
-      target_sources(sg_emu PRIVATE ${SG_SHADER_OUTPUT}/${shader}.spv.inc)
+    foreach(board ip22 ip19)
+      set(SG_SHADER_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/machine/${board}/gpu)
+      file(MAKE_DIRECTORY ${SG_SHADER_OUTPUT}/${board})
+      foreach(shader small large draw)
+        add_custom_command(OUTPUT ${SG_SHADER_OUTPUT}/${board}/${shader}.spv.inc
+          COMMAND ${SG_GLSLC} -O --target-env=vulkan1.2 -mfmt=c -I${SG_SHADER_SOURCES}
+                  ${SG_SHADER_SOURCES}/${shader}.comp -o ${SG_SHADER_OUTPUT}/${board}/${shader}.spv.inc
+          DEPENDS ${SG_SHADER_SOURCES}/${shader}.comp ${SG_SHADER_SOURCES}/common.glsl ${SG_SHADER_SOURCES}/layout.h
+          COMMENT "Compiling shader ${board}/${shader}.comp"
+          VERBATIM)
+        target_sources(sg_emu PRIVATE ${SG_SHADER_OUTPUT}/${board}/${shader}.spv.inc)
+      endforeach()
     endforeach()
     target_include_directories(sg_emu PRIVATE ${SG_SHADER_OUTPUT})
+    target_sources(sg_emu PRIVATE src/core/vulkan_card.cpp)
     target_compile_definitions(sg_emu PRIVATE SG_HAVE_VULKAN=1)
     target_link_libraries(sg_emu PUBLIC Vulkan::Vulkan)
   else()

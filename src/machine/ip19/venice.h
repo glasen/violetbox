@@ -36,6 +36,9 @@ public:
     bool window_read(u32 off, unsigned size, u64& v);
     bool window_write(u32 off, unsigned size, u64 v);
 
+    // Lets the host's graphics card draw; false, with the reason, if there is none that can.
+    bool use_gpu(std::string& error);
+
     VeniceRaster& raster() { return raster_; }
     const VeniceRaster& raster() const { return raster_; }
 

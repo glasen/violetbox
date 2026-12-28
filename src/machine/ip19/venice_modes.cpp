@@ -132,6 +132,11 @@ void VeniceGl::accumulate(u32 what, float value) {
     auto& sums = planes_.accumulation;
     if (sums.empty()) sums.resize(planes_.window.size());
     target_changed();
+    if (planes_.gpu) {
+        const int bottom = VenicePlanes::kHeight - window_y_;
+        if (what == 0x100 || what == 0x101) planes_.host(&read_plane() == &planes_.color[1], bottom - y2_, bottom - y1_, false);
+        if (what == 0x102) to_host(y1_, y2_);
+    }
     const auto& source = read_plane();
     for (int y = y1_; y < y2_; ++y)
         for (int x = x1_; x < x2_; ++x) {
@@ -167,6 +172,7 @@ void VeniceGl::accumulate(u32 what, float value) {
 
 void VeniceGl::smooth_point(const Vertex& v, const Vec& color) {
     const float radius = std::max(s_.point_size, 1.0f) / 2;
+    if (!spans_begin()) to_host(static_cast<int>(std::floor(v.y - radius - 1)), static_cast<int>(v.y + radius + 1) + 1);
     for (int y = static_cast<int>(std::floor(v.y - radius - 1)); y <= static_cast<int>(v.y + radius + 1); ++y)
         for (int x = static_cast<int>(std::floor(v.x - radius - 1)); x <= static_cast<int>(v.x + radius + 1); ++x) {
             const float covered = std::min(radius + 0.5f - std::hypot(static_cast<float>(x) + 0.5f - v.x, static_cast<float>(y) + 0.5f - v.y), 1.0f);
@@ -175,6 +181,7 @@ void VeniceGl::smooth_point(const Vertex& v, const Vec& color) {
             c[3] *= covered;
             fragment(x, y, v.z, c.data(), std::abs(v.eye[2]));
         }
+    spans_end();
 }
 
 // The color at every pixel comes from shade(t, color), with t from 0 at a to 1 at b.
@@ -185,6 +192,7 @@ void VeniceGl::smooth_segment(const Vertex& a, const Vertex& b, const std::funct
     const bool steep = std::abs(dy) > std::abs(dx);
     const float reach = (half + 1) / std::max(std::abs(steep ? uy : ux), 0.5f);
     const float from = steep ? a.y : a.x, to = steep ? b.y : b.x;
+    if (!spans_begin()) to_host(static_cast<int>(std::floor(std::min(a.y, b.y) - reach)) - 2, static_cast<int>(std::max(a.y, b.y) + reach) + 3);
     const int step = to >= from ? 1 : -1;
     const int first = static_cast<int>(std::floor(from)) - step, last = static_cast<int>(std::floor(to)) + 2 * step;
     for (int at = first; at != last; at += step) {
@@ -205,6 +213,7 @@ void VeniceGl::smooth_segment(const Vertex& a, const Vertex& b, const std::funct
             fragment(x, y, a.z + (b.z - a.z) * exact, c, std::abs(a.eye[2] + (b.eye[2] - a.eye[2]) * exact));
         }
     }
+    spans_end();
     stipple_at_ += static_cast<unsigned>(std::abs(to - from));
 }
 
@@ -239,6 +248,7 @@ void VeniceGl::smooth_polygon(std::span<const Vertex> v, float offset) {
         for (unsigned i = 0; i < 4; ++i) t[i] = v[0].tex[i] * v[0].q * w.a + v[w.corner].tex[i] * v[w.corner].q * w.b + v[w.corner + 1].tex[i] * v[w.corner + 1].q * w.c;
         return std::array<float, 3>{t[0] / t[3], t[1] / t[3], t[2] / t[3]};
     };
+    if (!spans_begin()) to_host(cell(low), cell(high) + 1);
     for (int y = std::max(y1_, cell(low)); y < std::min(y2_, cell(high) + 1); ++y)
         for (int x = std::max(x1_, cell(left)); x < std::min(x2_, cell(right) + 1); ++x) {
             if (s_.stipple_polygons && !(s_.polygon_pattern[static_cast<std::size_t>(y & 31)] >> (31 - (x & 31)) & 1)) continue;
@@ -263,6 +273,7 @@ void VeniceGl::smooth_polygon(std::span<const Vertex> v, float offset) {
             color[3] *= static_cast<float>(covered) / 16;
             fragment(x, y, a.z * w.a + b.z * w.b + c.z * w.c + offset, color, std::abs(a.eye[2] * w.a + b.eye[2] * w.b + c.eye[2] * w.c));
         }
+    spans_end();
 }
 
 // ---- Commands ----

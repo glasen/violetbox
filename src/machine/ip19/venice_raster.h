@@ -79,6 +79,7 @@ private:
     void letter(std::span<const u32> words);
     void clip_changed() { limits_ = ctx_.clip.cut(extra_clip_).cut(Box{}); }
 
+    void host(int y1, int y2, bool write) const { if (!ctx_.layer) planes_gl.host(0, y1, y2, write); }  // before rows of these are used
     std::vector<u32>& planes() { return ctx_.layer ? overlays_[ctx_.layer - 1] : planes_gl.color[0]; }
     const std::vector<u32>& planes() const { return ctx_.layer ? overlays_[ctx_.layer - 1] : planes_gl.color[0]; }
 

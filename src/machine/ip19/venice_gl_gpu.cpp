@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// RealityEngine2: primitives handed to the host's graphics card
+// (venice_gpu.h). Here they are only described; gpu/draw.comp does with them
+// what venice_gl.cpp does.
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+#include "core/log.h"
+#include "machine/ip19/venice_gl.h"
+
+namespace sg::ip19 {
+
+void VenicePlanes::windows_changing(int y1, int y2) {
+    for (int c = y1 / kChunk; c * kChunk < y2; ++c) {
+        if (gpu) gpu->windows_changing(static_cast<unsigned>(c));
+        ids_known_[static_cast<unsigned>(c)] = false;
+    }
+}
+
+// Only rows with a window that shows the buffer have to come here.
+void VenicePlanes::show() const {
+    if (!gpu) return;
+    std::array<std::bitset<256>, 2> in;
+    for (unsigned id = 0; id < 256; ++id) in[shown[id] & 1].set(id);
+    std::vector<std::pair<unsigned, unsigned>> wanted;
+    for (unsigned c = 0; c < VeniceGpu::kChunks; ++c) {
+        if (!ids_known_[c]) {
+            constexpr std::size_t kSize = std::size_t{kWidth} * kChunk;
+            ids_[c].reset();
+            for (std::size_t i = c * kSize; i < (c + 1) * kSize; ++i) ids_[c].set(window[i]);
+            ids_known_[c] = true;
+        }
+        for (unsigned b = 0; b < 2; ++b) if (gpu->on_card(b, c) && (ids_[c] & in[b]).any()) wanted.emplace_back(b, c);
+    }
+    gpu->fetch(wanted);
+}
+
+VeniceGpu* VeniceGl::card() {
+    if (planes_.gpu && planes_.gpu->failed()) {
+        SG_LOG(Error, "venice", "the graphics card (%s) stopped answering: drawing on the processor from here on", planes_.gpu->device().c_str());
+        planes_.gpu.reset();
+    }
+    return planes_.gpu.get();
+}
+
+// What a fragment can need or change
+u32 VeniceGl::card_planes() const { return card_state_.targets | (s_.depth_test ? 4u : 0) | (s_.stencil_test ? 8u : 0); }
+
+bool VeniceGl::card_state(VeniceGpu& gpu) {
+    target_changed();
+    u32 targets = 0;
+    for (unsigned t = 0; t < target_count_; ++t) targets |= targets_[t] == &planes_.color[1] ? 2u : 1u;
+    if (!card_stale_ && targets == card_state_.targets && indexed() == ((card_state_.flags & gpu::kIndex) != 0) && card_forgotten_ == gpu.forgotten())
+        return card_usable_;
+    gpu::State o{};
+    const auto on = [&](bool set, u32 flag) { if (set) o.flags |= flag; };
+    on(s_.fog, gpu::kFog), on(s_.alpha_test, gpu::kAlphaTest), on(s_.depth_test, gpu::kDepthTest), on(s_.depth_write, gpu::kDepthWrite);
+    on(s_.stencil_test, gpu::kStencil), on(s_.blend, gpu::kBlend), on(s_.logic, gpu::kLogic), on(indexed(), gpu::kIndex);
+    on(s_.stipple_polygons, gpu::kStipple);
+    o.window = window_id_ & 0xFF, o.targets = targets;
+    o.ox = window_x_, o.oy = VenicePlanes::kHeight - 1 - window_y_;
+    o.mask = indexed() ? s_.index_mask : s_.color_mask;
+    o.alpha_func = s_.alpha_func, o.alpha_ref = s_.alpha_ref, o.depth_func = s_.depth_func;
+    o.st_func = s_.stencil_func, o.st_ref = s_.stencil_ref, o.st_mask = s_.stencil_mask, o.st_write = s_.stencil_write;
+    std::copy(s_.stencil_ops.begin(), s_.stencil_ops.end(), o.st_ops);
+    o.blend_src = s_.blend_source, o.blend_dst = s_.blend_dest, o.blend_eq = s_.blend_equation, o.logic_op = s_.logic_op;
+    std::copy(s_.blend_color.begin(), s_.blend_color.end(), o.blend_colour);
+    o.fog_mode = s_.fog_mode, o.fog_density = s_.fog_density, o.fog_start = s_.fog_start, o.fog_end = s_.fog_end;
+    std::copy_n(s_.fog_color.begin(), 3, o.fog_colour);
+    if (s_.stipple_polygons) std::copy(s_.polygon_pattern.begin(), s_.polygon_pattern.end(), o.stipple);
+    card_usable_ = true;
+    if (textured()) {
+        const auto& t = texture_;
+        on(true, gpu::kTex), on(t.clamp[0], gpu::kClampS), on(t.clamp[1], gpu::kClampT), on(t.clamp[2], gpu::kClampR);
+        on(t.mag_linear, gpu::kMagLinear), on(t.levels, gpu::kMipmaps), on(t.alpha_kept, gpu::kAlphaKept);
+        o.min_filter = t.min_filter, o.environment = t.environment;
+        std::copy_n(t.color.begin(), 3, o.env_colour);
+        o.levels = static_cast<u32>(std::min<std::size_t>(t.images.size(), gpu::kLevels));
+        for (u32 l = 0; l < o.levels; ++l)
+            o.tw[l] = static_cast<u32>(t.images[l]->width), o.th[l] = static_cast<u32>(t.images[l]->height), o.td[l] = static_cast<u32>(t.images[l]->depth);
+        card_usable_ = gpu.textures(std::span(t.images).first(o.levels), o.tat);
+    }
+    card_forgotten_ = gpu.forgotten();
+    card_stale_ = false;
+    if (std::memcmp(&o, &card_state_, sizeof o) == 0) return card_usable_;
+    card_state_ = o;
+    card_batch_ = 0;
+    return card_usable_;
+}
+
+bool VeniceGl::card_add(gpu::Item& item, int x1, int y1, int x2, int y2, u32 planes, double work, unsigned span) {
+    VeniceGpu* const gpu = card();
+    if (!gpu || !card_state(*gpu)) return false;
+    if (planes == kFragments) planes = card_planes();
+    x1 = std::max(x1, x1_), y1 = std::max(y1, y1_), x2 = std::min(x2, x2_), y2 = std::min(y2, y2_);
+    if (x1 >= x2 || y1 >= y2 || !planes) return true;
+    const u64 batch = gpu->begin(span);
+    if (card_batch_ != batch) card_batch_ = batch, card_index_ = gpu->add_state(card_state_);
+    item.state = card_index_;
+    item.xa = card_state_.ox + x1, item.xb = card_state_.ox + x2 - 1;
+    item.ya = card_state_.oy - (y2 - 1), item.yb = card_state_.oy - y1;
+    if (span) std::memcpy(gpu->span(span, item.ref[0]), span_.data(), span_.size() * sizeof(float));
+    gpu->add(item, planes, work);
+    return true;
+}
+
+bool VeniceGl::card_line(const Vertex& a, const Vertex& b, bool steep, int first, int last, int step, int width) {
+    VeniceGpu* const gpu = card();
+    if (!gpu || !card_state(*gpu) || std::abs(last) > 16384 || std::abs(first) > 16384 || width > 1024) return false;
+    if (first == last) return true;
+    const float from = steep ? a.y : a.x, to = steep ? b.y : b.x, across = steep ? a.x : a.y, end = steep ? b.x : b.y;
+    gpu::Item t{};
+    t.kind = gpu::kLine;
+    t.at[0] = first, t.at[1] = last;
+    t.dx[0] = step, t.dx[1] = width, t.dx[2] = steep;
+    t.ref[0] = static_cast<int>(stipple_at_);
+    t.ref[1] = static_cast<int>(s_.stipple_lines ? (s_.line_pattern & 0xFFFF) | std::clamp(s_.line_factor, 1u, 0x7FFFu) << 16 : 0x1FFFF);
+    t.scale = std::abs(to - from);
+    t.offset = to != from ? (end - across) / (to - from) : 0;
+    t.f[0] = from, t.f[1] = across, t.f[2] = end - across;
+    for (unsigned i = 0; i < 4; ++i) {
+        t.c[i] = a.color[i], t.c[4 + i] = b.color[i] - a.color[i];
+        t.tex[i] = a.tex[i] * a.q, t.tex[4 + i] = b.tex[i] * b.q - a.tex[i] * a.q;
+    }
+    t.z[0] = a.z, t.z[1] = b.z - a.z;
+    t.eye[0] = a.eye[2], t.eye[1] = b.eye[2] - a.eye[2];
+    const int low = std::min(first, last - step), high = std::max(first, last - step) + 1;
+    const auto cell = [](float v) { return static_cast<int>(std::floor(std::clamp(v, -16384.0f, 16384.0f))); };
+    const int near = cell(std::min(across, end)) - width - 1, far = cell(std::max(across, end)) + width + 2;
+    const double work = static_cast<double>(high - low) * width;
+    return steep ? card_add(t, near, low, far, high, kFragments, work) : card_add(t, low, near, high, far, kFragments, work);
+}
+
+bool VeniceGl::card_box(int x, int y, int size, float z, const Vec& color, float distance) {
+    VeniceGpu* const gpu = card();
+    if (!gpu || !card_state(*gpu)) return false;
+    gpu::Item t{};
+    t.kind = gpu::kBox;
+    std::copy(color.begin(), color.end(), t.c);
+    t.z[0] = z, t.eye[0] = distance;
+    return card_add(t, x, y, x + size, y + size, kFragments, static_cast<double>(size) * size);
+}
+
+bool VeniceGl::card_clear(u32 mask, u32 color) {
+    VeniceGpu* const gpu = card();
+    if (!gpu || !card_state(*gpu)) return false;
+    gpu::Item t{};
+    t.kind = gpu::kClear;
+    const u32 which = (mask & 0x4000 ? 1u : 0) | ((mask & 0x100) && s_.depth_write ? 2u : 0) | (mask & 0x400 ? 4u : 0);
+    t.at[0] = static_cast<int>(color), t.at[1] = static_cast<int>(which), t.at[2] = static_cast<int>(s_.clear_stencil);
+    t.z[0] = s_.clear_depth;
+    const u32 planes = (which & 1 ? card_state_.targets : 0) | (which & 2 ? 4u : 0) | (which & 4 ? 8u : 0);
+    return card_add(t, x1_, y1_, x2_, y2_, planes, static_cast<double>(std::max(0, x2_ - x1_)) * std::max(0, y2_ - y1_));
+}
+
+void VeniceGl::to_host(int y1, int y2, bool stencil) {
+    if (!planes_.gpu) return;
+    y1 = std::max(y1, y1_), y2 = std::min(y2, y2_);
+    if (y1 >= y2) return;
+    const int top = VenicePlanes::kHeight - (window_y_ + y2), bottom = VenicePlanes::kHeight - (window_y_ + y1);
+    for (unsigned t = 0; t < target_count_; ++t) planes_.host(targets_[t] == &planes_.color[1], top, bottom, true);
+    if (s_.depth_test) planes_.host(2, top, bottom, true);
+    if (s_.stencil_test || stencil) planes_.host(3, top, bottom, true);
+}
+
+bool VeniceGl::spans_begin() {
+    VeniceGpu* const gpu = card();
+    span_.clear();
+    return spanning_ = gpu && card_state(*gpu);
+}
+
+void VeniceGl::spans_end() {
+    if (spanning_) span_flush();
+    spanning_ = false;
+}
+
+void VeniceGl::span_flush() {
+    if (span_.empty()) return;
+    gpu::Item t{};
+    t.kind = gpu::kSpan;
+    const int n = static_cast<int>(span_.size() / gpu::kSpanWords);
+    card_add(t, span_x_, span_y_, span_x_ + n, span_y_ + 1, kFragments, n, static_cast<unsigned>(n));
+    span_.clear();
+}
+
+}  // namespace sg::ip19

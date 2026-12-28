@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // OpenGL on RealityEngine2. The library sends its calls nearly unchanged: one
 // command a call, with GL's own enums and floats. The board transforms, lights,
-// clips and draws. Here all of that is done in software.
+// clips and draws. Here all of that is done in software, or the drawing by the
+// host's graphics card (venice_gpu.h).
 #pragma once
 
 #include <array>
+#include <bitset>
 #include <functional>
 #include <map>
 #include <memory>
@@ -13,6 +15,7 @@
 #include <vector>
 
 #include "core/types.h"
+#include "machine/ip19/venice_gpu.h"
 
 namespace sg::ip19 {
 
@@ -35,6 +38,22 @@ struct VenicePlanes {
     std::array<bool, 256> indexed{};  // per window ID: the buffers hold colour map indices
     u64 changes = 0;
     std::map<u32, std::shared_ptr<const VeniceTexels>> textures;  // by address; bit 20 is the bank
+
+    // With the host's graphics card the newest pixels can be there. Before rows (from the top, y2 exclusive) of a plane
+    // are read or written here: 0 and 1 the colour buffers, 2 depth, 3 stencil.
+    void host(unsigned plane, int y1, int y2, bool write) const {
+        if (!gpu) return;
+        for (int c = y1 / kChunk; c * kChunk < y2; ++c) gpu->host(plane, static_cast<unsigned>(c), write);
+    }
+    void windows_changing(int y1, int y2);  // before rows of `window` are written
+    void show() const;                      // before the picture is made
+    std::unique_ptr<VeniceGpu> gpu;         // null: everything is drawn here
+
+private:
+    static constexpr int kChunk = static_cast<int>(VeniceGpu::kChunkRows);
+    // Which window IDs each stretch of rows has
+    mutable std::array<std::bitset<256>, VeniceGpu::kChunks> ids_;
+    mutable std::array<bool, VeniceGpu::kChunks> ids_known_{};
 };
 
 class VeniceGl {
@@ -156,6 +175,7 @@ private:
     void write_stencil(int x, int y, u32 value);
     std::optional<std::size_t> place_of(int x, int y) const;
     const std::vector<u32>& read_plane() const;
+    u32 read_pixel(std::size_t at) const;  // of that
     Vec fetch(int x, int y, u32 format) const;
     Vec transferred(Vec c) const;
     float transferred_index(float index, bool stencil) const;
@@ -213,6 +233,20 @@ private:
     void segment(const Vertex& a, const Vertex& b);
     void fragment(int x, int y, float z, const float* color, float fog);
     void clear(u32 mask);
+
+    // Drawing on the host's graphics card, in venice_gl_gpu.cpp. What returns false has to be drawn here.
+    VeniceGpu* card();
+    bool card_state(VeniceGpu& gpu);
+    bool card_add(gpu::Item& item, int x1, int y1, int x2, int y2, u32 planes, double work, unsigned span = 0);  // in the window
+    static constexpr u32 kFragments = ~0u;  // the planes that the state needs
+    u32 card_planes() const;
+    bool card_line(const Vertex& a, const Vertex& b, bool steep, int first, int last, int step, int width);
+    bool card_box(int x, int y, int size, float z, const Vec& color, float distance);
+    bool card_clear(u32 mask, u32 color);
+    void to_host(int y1, int y2, bool stencil = false);  // rows of the window that are drawn here
+    bool spans_begin();  // from here on fragments go to the card, neighbours together
+    void spans_end();
+    void span_flush();
     void bitmap(std::span<const u32> rows);
     void get(u32 what);
     void bind(std::span<const u32> words, bool levels);
@@ -246,6 +280,13 @@ private:
     unsigned target_count_ = 0;
     bool indexed() const { return planes_.indexed[window_id_ & 0xFF]; }
     bool textured() const { return texture_.on && !indexed() && !texture_.images.empty(); }
+
+    gpu::State card_state_{};
+    bool card_stale_ = true, card_usable_ = false, spanning_ = false;
+    u64 card_batch_ = 0, card_forgotten_ = 0;
+    u32 card_index_ = 0;
+    std::vector<float> span_;
+    int span_x_ = 0, span_y_ = 0;
 
     int primitive_ = -1;
     unsigned count_ = 0;

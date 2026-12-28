@@ -103,6 +103,7 @@ VeniceGl::VeniceGl(VenicePlanes& planes, std::function<void(std::span<const u32>
 void VeniceGl::set_window(int x, int y, int w, int h, u32 id) {
     window_x_ = x, window_y_ = y, window_w_ = w, window_h_ = h, window_id_ = id;
     limits_changed();
+    card_stale_ = true;
 }
 
 void VeniceGl::limits_changed() {
@@ -761,6 +762,8 @@ void VeniceGl::point(const Vertex& v) {
     Vec color = v.color;
     if (textured()) texture({v.tex[0] / v.tex[3], v.tex[1] / v.tex[3], v.tex[2] / v.tex[3]}, 0, color.data());
     if (s_.smooth_points) return smooth_point(v, color);
+    if (card_box(x, y, size, v.z, color, std::abs(v.eye[2]))) return;
+    to_host(y, y + size);
     for (int j = 0; j < size; ++j) for (int i = 0; i < size; ++i) fragment(x + i, y + j, v.z, color.data(), std::abs(v.eye[2]));
 }
 
@@ -791,6 +794,11 @@ void VeniceGl::segment(const Vertex& a, const Vertex& b) {
             if (with_texture) texture(texture_at(t), 0, c);
         });
     }
+    if (card_line(a, b, steep, first, last, step, width)) {
+        stipple_at_ += static_cast<unsigned>(std::abs(last - first));
+        return;
+    }
+    to_host(static_cast<int>(std::floor(std::min(a.y, b.y))) - width - 1, static_cast<int>(std::floor(std::max(a.y, b.y))) + width + 2);
     for (int at = first; at != last; at += step, ++stipple_at_) {
         if (s_.stipple_lines && !(s_.line_pattern >> (stipple_at_ / std::max(1u, s_.line_factor) & 15) & 1)) continue;
         const float t = length > 0 ? std::clamp(std::abs(static_cast<float>(at) + 0.5f - from) / length, 0.0f, 1.0f) : 0;
@@ -849,6 +857,24 @@ void VeniceGl::triangle(const Vertex& a, const Vertex& b0, const Vertex& c0, flo
                         (z * static_cast<float>(bx - ax) - y * static_cast<float>(cx - ax)) * scale * 16};
         }
     }
+    if (card() && std::max({ax, bx, cx}) - std::min({ax, bx, cx}) < 32000 && std::max({ay, by, cy}) - std::min({ay, by, cy}) < 32000) {
+        gpu::Item t{};
+        t.kind = gpu::kTriangle;
+        const std::array<Edge, 3> edges{ea, eb, ec};
+        for (unsigned i = 0; i < 3; ++i) {  // (the card counts rows downwards)
+            t.at[i] = static_cast<int>(edges[i].at + edges[i].dy * (y2 - 1 - y1));
+            t.dx[i] = static_cast<int>(edges[i].dx), t.dy[i] = static_cast<int>(-edges[i].dy);
+        }
+        t.ref[0] = static_cast<int>(ax), t.ref[1] = static_cast<int>(ay);
+        t.scale = scale, t.offset = offset;
+        for (unsigned i = 0; i < 4; ++i) t.c[i] = a.color[i], t.c[4 + i] = b->color[i] - a.color[i], t.c[8 + i] = c->color[i] - a.color[i];
+        t.z[0] = a.z, t.z[1] = b->z - a.z, t.z[2] = c->z - a.z;
+        t.eye[0] = a.eye[2], t.eye[1] = b->eye[2] - a.eye[2], t.eye[2] = c->eye[2] - a.eye[2];
+        for (unsigned i = 0; i < 4; ++i) for (unsigned k = 0; k < 3; ++k) t.tex[4 * k + i] = plane[i][k];
+        const double work = std::min(static_cast<double>(area) / 512, static_cast<double>(x2 - x1) * (y2 - y1));
+        if (card_add(t, x1, y1, x2, y2, kFragments, work)) return;
+    }
+    to_host(y1, y2);
     for (int y = y1; y < y2; ++y) {
         s64 wa = ea.at, wb = eb.at, wc = ec.at;
         const u32 pattern = s_.stipple_polygons ? s_.polygon_pattern[y & 31] : ~0u;
@@ -884,6 +910,11 @@ void VeniceGl::triangle(const Vertex& a, const Vertex& b0, const Vertex& c0, flo
 
 void VeniceGl::fragment(int x, int y, float z, const float* given, float distance) {
     if (x < x1_ || x >= x2_ || y < y1_ || y >= y2_) return;
+    if (spanning_) {
+        if (y != span_y_ || x != span_x_ + static_cast<int>(span_.size() / gpu::kSpanWords)) span_flush(), span_x_ = x, span_y_ = y;
+        span_.insert(span_.end(), {given[0], given[1], given[2], given[3], z, distance});
+        return;
+    }
     const std::size_t at = static_cast<std::size_t>(VenicePlanes::kHeight - 1 - (window_y_ + y)) * VenicePlanes::kWidth + static_cast<std::size_t>(window_x_ + x);
     if (planes_.window[at] != (window_id_ & 0xFF)) return;
     Vec c{given[0], given[1], given[2], given[3]};
@@ -953,6 +984,11 @@ void VeniceGl::clear(u32 mask) {
     target_changed();
     const u32 color = indexed() ? static_cast<u32>(static_cast<s32>(s_.clear_index)) & 0xFFF : pack(s_.clear_color.data());
     const u32 writable = indexed() ? s_.index_mask : s_.color_mask;
+    if (card_clear(mask, color)) {
+        ++planes_.changes;
+        return;
+    }
+    to_host(y1_, y2_);
     for (int y = y1_; y < y2_; ++y) {
         const std::size_t row = static_cast<std::size_t>(VenicePlanes::kHeight - 1 - (window_y_ + y)) * VenicePlanes::kWidth + static_cast<std::size_t>(window_x_);
         for (int x = x1_; x < x2_; ++x) {
@@ -985,6 +1021,7 @@ void VeniceGl::bitmap(std::span<const u32> rows) {
     target_changed();
     const Vec color = indexed() ? Vec{s_.raster_index, 0, 0, 1} : s_.raster_color;
     const int x = static_cast<int>(std::floor(s_.raster[0] + tile_[2])), y = static_cast<int>(std::floor(s_.raster[1] + tile_[3]));
+    if (!spans_begin()) to_host(y, y + static_cast<int>(tile_[1]));
     for (int j = 0; j < static_cast<int>(tile_[1]); ++j) {
         const std::size_t r = static_cast<std::size_t>(row_words_ ? j * row_words_ : j / 2);  // none: two rows share a word
         if (r + static_cast<std::size_t>(std::max(row_words_, 1)) > rows.size()) break;
@@ -993,10 +1030,12 @@ void VeniceGl::bitmap(std::span<const u32> rows) {
         for (int i = 0; i < static_cast<int>(tile_[0]) && i < 32; ++i)
             if (row << i >> 63) fragment(x + i, y + j, s_.raster[2], color.data(), 0);
     }
+    spans_end();
     ++planes_.changes;
 }
 
 bool VeniceGl::data(std::span<const u32> words) {
+    card_stale_ = true;
     switch (wants_) {
         case Wants::Bitmap: bitmap(words); return true;
         case Wants::Stipple:
@@ -1032,6 +1071,13 @@ bool VeniceGl::command(u32 cmd, std::span<const u32> w) {
     const auto at = [&](std::size_t i) { return i < w.size() ? w[i] : 0; };
     const auto real = [&](std::size_t i) { return i < w.size() ? f(w[i]) : 0.0f; };
     wants_ = Wants::Nothing;
+    switch (cmd) {  // what most of a picture consists of changes nothing that the card has to know
+        case 0x007: case 0x001: case 0x002: case 0x048: case 0x006: case 0x008: case 0x021: case 0x087: case 0x0C1:
+        case 0x07E: case 0x0BD: case 0x0FE: case 0x075: case 0x0C7: case 0x058: case 0x01C: case 0x018: case 0x0C8:
+        case 0x0FC: case 0x0C2: case 0x005: case 0x05C: case 0x0DC: case 0x059: case 0x10A: case 0x14A: case 0x18A: case 0x1CA: case 0x107:
+        case 0x118: case 0x198: case 0x168: case 0x1A8: case 0x1D3: case 0x092: break;
+        default: card_stale_ = card_stale_ || cmd < 0x00A || cmd > 0x013; break;
+    }
     if (iris_command(cmd, w)) return true;
     if (cmd >= 0x00A && cmd <= 0x013) {
         primitive_ = static_cast<int>(cmd - 0x00A);

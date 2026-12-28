@@ -153,6 +153,8 @@ void Machine::reset() {
     venice_.emplace(scheduler_, kCpuHz, bus_, map_ram_, [this](u32 vector) { send_interrupt(vector); });
     keyboard_.emplace(scheduler_, kCpuHz, [this](u8 b) { return to_input_port(kKeyboardChannel, b); },
                       [this](u8 b) { return to_input_port(kMouseChannel, b); });
+    if (std::string error; config_.graphics && config_.graphics_gpu && !venice_->use_gpu(error))
+        SG_LOG(Warn, "venice", "drawing on the processor: %s", error.c_str());
     buttons_ = 0;
     if (on_trace_) set_trace(on_trace_);
     for (Z85230& d : duarts_) d.reset();

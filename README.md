@@ -132,7 +132,7 @@ See [Known limitations](#known-limitations) and the [Roadmap](#roadmap).
 | Graphics (Indigo²) | Solid, High and Maximum IMPACT with up to 4 MB texture memory (HQ3, one or two GE11s and RE4s, PP1, TE1, VC3, XMAP, CMAP, RAMDAC) | complete |
 | Keyboard / mouse | 8042-compatible PS/2 | working |
 | Onyx | IP19 processor board with one R4400SC, MC3 memory board, IO4 board (EPC: serial ports, clock, NVRAM, Ethernet; S1 with WD33C95A SCSI), serial keyboard and mouse | working |
-| Graphics (Onyx) | RealityEngine² (its commands, not its microcode), drawn by the processor | 2D and most of OpenGL |
+| Graphics (Onyx) | RealityEngine² (its commands, not its microcode), drawn by the processor or by this computer's graphics card | 2D and most of OpenGL |
 | Ethernet | Seeq 80C03 | working |
 | Audio | HAL2 | working (playback and recording) |
 
@@ -234,7 +234,7 @@ what that machine can be fitted with and whether its PROM is there):
 | `--machine indy\|indigo2\|indigo2-impact\|indigo2-r10000\|onyx` | the machine (default Indy): `indigo2` is the teal Indigo² (IP22), `indigo2-impact` the purple Indigo² IMPACT with an R4400 (IP22; needs the 5.3 PROM), `indigo2-r10000` the Indigo² IMPACT 10000 (IP28, with its own PROM), `onyx` the Onyx (IP19; see *The Onyx*). Combinations of machine, processor, clock, graphics and memory that SGI never sold are refused with the choices that would fit: see the table below |
 | `--cpu MODEL[@MHZ]` | processor module, and the clock it runs at, e.g. `r4400sc@175` (default: the machine's usual module and clock) |
 | `--ram MB` | memory size: 16, 32, 48, 64, 80, 96, 128, 144, 160, 192 or 256 (one or two banks of 16, 32, 64 or 128; default 64); on the Indigo² up to three banks (384); on the IP28 up to three banks of 64, 128, 256 or 512 (512 in two at most; 1024 in all); the Onyx has 128 |
-| `--graphics xl8\|xl24\|xz\|elan\|extreme\|solid-impact\|high-impact\|high-impact-aa\|max-impact\|none` | the machine's own board is the default: the 24-bit Newport in the Indy and the teal Indigo², Maximum IMPACT with 4 MB of texture memory in the two IMPACT models. `high-impact-1mb` and `max-impact-1mb` have 1 MB of texture memory. The Onyx has `re2`. The Indy and the teal Indigo² also run with no board (the console is then on the first serial port). `BOARD,gpu` draws the IMPACT boards' OpenGL on this computer's graphics card (Vulkan 1.2) instead of the processor: a colour may differ by a step here and there, and without a suitable card the processor draws |
+| `--graphics xl8\|xl24\|xz\|elan\|extreme\|solid-impact\|high-impact\|high-impact-aa\|max-impact\|none` | the machine's own board is the default: the 24-bit Newport in the Indy and the teal Indigo², Maximum IMPACT with 4 MB of texture memory in the two IMPACT models. `high-impact-1mb` and `max-impact-1mb` have 1 MB of texture memory. The Onyx has `re2`. The Indy and the teal Indigo² also run with no board (the console is then on the first serial port). `BOARD,gpu` draws the 3D graphics of the IMPACT boards and of `re2` on this computer's graphics card (Vulkan 1.2) instead of the processor; textured programs on the Onyx need it to run at full speed: a colour may differ by a step here and there, and without a suitable card the processor draws |
 | `--roms DIR` | the folder with all ROM files, from which the one the machine needs is chosen (default `./roms`, else `roms` in the SiliconGhostImproved folder) |
 | `--nvram FILE` | NVRAM (the DS1386, and on the Indigo² the serial EEPROM), loaded at start and saved whenever the guest changes it |
 | `--console graphics\|serial` | write the PROM's console setting to the NVRAM at power-on: the screen and keyboard, or serial port 1 (default: leave it as the NVRAM has it) |
@@ -660,7 +660,7 @@ with performance layers on top that must give exactly the same results:
 ## Roadmap
 
 - Linux/mips; NetBSD on the graphics console
-- The Onyx: more processors, drawing on the graphics card
+- The Onyx: more processors
 
 ## Legal
 

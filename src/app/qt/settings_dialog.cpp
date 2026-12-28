@@ -99,8 +99,8 @@ QWidget* SettingsDialog::machine_page() {
     form->addRow("Clock", clock_ = new QComboBox);
     form->addRow("Memory", memory_ = new QComboBox);
     form->addRow("Graphics", graphics_ = new QComboBox);
-    graphics_gpu_ = new QCheckBox("Draw OpenGL on this computer's graphics card");
-    graphics_gpu_->setToolTip("Maximum IMPACT only, with Vulkan. A colour may differ by a step here and there from what\n"
+    graphics_gpu_ = new QCheckBox("Draw 3D graphics on this computer's graphics card");
+    graphics_gpu_->setToolTip("With Vulkan. A colour may differ by a step here and there from what\n"
                               "the processor draws. Without a suitable card the processor draws as before.");
     graphics_gpu_->setChecked(edit_.graphics_gpu);
     connect(graphics_gpu_, &QCheckBox::toggled, this, [this](bool on) { edit_.graphics_gpu = on; });
@@ -166,7 +166,7 @@ void SettingsDialog::fill_machine() {
     graphics_->clear();
     for (const char* id : platform.graphics) graphics_->addItem(find_graphics_model(id)->label, QString(id));
     select(graphics_, str(edit_.graphics_board));
-    graphics_gpu_->setVisible(is_impact(edit_.graphics_board));
+    graphics_gpu_->setVisible(is_impact(edit_.graphics_board) || edit_.graphics_board == "re2");
     show_prom();
 }
 

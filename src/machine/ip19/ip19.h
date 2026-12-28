@@ -47,6 +47,7 @@ struct Config {
     bool cdrom_drive = false;
     std::vector<std::string> cdroms;
     bool graphics = false;      // a RealityEngine2 on the IO4
+    bool graphics_gpu = false;  // drawn by the host's graphics card, where there is one that can
     std::vector<u8> board_rom;  // its ROM; empty: a plain one
     net::NetBackend* network = nullptr;  // null: no cable
     std::array<u8, 6> mac = {0x08, 0x00, 0x69, 0x06, 0x19, 0x01};

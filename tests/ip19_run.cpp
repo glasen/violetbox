@@ -89,7 +89,8 @@ constexpr char kUsage[] =
     "                      an IO4 PROM (io4prom.bin) and, for the one of IRIX 5.3, the graphics' GE10prom.u\n"
     "  --io4-prom VERSION  which IO4 PROM, if there are several: 3.14 (IRIX 5.3), 4.21 (6.5.22); default: the newest\n"
     "  --nvram FILE        the machine's settings memory, kept in this file\n"
-    "  --graphics BOARD    re2 (RealityEngine2) or none (the default: serial console here)\n"
+    "  --graphics BOARD    re2 (RealityEngine2; re2,gpu: this computer's graphics card draws) or none (the\n"
+    "                      default: serial console here)\n"
     "  --disk FILE         hard disk image; may be repeated\n"
     "  --cdrom FILE        CD image; may be repeated (drives get the SCSI ids 1, 2, ... in this order)\n"
     "  --net MODE          user (NAT: the machine is 10.0.2.15, this computer 10.0.2.2) or none (default)\n"
@@ -151,7 +152,12 @@ int main(int argc, char** argv) try {
         }
         else if (a == "--stdin") typing = true;
         else if (a == "--net") net = choice(a, next(), "user");
-        else if (a == "--graphics") config.graphics = choice(a, next(), "re2");
+        else if (a == "--graphics") {
+            std::string v = next();
+            config.graphics_gpu = v.ends_with(",gpu");
+            if (config.graphics_gpu) v.resize(v.size() - 4);
+            config.graphics = choice(a, v, "re2");
+        }
         else if (a == "--screenshot") picture = next();
         else if (a == "--at") {
             const double at = std::stod(next());

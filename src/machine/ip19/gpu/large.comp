@@ -1,0 +1,18 @@
+#version 460
+// SPDX-License-Identifier: GPL-2.0-or-later
+// One invocation tries the large ones of 32 items against one tile.
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x = 64) in;
+
+void main() {
+    uint id = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * 64 + gl_LocalInvocationID.x;
+    if (id >= uint(batch.ntx * batch.nty) * batch.big_words) return;
+    uint tile = id / batch.big_words, word = large_word[id % batch.big_words], bits = 0;
+    int fx = (batch.tx0 + int(tile) % batch.ntx) * 8, fy = (batch.ty0 + int(tile) / batch.ntx) * 8;
+    for (uint m = large[word]; m != 0; m &= m - 1) {
+        uint b = uint(findLSB(m));
+        if (touches(word * 32 + b, fx, fy)) bits |= 1u << b;
+    }
+    if (bits != 0) put_in_bin(tile, word, bits);
+}

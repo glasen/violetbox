@@ -2,10 +2,9 @@
 #include "machine/ip22/impact_gpu.h"
 
 #ifdef SG_HAVE_VULKAN
-#include <vulkan/vulkan.h>
-
-#include <cstdlib>
 #include <cstring>
+
+#include "core/vulkan_card.h"
 
 namespace sg::ip22 {
 
@@ -13,13 +12,13 @@ namespace {
 
 // The shaders, compiled by the build.
 constexpr u32 kSmallCode[] =
-#include "small.spv.inc"
+#include "ip22/small.spv.inc"
     ;
 constexpr u32 kLargeCode[] =
-#include "large.spv.inc"
+#include "ip22/large.spv.inc"
     ;
 constexpr u32 kDrawCode[] =
-#include "draw.spv.inc"
+#include "ip22/draw.spv.inc"
     ;
 
 constexpr VkDeviceSize kPixelBytes = VkDeviceSize{2} * ImpactGpu::kPages * ImpactGpu::kPageWords * 8;
@@ -31,8 +30,6 @@ constexpr VkDeviceSize kTramBytes = VkDeviceSize{ImpactGpu::kTramPage} * ImpactG
 constexpr VkDeviceSize kBinBytes = VkDeviceSize{ImpactGpu::kFbSize / 8} * (ImpactGpu::kFbSize / 8) * gpu::kBinWords * 4;
 constexpr VkDeviceSize kLargeBytes = 2 * gpu::kItemWords * 4;
 
-constexpr unsigned kBuffers = 8;  // the shaders' bindings
-constexpr unsigned kSlots = 16;   // batches the card may have waiting
 // An item whose box has more tiles than this is large (see gpu/large.comp).
 constexpr int kLargeTiles = 48;
 // A batch is sent off when it has this many pixels to draw (roughly), for
@@ -41,311 +38,37 @@ constexpr int kLargeTiles = 48;
 constexpr double kBatchWork = 5e7;
 constexpr u32 kEarlyItems = 128;
 
-struct VulkanError {
-    VkResult result;
-};
-void check(VkResult r) {
-    if (r != VK_SUCCESS) throw VulkanError{r};
-}
-
-template <typename T>
-T info(VkStructureType type) {
-    T t{};
-    t.sType = type;
-    return t;
-}
-
 }  // namespace
 
-struct ImpactGpu::Card {
-    struct Buffer {
-        VkBuffer buffer = VK_NULL_HANDLE;
-        VkDeviceMemory memory = VK_NULL_HANDLE;
-        VkDeviceSize size = 0;
-        u8* map = nullptr;
+struct ImpactGpu::Card : VulkanCard {
+    struct Own {
+        Buffer items, states, large;
     };
-    struct Slot {
-        Buffer items, states, large, up;
-        VkCommandBuffer commands = VK_NULL_HANDLE;
-        VkFence fence = VK_NULL_HANDLE;
-        VkDescriptorSet set = VK_NULL_HANDLE;
-        bool busy = false;
-    };
-
-    VkInstance instance = VK_NULL_HANDLE;
-    VkPhysicalDevice physical = VK_NULL_HANDLE;
-    VkPhysicalDeviceMemoryProperties memory_types{};
-    VkDevice device = VK_NULL_HANDLE;
-    VkQueue queue = VK_NULL_HANDLE;
-    u32 family = 0;
-    VkCommandPool commands = VK_NULL_HANDLE;
-    VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
-    VkPipelineLayout layout = VK_NULL_HANDLE;
-    VkDescriptorPool sets = VK_NULL_HANDLE;
-    VkPipeline small = VK_NULL_HANDLE, large = VK_NULL_HANDLE, draw = VK_NULL_HANDLE;
+    VkPipeline small, large, draw;
     Buffer bins, pixels, zst, cid, tram, down;
     Buffer board;  // the board's pixel memory, laid out like `pixels`
-    std::array<Slot, kSlots> slots;
-    unsigned next = 0;  // the slot being filled
-    std::string name;
+    std::array<Own, kSlots> own;  // by slot
 
-    static constexpr VkMemoryPropertyFlags kLocal = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-    static constexpr VkMemoryPropertyFlags kMapped = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-
-    static constexpr VkMemoryPropertyFlags kRead = kMapped | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;  // for the host to read
-
-    Card() {
-        try {
-            open();
-        } catch (...) {
-            close();
-            throw;
-        }
-    }
-    ~Card() { close(); }
-    Card(const Card&) = delete;
-    Card& operator=(const Card&) = delete;
-
-    // The first real card, a separate one before one built in.
-    // SG_VULKAN_SOFTWARE=1 (for tests) takes a software implementation.
-    void choose() {
-        u32 n = 0;
-        check(vkEnumeratePhysicalDevices(instance, &n, nullptr));
-        std::vector<VkPhysicalDevice> all(n);
-        if (n) check(vkEnumeratePhysicalDevices(instance, &n, all.data()));
-        const bool software = std::getenv("SG_VULKAN_SOFTWARE");
-        int best = 0;
-        for (VkPhysicalDevice d : all) {
-            VkPhysicalDeviceProperties p;
-            vkGetPhysicalDeviceProperties(d, &p);
-            int rank = 0;
-            if (software) rank = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
-            else if (p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) rank = 3;
-            else if (p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) rank = 2;
-            else if (p.deviceType == VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU) rank = 1;
-            if (p.apiVersion < VK_API_VERSION_1_2 || p.limits.maxPerStageDescriptorStorageBuffers < kBuffers ||
-                p.limits.maxStorageBufferRange < kPixelBytes)
-                continue;
-            u32 families = 0;
-            vkGetPhysicalDeviceQueueFamilyProperties(d, &families, nullptr);
-            std::vector<VkQueueFamilyProperties> q(families);
-            vkGetPhysicalDeviceQueueFamilyProperties(d, &families, q.data());
-            for (u32 f = 0; f < families && rank > best; ++f)
-                if (q[f].queueFlags & VK_QUEUE_COMPUTE_BIT) best = rank, physical = d, family = f, name = p.deviceName;
-        }
-        if (!physical) throw VulkanError{VK_ERROR_INCOMPATIBLE_DRIVER};
-        vkGetPhysicalDeviceMemoryProperties(physical, &memory_types);
-    }
-
-    // Memory with the properties `best`, or at least `need`.
-    Buffer make(VkDeviceSize size, VkMemoryPropertyFlags best, VkMemoryPropertyFlags need) {
-        Buffer b;
-        try {
-            auto bi = info<VkBufferCreateInfo>(VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO);
-            bi.size = b.size = size;
-            bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-            check(vkCreateBuffer(device, &bi, nullptr, &b.buffer));
-            VkMemoryRequirements r;
-            vkGetBufferMemoryRequirements(device, b.buffer, &r);
-            VkResult got = VK_ERROR_OUT_OF_DEVICE_MEMORY;
-            for (const VkMemoryPropertyFlags want : {best, need})
-                for (u32 t = 0; t < memory_types.memoryTypeCount && got != VK_SUCCESS; ++t) {
-                    if (!(r.memoryTypeBits >> t & 1) || (memory_types.memoryTypes[t].propertyFlags & want) != want) continue;
-                    auto a = info<VkMemoryAllocateInfo>(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO);
-                    a.allocationSize = r.size;
-                    a.memoryTypeIndex = t;
-                    got = vkAllocateMemory(device, &a, nullptr, &b.memory);
-                }
-            check(got);
-            check(vkBindBufferMemory(device, b.buffer, b.memory, 0));
-            if (need & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) {
-                void* p = nullptr;
-                check(vkMapMemory(device, b.memory, 0, VK_WHOLE_SIZE, 0, &p));
-                b.map = static_cast<u8*>(p);
-            }
-        } catch (...) {
-            drop(b);
-            throw;
-        }
-        return b;
-    }
-    void drop(Buffer& b) {
-        vkDestroyBuffer(device, b.buffer, nullptr);
-        vkFreeMemory(device, b.memory, nullptr);
-        b = Buffer{};
-    }
-    // At least `size` bytes the host can write (or read) quickly.
-    void grow(Buffer& b, VkDeviceSize size, bool read) {
-        if (b.size >= size) return;
-        drop(b);
-        b = make(std::max(size * 3 / 2, VkDeviceSize{1} << 20), read ? kRead : kMapped, kMapped);
-    }
-
-    template <std::size_t N>
-    VkPipeline pipeline(const u32 (&code)[N]) {
-        auto mi = info<VkShaderModuleCreateInfo>(VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO);
-        mi.codeSize = sizeof code;
-        mi.pCode = code;
-        VkShaderModule module;
-        check(vkCreateShaderModule(device, &mi, nullptr, &module));
-        auto ci = info<VkComputePipelineCreateInfo>(VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO);
-        ci.stage = info<VkPipelineShaderStageCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO);
-        ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-        ci.stage.module = module;
-        ci.stage.pName = "main";
-        ci.layout = layout;
-        VkPipeline p = VK_NULL_HANDLE;
-        const VkResult r = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &p);
-        vkDestroyShaderModule(device, module, nullptr);
-        check(r);
-        return p;
-    }
-
-    void open() {
-        auto app = info<VkApplicationInfo>(VK_STRUCTURE_TYPE_APPLICATION_INFO);
-        app.apiVersion = VK_API_VERSION_1_2;
-        auto ii = info<VkInstanceCreateInfo>(VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO);
-        ii.pApplicationInfo = &app;
-        check(vkCreateInstance(&ii, nullptr, &instance));
-        choose();
-        const float priority = 1;
-        auto qi = info<VkDeviceQueueCreateInfo>(VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO);
-        qi.queueFamilyIndex = family;
-        qi.queueCount = 1;
-        qi.pQueuePriorities = &priority;
-        auto di = info<VkDeviceCreateInfo>(VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO);
-        di.queueCreateInfoCount = 1;
-        di.pQueueCreateInfos = &qi;
-        check(vkCreateDevice(physical, &di, nullptr, &device));
-        vkGetDeviceQueue(device, family, 0, &queue);
-
-        auto pi = info<VkCommandPoolCreateInfo>(VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO);
-        pi.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-        pi.queueFamilyIndex = family;
-        check(vkCreateCommandPool(device, &pi, nullptr, &commands));
-        std::array<VkDescriptorSetLayoutBinding, kBuffers> bindings;
-        for (u32 i = 0; i < kBuffers; ++i) bindings[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
-        auto li = info<VkDescriptorSetLayoutCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO);
-        li.bindingCount = kBuffers;
-        li.pBindings = bindings.data();
-        check(vkCreateDescriptorSetLayout(device, &li, nullptr, &set_layout));
-        const VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(gpu::Batch)};
-        auto yi = info<VkPipelineLayoutCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
-        yi.setLayoutCount = 1;
-        yi.pSetLayouts = &set_layout;
-        yi.pushConstantRangeCount = 1;
-        yi.pPushConstantRanges = &push;
-        check(vkCreatePipelineLayout(device, &yi, nullptr, &layout));
+    Card() : VulkanCard(8, sizeof(gpu::Batch), kPixelBytes) {
         small = pipeline(kSmallCode), large = pipeline(kLargeCode), draw = pipeline(kDrawCode);
-
         bins = make(kBinBytes, kLocal, kLocal);
         pixels = make(kPixelBytes, kLocal, kLocal);
         zst = make(kZstBytes, kLocal, kLocal);
         board = make(kPixelBytes, kRead, kRead);
         cid = make(kCidBytes, kLocal, kLocal);
         tram = make(kTramBytes, kLocal, kLocal);
-        const VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kBuffers * kSlots};
-        auto si = info<VkDescriptorPoolCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO);
-        si.maxSets = kSlots;
-        si.poolSizeCount = 1;
-        si.pPoolSizes = &ps;
-        check(vkCreateDescriptorPool(device, &si, nullptr, &sets));
-        for (Slot& s : slots) {
-            s.items = make(gpu::kItems * sizeof(gpu::Item), kMapped | kLocal, kMapped);
-            s.states = make(gpu::kStates * sizeof(gpu::State), kMapped | kLocal, kMapped);
-            s.large = make(kLargeBytes, kMapped | kLocal, kMapped);
-            auto ci = info<VkCommandBufferAllocateInfo>(VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO);
-            ci.commandPool = commands;
-            ci.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-            ci.commandBufferCount = 1;
-            check(vkAllocateCommandBuffers(device, &ci, &s.commands));
-            const auto fi = info<VkFenceCreateInfo>(VK_STRUCTURE_TYPE_FENCE_CREATE_INFO);
-            check(vkCreateFence(device, &fi, nullptr, &s.fence));
-            auto ai = info<VkDescriptorSetAllocateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO);
-            ai.descriptorPool = sets;
-            ai.descriptorSetCount = 1;
-            ai.pSetLayouts = &set_layout;
-            check(vkAllocateDescriptorSets(device, &ai, &s.set));
-            const std::array<VkBuffer, kBuffers> all{s.items.buffer, s.states.buffer, bins.buffer, pixels.buffer,
-                                                     zst.buffer, cid.buffer, tram.buffer, s.large.buffer};
-            for (u32 i = 0; i < kBuffers; ++i) {
-                const VkDescriptorBufferInfo b{all[i], 0, VK_WHOLE_SIZE};
-                auto w = info<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
-                w.dstSet = s.set;
-                w.dstBinding = i;
-                w.descriptorCount = 1;
-                w.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-                w.pBufferInfo = &b;
-                vkUpdateDescriptorSets(device, 1, &w, 0, nullptr);
-            }
+        for (unsigned i = 0; i < kSlots; ++i) {
+            Own& o = own[i];
+            o.items = make(gpu::kItems * sizeof(gpu::Item), kMapped | kLocal, kMapped);
+            o.states = make(gpu::kStates * sizeof(gpu::State), kMapped | kLocal, kMapped);
+            o.large = make(kLargeBytes, kMapped | kLocal, kMapped);
+            bind(slot(i), std::array{o.items.buffer, o.states.buffer, bins.buffer, pixels.buffer, zst.buffer, cid.buffer, tram.buffer, o.large.buffer});
         }
         submit([this](VkCommandBuffer c) {
             for (const Buffer* b : {&pixels, &zst, &cid, &tram}) vkCmdFillBuffer(c, b->buffer, 0, VK_WHOLE_SIZE, 0);
         });
     }
-
-    void close() {
-        if (device) {
-            vkDeviceWaitIdle(device);
-            for (Slot& s : slots) {
-                for (Buffer* b : {&s.items, &s.states, &s.large, &s.up}) drop(*b);
-                vkDestroyFence(device, s.fence, nullptr);
-            }
-            for (Buffer* b : {&bins, &pixels, &zst, &cid, &tram, &down, &board}) drop(*b);
-            for (VkPipeline p : {small, large, draw}) vkDestroyPipeline(device, p, nullptr);
-            vkDestroyDescriptorPool(device, sets, nullptr);
-            vkDestroyPipelineLayout(device, layout, nullptr);
-            vkDestroyDescriptorSetLayout(device, set_layout, nullptr);
-            vkDestroyCommandPool(device, commands, nullptr);
-            vkDestroyDevice(device, nullptr);
-            device = VK_NULL_HANDLE;
-        }
-        if (instance) vkDestroyInstance(instance, nullptr);
-        instance = VK_NULL_HANDLE;
-    }
-
-    void wait(Slot& s) {
-        if (!s.busy) return;
-        check(vkWaitForFences(device, 1, &s.fence, VK_TRUE, ~u64{0}));
-        check(vkResetFences(device, 1, &s.fence));
-        s.busy = false;
-    }
-    bool idle() {
-        const Slot& last = slots[(next + kSlots - 1) % kSlots];
-        return !last.busy || vkGetFenceStatus(device, last.fence) == VK_SUCCESS;
-    }
-    Slot& filling() { return slots[next]; }
-
-    // What came before is done and seen by what follows.
-    static void barrier(VkCommandBuffer c) {
-        auto m = info<VkMemoryBarrier>(VK_STRUCTURE_TYPE_MEMORY_BARRIER);
-        m.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
-        m.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT |
-                          VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_READ_BIT;
-        constexpr VkPipelineStageFlags kWork = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
-        vkCmdPipelineBarrier(c, kWork, kWork | VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &m, 0, nullptr, 0, nullptr);
-    }
-    // Sends off the slot being filled with the commands `record` gives, and
-    // makes the next one ready to fill; the one sent.
-    template <typename Record>
-    Slot& submit(Record record) {
-        Slot& s = slots[next];
-        auto bi = info<VkCommandBufferBeginInfo>(VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO);
-        bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        check(vkBeginCommandBuffer(s.commands, &bi));
-        barrier(s.commands);
-        record(s.commands);
-        barrier(s.commands);
-        check(vkEndCommandBuffer(s.commands));
-        auto si = info<VkSubmitInfo>(VK_STRUCTURE_TYPE_SUBMIT_INFO);
-        si.commandBufferCount = 1;
-        si.pCommandBuffers = &s.commands;
-        check(vkQueueSubmit(queue, 1, &si, s.fence));
-        s.busy = true;
-        next = (next + 1) % kSlots;
-        wait(slots[next]);
-        return s;
-    }
+    Own& mine() { return own[next()]; }
 };
 
 ImpactGpu::ImpactGpu(const Memory& memory) : memory_(memory), card_(std::make_unique<Card>()), device_(card_->name) {
@@ -358,8 +81,7 @@ std::unique_ptr<ImpactGpu> ImpactGpu::create(const Memory& memory, std::string& 
     try {
         return std::unique_ptr<ImpactGpu>(new ImpactGpu(memory));
     } catch (const VulkanError& e) {
-        error = e.result == VK_ERROR_INCOMPATIBLE_DRIVER ? "no graphics card with Vulkan 1.2 found"
-                                                         : "Vulkan error " + std::to_string(e.result);
+        error = e.text();
         return nullptr;
     }
 }
@@ -380,7 +102,7 @@ u64 ImpactGpu::begin(const Target& t) {
 }
 
 u32 ImpactGpu::add_state(const gpu::State& s) {
-    std::memcpy(card_->filling().states.map + states_ * sizeof s, &s, sizeof s);
+    std::memcpy(card_->mine().states.map + states_ * sizeof s, &s, sizeof s);
     return states_++;
 }
 
@@ -406,7 +128,7 @@ void ImpactGpu::add(const gpu::Item& item, bool pixels, bool zst, double work) {
     x0_ = count_ ? std::min(x0_, x0) : x0, x1_ = count_ ? std::max(x1_, x1) : x1;
     y0_ = count_ ? std::min(y0_, y0) : y0, y1_ = count_ ? std::max(y1_, y1) : y1;
     work_ += work;
-    std::memcpy(card_->filling().items.map + count_++ * sizeof item, &item, sizeof item);
+    std::memcpy(card_->mine().items.map + count_++ * sizeof item, &item, sizeof item);
 }
 
 void ImpactGpu::flush() {
@@ -450,15 +172,14 @@ void ImpactGpu::flush() {
         for (u32 w = 0; w < gpu::kItemWords; ++w)
             if (large_[gpu::kItemWords + w]) large_[b.big_words++] = w;
         b.page = target_.page, b.tiles = target_.tiles, b.two = target_.two;
-        std::memcpy(s.large.map, large_.data(), sizeof large_);
+        std::memcpy(card.mine().large.map, large_.data(), sizeof large_);
 
         card.submit([&](VkCommandBuffer c) {
             for (const Region& r : regions) vkCmdCopyBuffer(c, s.up.buffer, r.to, 1, &r.copy);
             const u32 tiles = static_cast<u32>(b.ntx * b.nty);
             vkCmdFillBuffer(c, card.bins.buffer, 0, VkDeviceSize{tiles} * gpu::kBinWords * 4, 0);
             Card::barrier(c);
-            vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_COMPUTE, card.layout, 0, 1, &s.set, 0, nullptr);
-            vkCmdPushConstants(c, card.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof b, &b);
+            card.start(c, s, &b);
             vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_COMPUTE, card.small);
             vkCmdDispatch(c, (b.items + 63) / 64, 1, 1);
             if (const u32 groups = (tiles * b.big_words + 63) / 64) {

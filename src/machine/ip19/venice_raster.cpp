@@ -48,6 +48,7 @@ VeniceRaster::VeniceRaster() : map_(0x10000), contexts_(512), stipples_(1024) {
 
 void VeniceRaster::put(int x, int y, u32 source) {
     if (x < limits_.x1 || x >= limits_.x2 || y < limits_.y1 || y >= limits_.y2) return;
+    host(y, y + 1, true);
     u32& d = planes()[static_cast<u32>(y * kW + x)];
     d = (d & ~ctx_.plane_mask) | (combine(ctx_.function, source, d) & ctx_.plane_mask);
 }
@@ -63,6 +64,7 @@ void VeniceRaster::fill(Box b) {
     b = b.cut(limits_);
     if (b.x1 >= b.x2) return;
     if (ctx_.fill < 2 && ctx_.function == 3 && ctx_.plane_mask == ~0u) {
+        host(b.y1, b.y2, true);
         for (int y = b.y1; y < b.y2; ++y) std::fill_n(&planes()[static_cast<u32>(y * kW + b.x1)], b.x2 - b.x1, ctx_.fg);
         return;
     }
@@ -98,6 +100,7 @@ void VeniceRaster::arc(int x, int y, int w, int h, bool filled) {
 void VeniceRaster::copy(int w, int h, int sx, int sy, int dx, int dy) {
     if (w <= 0 || h <= 0 || sx < 0 || sy < 0 || sx + w > kW || sy + h > kH) return;
     std::vector<u32> box(static_cast<u32>(w * h));
+    host(sy, sy + h, false);
     for (int y = 0; y < h; ++y) std::copy_n(&planes()[static_cast<u32>((sy + y) * kW + sx)], w, &box[static_cast<u32>(y * w)]);
     for (int y = 0; y < h; ++y)
         for (int x = 0; x < w; ++x) put(dx + x, dy + y, box[static_cast<u32>(y * w + x)]);
@@ -162,6 +165,7 @@ std::vector<u32> VeniceRaster::read_back(std::span<const u32> w) const {
     const u32 row = (width * depth + 31) / 32;
     const int left = static_cast<int>(w[2]), top = kH - static_cast<int>(w[3] + height);
     std::vector<u32> out(row * height);
+    host(std::clamp(top, 0, kH), std::clamp(top + static_cast<int>(height), 0, kH), false);
     for (u32 y = 0; y < height; ++y)
         for (u32 x = 0; x < width; ++x) {
             const int px = left + static_cast<int>(x), py = top + static_cast<int>(y);
@@ -237,6 +241,7 @@ bool VeniceRaster::text_screen_command(u32 cmd, std::span<const u32> w) {
             extra_clip_ = {};
             clip_changed();
             for (auto& o : overlays_) std::fill(o.begin(), o.end(), 0u);
+            planes_gl.windows_changing(0, kH);
             std::fill(planes_gl.window.begin(), planes_gl.window.end(), std::decay_t<decltype(planes_gl.window[0])>{});
             planes_gl.shown[0] = 0;
             modes_[0] = {0, 8};
@@ -412,7 +417,7 @@ bool VeniceRaster::command(u32 cmd, std::span<const u32> w) {
                 for (int y = b.y1; y < b.y2 && b.x1 < b.x2; ++y)
                     std::fill_n(&planes[static_cast<u32>(y * kW + b.x1)], b.x2 - b.x1, static_cast<std::decay_t<decltype(planes[0])>>(w[1] & 63));
             };
-            if (w[0] == 1) fill(planes_gl.window);
+            if (w[0] == 1) planes_gl.windows_changing(b.y1, b.y2), fill(planes_gl.window);
             else if (w[0] == 0xF8) fill(overlays_[0]);
             else if (w[0] == 2) fill(overlays_[1]);
             return true;  // the others: clipping by window
@@ -428,6 +433,7 @@ bool VeniceRaster::command(u32 cmd, std::span<const u32> w) {
 
 void VeniceRaster::compose(std::vector<u32>& out) const {
     out.resize(kWidth * kHeight);
+    planes_gl.show();
     const auto shown = [this](u32 r, u32 g, u32 b) {  // ten bits each
         return (gamma_[r] >> 16 & 255) << 16 | (gamma_[g] >> 8 & 255) << 8 | (gamma_[b] & 255);
     };

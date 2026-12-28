@@ -1,0 +1,350 @@
+#version 460
+// SPDX-License-Identifier: GPL-2.0-or-later
+// One workgroup draws one tile of 8 x 8 pixels: each pixel goes through the
+// items in the tile's bin in their order, with the stages of venice_gl.cpp,
+// which this must follow. Everything is computed as there ("precise": in the
+// order written), but a card may round roots, logarithms and powers in
+// another direction.
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, binding = 4) buffer Colours { uint colour[]; };  // both buffers, one after the other
+layout(std430, binding = 5) buffer Depths { float depth[]; };
+layout(std430, binding = 6) buffer Stencils { uint stencil[]; };
+layout(std430, binding = 7) readonly buffer Windows { uint window[]; };
+layout(std430, binding = 8) readonly buffer Texels { uint texels[]; };
+layout(std430, binding = 9) readonly buffer Spans { float span[]; };
+
+uint s;  // the item's state, its flags, and the item
+uint fl;
+uint n;
+
+// What the pixel holds
+uint pixel[2];
+float pixel_depth;
+uint pixel_stencil;
+
+bool on(uint f) { return (fl & f) != 0; }
+
+bool compare(uint func, float a, float b) {
+    switch (func & 7) {
+        case 0: return false;
+        case 1: return a < b;
+        case 2: return a == b;
+        case 3: return a <= b;
+        case 4: return a > b;
+        case 5: return a != b;
+        case 6: return a >= b;
+    }
+    return true;
+}
+
+bool finite(float v) { return !isinf(v) && !isnan(v); }
+
+// A quotient rounded as the processor rounds it: a card's own may be off in the last place.
+float div(float a, float b) {
+    precise float q = a / b;
+    if (!finite(q) || q == 0) return q;
+    precise float r = fma(-b, q, a);
+    precise float v = fma(r, 1.0 / b, q);
+    return v;
+}
+
+vec4 unpack(uint v) {
+    vec4 x = vec4(v & 0xFF, v >> 8 & 0xFF, v >> 16 & 0xFF, v >> 24);
+    const float k = 1.0 / 255.0;
+    precise vec4 q = x * k;
+    precise vec4 r = fma(-q, vec4(255.0), x);
+    precise vec4 o = fma(r, vec4(k), q);
+    return o;
+}
+
+uint pack(vec4 c) {
+    precise vec4 x = clamp(c, 0.0, 1.0) * 255.0 + 0.5;
+    uvec4 i = uvec4(x);
+    return i.x | i.y << 8 | i.z << 16 | i.w << 24;
+}
+
+// ---- texture ----
+
+vec4 sample_level(uint l, vec3 at, bool linear) {
+    ivec3 size = ivec3(st[s].tw[l], st[s].th[l], st[s].td[l]), x = ivec3(0), next = ivec3(0);
+    precise vec3 part = vec3(0);
+    int dimensions = size.z > 1 ? 3 : 2;
+    for (int i = 0; i < dimensions; ++i) {
+        bool c = on(kClampS << i);
+        precise float v = (c ? clamp(at[i], 0.0, 1.0) : at[i] - floor(at[i])) * float(size[i]);
+        if (!linear) {
+            x[i] = c ? clamp(int(v), 0, size[i] - 1) : int(v) & (size[i] - 1);
+            continue;
+        }
+        precise float half_back = v - 0.5;
+        float low = floor(half_back);
+        int k = int(low);
+        x[i] = c ? clamp(k, 0, size[i] - 1) : k & (size[i] - 1);
+        next[i] = c ? clamp(k + 1, 0, size[i] - 1) : (k + 1) & (size[i] - 1);
+        part[i] = half_back - low;
+    }
+    uint base = st[s].tat[l];
+    if (!linear) return unpack(texels[base + uint((x.z * size.y + x.y) * size.x + x.x)]);
+    precise vec4 v = vec4(0);
+    for (int k = 0; k < dimensions - 1; ++k) {
+        int r = (k == 0 ? x.z : next.z) * size.y;
+        uint low = base + uint((r + x.y) * size.x), high = base + uint((r + next.y) * size.x);
+        vec4 a = unpack(texels[low + x.x]), b = unpack(texels[low + next.x]), c = unpack(texels[high + x.x]), d = unpack(texels[high + next.x]);
+        precise vec4 o = (a * (1 - part.x) + b * part.x) * (1 - part.y) + (c * (1 - part.x) + d * part.x) * part.y;
+        if (k == 0) v = o;
+        else v = v + (o - v) * part.z;
+    }
+    return v;
+}
+
+vec4 textured(vec4 colour_in, vec3 at, float rho) {
+    if (!finite(at.x) || !finite(at.y) || !finite(at.z)) return colour_in;
+    precise vec4 c;
+    if (rho <= 1) c = sample_level(0, at, on(kMagLinear));
+    else if (!on(kMipmaps)) c = sample_level(0, at, st[s].min_filter != 0);
+    else {
+        precise float level = min(log2(rho), float(st[s].levels - 1));
+        if (st[s].min_filter < 2) {
+            precise float nearest = level + 0.5;
+            c = sample_level(uint(nearest), at, st[s].min_filter == 1);
+        } else {
+            uint low = uint(level), high = min(low + 1, st[s].levels - 1);
+            precise float part = level - float(low);
+            vec4 a = sample_level(low, at, true), b = sample_level(high, at, true);
+            c = a + (b - a) * part;
+        }
+    }
+    precise vec4 o = colour_in;
+    switch (st[s].environment) {
+        case 0x1C: return vec4(c.rgb, o.a);
+        case 0x54: o.rgb = o.rgb + (c.rgb - o.rgb) * c.a; return o;
+        case 0x68: o.rgb = o.rgb + (vec3(st[s].env_colour[0], st[s].env_colour[1], st[s].env_colour[2]) - o.rgb) * c.rgb; break;
+        default: o.rgb = o.rgb * c.rgb; break;
+    }
+    if (!on(kAlphaKept)) o.a = o.a * c.a;
+    return o;
+}
+
+// ---- pixels ----
+
+vec4 factor(uint which, vec4 c, vec4 d) {
+    vec4 k = vec4(st[s].blend_colour[0], st[s].blend_colour[1], st[s].blend_colour[2], st[s].blend_colour[3]);
+    switch (which) {
+        case 0: return vec4(0);
+        case 0x300: return c;
+        case 0x301: return 1 - c;
+        case 0x302: return c.aaaa;
+        case 0x303: return 1 - c.aaaa;
+        case 0x304: return d.aaaa;
+        case 0x305: return 1 - d.aaaa;
+        case 0x306: return d;
+        case 0x307: return 1 - d;
+        case 0x308: return vec4(vec3(min(c.a, 1 - d.a)), 1);
+        case 0x8001: return k;
+        case 0x8002: return 1 - k;
+        case 0x8003: return k.aaaa;
+        case 0x8004: return 1 - k.aaaa;
+    }
+    return vec4(1);
+}
+
+uint logic(uint op, uint a, uint d) {
+    switch (op & 15) {
+        case 0: return 0;
+        case 1: return a & d;
+        case 2: return a & ~d;
+        case 3: return a;
+        case 4: return ~a & d;
+        case 5: return d;
+        case 6: return a ^ d;
+        case 7: return a | d;
+        case 8: return ~(a | d);
+        case 9: return ~(a ^ d);
+        case 10: return ~d;
+        case 11: return a | ~d;
+        case 12: return ~a;
+        case 13: return ~a | d;
+        case 14: return ~(a & d);
+    }
+    return ~0u;
+}
+
+// The depth and stencil tests, and what they write; whether the fragment lives
+bool tested(float z) {
+    bool nearer = !on(kDepthTest) || compare(st[s].depth_func, z, pixel_depth);
+    if (on(kStencil)) {
+        uint value = pixel_stencil, next = value, mask = st[s].st_mask & 0xFF;
+        bool pass = compare(st[s].st_func, float(st[s].st_ref & mask), float(value & mask));
+        switch (st[s].st_ops[!pass ? 0 : !nearer ? 1 : 2]) {
+            case 0: next = 0; break;
+            case 0x1E01: next = st[s].st_ref & 0xFF; break;
+            case 0x1E02: next = min(value + 1, 0xFFu); break;
+            case 0x1E03: next = value == 0 ? 0 : value - 1; break;
+            case 0x150A: next = ~value & 0xFF; break;
+        }
+        pixel_stencil = ((value & ~st[s].st_write) | (next & st[s].st_write)) & 0xFF;
+        if (!pass) return false;
+    }
+    if (nearer && on(kDepthTest) && on(kDepthWrite)) pixel_depth = z;
+    return nearer;
+}
+
+vec4 fogged(vec4 c, float distance) {
+    precise float k;
+    float density = st[s].fog_density, from = st[s].fog_start, to = st[s].fog_end;
+    if (st[s].fog_mode == 0x2601) k = to != from ? div(to - distance, to - from) : 1;
+    else if (st[s].fog_mode == 0x801) k = exp(-density * density * distance * distance);
+    else k = exp(-density * distance);
+    k = clamp(k, 0.0, 1.0);
+    precise vec3 o = c.rgb * k + vec3(st[s].fog_colour[0], st[s].fog_colour[1], st[s].fog_colour[2]) * (1 - k);
+    return vec4(o, c.a);
+}
+
+void write(vec4 c) {
+    uint mask = st[s].mask, index = uint(int(c.r)) & 0xFFF, plain = pack(c);
+    if (on(kBlend) && !on(kIndex)) c = clamp(c, 0.0, 1.0);
+    for (uint t = 0; t < 2; ++t) {
+        if ((st[s].targets >> t & 1) == 0) continue;
+        uint old = pixel[t], o;
+        if (on(kIndex)) o = on(kLogic) ? logic(st[s].logic_op, index, old) & 0xFFF : index;
+        else if (on(kBlend)) {
+            vec4 d = unpack(old);
+            vec4 a = factor(st[s].blend_src, c, d), b = factor(st[s].blend_dst, c, d);
+            precise vec4 r;
+            switch (st[s].blend_eq) {
+                case 0x8007: r = min(c, d); break;
+                case 0x8008: r = max(c, d); break;
+                case 0x800A: r = c * a - d * b; break;
+                case 0x800B: r = d * b - c * a; break;
+                default: r = c * a + d * b; break;
+            }
+            o = pack(r);
+        } else o = on(kLogic) ? logic(st[s].logic_op, plain, old) : plain;
+        pixel[t] = (old & ~mask) | (o & mask);
+    }
+}
+
+// ---- the kinds of item ----
+
+struct Fragment {
+    vec4 c;
+    float z, distance;
+    vec3 t;  // where in the texture, and its texels to a pixel
+    float rho;
+    bool textured;
+};
+
+vec4 colour_at(uint k) { return vec4(item[n].c[k], item[n].c[k + 1], item[n].c[k + 2], item[n].c[k + 3]); }
+vec4 tex_at(uint k) { return vec4(item[n].tex[k], item[n].tex[k + 1], item[n].tex[k + 2], item[n].tex[k + 3]); }
+
+bool triangle(ivec2 p, ivec2 q, out Fragment f) {
+    int x = p.x - item[n].xa, y = p.y - item[n].ya;
+    ivec3 e = ivec3(item[n].at[0], item[n].at[1], item[n].at[2]) + ivec3(item[n].dx[0], item[n].dx[1], item[n].dx[2]) * x +
+              ivec3(item[n].dy[0], item[n].dy[1], item[n].dy[2]) * y;
+    if ((e.x | e.y | e.z) < 0) return false;
+    if (on(kStipple) && (st[s].stipple[q.y & 31] >> (31 - (q.x & 31)) & 1) == 0) return false;
+    precise float u = float(e.y) * item[n].scale, v = float(e.z) * item[n].scale;
+    precise float z = item[n].z[0] + item[n].z[1] * u + item[n].z[2] * v + item[n].offset;
+    precise vec4 c = colour_at(0) + (colour_at(4) * u + colour_at(8) * v);
+    precise float d = item[n].eye[0] + item[n].eye[1] * u + item[n].eye[2] * v;
+    f.c = c, f.z = z, f.distance = abs(d), f.textured = on(kTex);
+    if (f.textured) {
+        float dx = float(q.x * 16 + 8 - item[n].ref[0]) / 16, dy = float(q.y * 16 + 8 - item[n].ref[1]) / 16;
+        vec4 along = tex_at(4), up = tex_at(8);
+        precise vec4 at = tex_at(0) + along * dx + up * dy;
+        precise float w = div(1, at.w);
+        precise vec3 t = at.xyz * w;
+        vec2 extent = vec2(st[s].tw[0], st[s].th[0]);
+        precise vec2 a = (along.xy - t.xy * along.w) * w * extent, b = (up.xy - t.xy * up.w) * w * extent;
+        precise float most = max(a.x * a.x + a.y * a.y, b.x * b.x + b.y * b.y);
+        f.t = t, f.rho = sqrt(max(most, 0.0));
+    }
+    return true;
+}
+
+vec3 line_texture(float t) {
+    precise vec4 v = tex_at(0) + tex_at(4) * t;
+    return vec3(div(v.x, v.w), div(v.y, v.w), div(v.z, v.w));
+}
+
+bool line(ivec2 q, out Fragment f) {
+    bool steep = item[n].dx[2] != 0;
+    int along = steep ? q.y : q.x, other = steep ? q.x : q.y, count = (along - item[n].at[0]) * item[n].dx[0], width = item[n].dx[1];
+    if (count < 0 || count >= (item[n].at[1] - item[n].at[0]) * item[n].dx[0]) return false;
+    uint pattern = uint(item[n].ref[1]) & 0xFFFF, repeat = uint(item[n].ref[1]) >> 16;
+    if ((pattern >> ((uint(item[n].ref[0]) + uint(count)) / repeat & 15) & 1) == 0) return false;
+    precise float far = abs(float(along) + 0.5 - item[n].f[0]);
+    float t = item[n].scale > 0 ? clamp(div(far, item[n].scale), 0.0, 1.0) : 0;
+    precise float middle = item[n].f[1] + item[n].f[2] * t;
+    precise float edge = middle - float(width - 1) * 0.5;
+    int low = int(floor(edge));
+    if (other < low || other >= low + width) return false;
+    precise float z = item[n].z[0] + item[n].z[1] * t, d = item[n].eye[0] + item[n].eye[1] * t;
+    precise vec4 c = colour_at(0) + colour_at(4) * t;
+    f.c = c, f.z = z, f.distance = abs(d), f.textured = on(kTex);
+    if (f.textured) {
+        f.t = line_texture(t);
+        precise vec2 change = (f.t.xy - line_texture(item[n].scale > 0 ? clamp(div(far - 1, item[n].scale), 0.0, 1.0) : 0).xy) * vec2(st[s].tw[0], st[s].th[0]);
+        f.rho = sqrt(change.x * change.x + change.y * change.y);
+    }
+    return true;
+}
+
+void draw_item(ivec2 p) {
+    if (p.x < item[n].xa || p.x > item[n].xb || p.y < item[n].ya || p.y > item[n].yb) return;
+    s = item[n].state, fl = st[s].flags;
+    ivec2 q = ivec2(p.x - st[s].ox, st[s].oy - p.y);
+    uint at = uint(p.y) * kWidth + uint(p.x);
+    if ((window[at >> 2] >> ((at & 3) * 8) & 0xFF) != st[s].window) return;
+    Fragment f;
+    switch (item[n].kind) {
+        case kTriangle: if (!triangle(p, q, f)) return; break;
+        case kLine: if (!line(q, f)) return; break;
+        case kBox: f.c = colour_at(0), f.z = item[n].z[0], f.distance = item[n].eye[0], f.textured = false; break;
+        case kSpan: {
+            uint k = uint(item[n].ref[0]) + uint(p.x - item[n].xa) * kSpanWords;
+            f.c = vec4(span[k], span[k + 1], span[k + 2], span[k + 3]), f.z = span[k + 4], f.distance = span[k + 5], f.textured = false;
+            break;
+        }
+        default: {
+            uint which = uint(item[n].at[1]);
+            if ((which & 1) != 0)
+                for (uint t = 0; t < 2; ++t)
+                    if ((st[s].targets >> t & 1) != 0) pixel[t] = (pixel[t] & ~st[s].mask) | (uint(item[n].at[0]) & st[s].mask);
+            if ((which & 2) != 0) pixel_depth = item[n].z[0];
+            if ((which & 4) != 0) pixel_stencil = ((pixel_stencil & ~st[s].st_write) | (uint(item[n].at[2]) & st[s].st_write)) & 0xFF;
+            return;
+        }
+    }
+    float z = clamp(f.z, 0.0, 1.0);
+    // The texture has no say in the tests unless its alpha can drop the fragment first.
+    if (!on(kAlphaTest) && !tested(z)) return;
+    if (f.textured) f.c = textured(f.c, f.t, f.rho);
+    if (on(kFog)) f.c = fogged(f.c, f.distance);
+    if (on(kAlphaTest) && (!compare(st[s].alpha_func, f.c.a, st[s].alpha_ref) || !tested(z))) return;
+    write(f.c);
+}
+
+void main() {
+    ivec2 g = ivec2(gl_WorkGroupID.xy), p = (ivec2(batch.tx0, batch.ty0) + g) * 8 + ivec2(gl_LocalInvocationID.xy);
+    uint bin = uint(g.y * batch.ntx + g.x) * kBinWords, words = bins[bin];
+    if (words == 0) return;
+    const uint kPlane = kWidth * kHeight;
+    uint at = uint(p.y) * kWidth + uint(p.x);
+    pixel[0] = colour[at], pixel[1] = colour[kPlane + at], pixel_depth = depth[at], pixel_stencil = stencil[at];
+    uint first = pixel[0], second = pixel[1], old_stencil = pixel_stencil;
+    float old_depth = pixel_depth;
+    for (; words != 0; words &= words - 1) {
+        uint w = uint(findLSB(words));
+        for (uint m = bins[bin + 1 + w]; m != 0; m &= m - 1) {
+            n = w * 32 + uint(findLSB(m));
+            draw_item(p);
+        }
+    }
+    if (pixel[0] != first) colour[at] = pixel[0];
+    if (pixel[1] != second) colour[kPlane + at] = pixel[1];
+    if (pixel_depth != old_depth) depth[at] = pixel_depth;
+    if (pixel_stencil != old_stencil) stencil[at] = pixel_stencil;
+}

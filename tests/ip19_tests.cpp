@@ -1126,3 +1126,171 @@ TEST(ip19_bus_clock_counter_starts_at_a_reset) {
     m.run(1000);
     CHECK(m.cpu().gpr[9] < 1000);  // the PROM stops with an error if it goes on counting
 }
+
+namespace {
+
+// What a scene of many shapes at random uses besides colours and depth
+enum Feature : u32 {
+    kTextures = 1, kBlending = 2, kStencils = 4, kFogs = 8, kSmoothEdges = 16, kPatterns = 32, kLogics = 64, kBitmaps = 128, kBothBuffers = 256,
+    kLooks = 512, kAlpha = 1024, kMipmaps = 2048, kIndices = 4096
+};
+
+void random_scene(Board& b, u32 uses, unsigned shapes) {
+    constexpr u32 kWide = 500, kHigh = 400;
+    const auto f = Board::f;
+    b.program(uses & kIndices);
+    b.send(0x11F, {1, 12, 100, 200, 100 + kWide - 1, 200 + kHigh - 1});
+    b.send(0x11F, {1, 13, 300, 300, 379, 359});  // a window in front of it
+    b.send(0x3AF, {12 << 16 | 1, 100 << 16 | (1024 - 200 - kHigh), kWide << 16 | kHigh, 0});
+    b.send(0x035, {0, 0, kWide, kHigh});
+    b.send(0x348, {12, uses & kIndices ? 1u : 0u, 1, 0});
+    u32 seed = 11 + uses;
+    const auto next = [&] { return seed = seed * 1664525u + 1013904223u, seed >> 16; };
+    const auto unit = [&] { return static_cast<float>(next()) / 65535.0f; };
+    const auto enable = [&](bool on, u32 what) { b.send(on ? 0x071 : 0x0B1, {what}); };
+    const auto variable = [&](u32 cmd, const std::vector<u32>& words) {
+        b.venice.fifo_write(0x8000 | cmd << 5, static_cast<u32>(words.size()));
+        for (const u32 w : words) b.venice.fifo_write(0, w);
+        b.venice.fifo_write(0xFF << 5, 0);
+    };
+    enable(true, 0x0B71);
+    b.send(0x131, {0x4500});
+    const auto texture = [&](u32 bank, u32 at, u32 size) {
+        std::vector<u32> load(39);
+        load[2] = bank, load[3] = at, load[5] = 4, load[6] = load[7] = size, load[8] = 1;
+        for (u32 i = 14; i < 18; ++i) load[i] = f(1);
+        load[23] = 4, load[25] = 2, load[29] = load[30] = 0x8080808, load[35] = size * size;
+        variable(0x139, load);
+        b.venice.fifo_write(0x1C0 << 5, size * size);
+        for (u32 i = 0; i < size * size; ++i) b.venice.fifo_write(0, next() << 16 | next());
+        b.venice.fifo_write(0xFF << 5, 0);
+    };
+    if (uses & kTextures)
+        for (u32 l = 0; l < 6; ++l) texture((l & 1) ? 0 : 0x100000, 0x400 * (l + 1), 32 >> l);
+    for (unsigned k = 0; k < shapes; ++k) {
+        if (k % 7 == 0) {
+            b.send(0x009, {0x200 + next() % 8});
+            b.send(0x1D2, {next() % 4 != 0});
+            enable(next() % 4 != 0, 0x0B71);
+        }
+        if (k % 5 == 0) b.send(0x109, {next() % 3 != 0});
+        if (uses & kTextures && k % 6 == 0) {
+            static constexpr std::array<u32, 4> kWays{0x60, 0x68, 0x1C, 0x54};
+            const u32 way = kWays[next() % 4], clamp = next() % 2, filter = next() % 8;
+            for (u32 i = 0; i < 3; ++i) b.send(0x015, {0x2D + i, next() & 0xFFF});
+            if (uses & kMipmaps) {
+                std::vector<u32> w(30);
+                w[0] = 4, w[2] = w[3] = f(1), w[5] = 5 << 12 | 0x55, w[8] = clamp, w[9] = next() % 2, w[11] = filter, w[28] = way, w[29] = next() % 2;
+                for (u32 l = 0; l < 6; ++l) w[12 + l] = 0x400 * (l + 1) | (l == 0 ? 0x100000 : 0);
+                b.venice.fifo_write(0x12E << 5, w[0]);
+                for (u32 i = 1; i < 30; ++i) b.venice.fifo_write(0, w[i]);
+                b.venice.fifo_write(0xFF << 5, 0);
+            } else b.send(0x126, {4, f(1), f(1), 4, 0x55, clamp, next() % 2, 0, filter, 0x100400, way, next() % 2});
+        }
+        if (uses & kBlending && k % 4 == 0) {
+            static constexpr std::array<u32, 15> kFactors{0, 1, 0x300, 0x301, 0x302, 0x303, 0x304, 0x305, 0x306, 0x307, 0x308, 0x8001, 0x8002, 0x8003, 0x8004};
+            static constexpr std::array<u32, 5> kEquations{0x8006, 0x8007, 0x8008, 0x800A, 0x800B};
+            enable(next() % 4 != 0, 0x0BE2);
+            b.send(0x172, {kFactors[next() % 15], kFactors[next() % 15]});
+            b.send(0x133, {kEquations[next() % 5]});
+            b.send(0x15C, {f(unit()), f(unit()), f(unit()), f(unit())});
+            b.send(0x17D, {next() % 4 != 0, next() % 4 != 0, 1, next() % 4 != 0});
+        }
+        if (uses & kStencils && k % 3 == 0) {
+            static constexpr std::array<u32, 6> kOps{0x1E00, 0, 0x1E01, 0x1E02, 0x1E03, 0x150A};
+            enable(next() % 4 != 0, 0x0B90);
+            b.send(0x13C, {0x200 + next() % 8, next() % 5, next() % 2 ? 0xFFu : 3u});
+            b.send(0x134, {kOps[next() % 6], kOps[next() % 6], kOps[next() % 6]});
+            b.send(0x1C9, {next() % 2 ? 0xFFu : 0x0Fu});
+        }
+        if (uses & kFogs && k % 9 == 0) {
+            enable(next() % 4 != 0, 0x0B60);
+            b.send(0x0DE, {0xB65, f(std::array{2048.0f, 2049.0f, 9729.0f}[next() % 3]), 0, 0, 0});
+            b.send(0x0DE, {0xB62, f(unit() * 3), 0, 0, 0});
+            b.send(0x0DE, {0xB66, f(unit()), f(unit()), f(unit()), f(1)});
+        }
+        if (uses & kSmoothEdges && k % 5 == 0) for (const u32 what : {0x0B10u, 0x0B20u, 0x0B41u}) enable(next() % 2, what);
+        if (uses & kPatterns && k % 5 == 0) {
+            enable(next() % 2, 0x0B24), enable(next() % 2, 0x0B42);
+            b.send(0x0D7, {1 + next() % 3, next()});
+            b.send(0x039, {0});
+            b.venice.fifo_write(0x1C0 << 5, 32);
+            for (u32 i = 0; i < 32; ++i) b.venice.fifo_write(0, next() << 16 | next());
+            b.venice.fifo_write(0xFF << 5, 0);
+        }
+        if (uses & kLogics && k % 4 == 0) enable(next() % 2, 0x0BF1), b.send(0x1F6, {0x1500 + next() % 16});
+        if (uses & kAlpha && k % 4 == 0) enable(next() % 4 != 0, 0x0BC0), b.send(0x156, {0x200 + next() % 8, f(unit())});
+        if (uses & kBothBuffers && k % 8 == 0) b.send(0x0F0, {std::array{0x404u, 0x405u, 0x408u}[next() % 3]});
+        if (uses & kBothBuffers && k % 200 == 199) b.send(0x348, {12, next() % 2 << 3, 1, 0});
+        if (uses & kIndices && k % 8 == 0) b.send(0x192, {next() | 0xF0});
+        if (k % 13 == 0) b.send(0x14C, {f(1 + 4 * unit())}), b.send(0x18C, {f(1 + 9 * unit())});
+        if (k % 150 == 149) {
+            b.send(0x01E, {0x4000, f(unit()), f(unit()), f(unit()), f(1)});
+            b.send(0x1B1, {f(unit())}), b.send(0x171, {next() % 8});
+            b.send(0x131, {std::array{0x4000u, 0x100u, 0x4500u, 0x400u}[next() % 4]});
+        }
+        if (uses & kLooks && k % 40 == 39) {
+            b.pixel(3, 3);
+            b.context(3, 0);  // X draws into the window
+            b.send(0x086, {8, 8, 120, 700, 0, 7});
+        }
+        const float x = unit() * 2 - 1, y = unit() * 2 - 1, size = k % 50 ? 0.25f : 2.5f;
+        if (uses & kBitmaps && k % 6 == 0) {
+            b.send(0x1DC, {f(x), f(y), f(unit()), f(1)});
+            b.send(0x1F9, {0});
+            b.venice.fifo_write(0x1BD << 5, 16);
+            for (const u32 w : {13u, f(0), f(0)}) b.venice.fifo_write(0, w);
+            b.venice.fifo_write(0xFF << 5, 0);
+            b.venice.fifo_write(0x1C0 << 5, 13);
+            for (u32 i = 0; i < 13; ++i) b.venice.fifo_write(0, next() << 16);
+            b.venice.fifo_write(0xFF << 5, 0);
+            continue;
+        }
+        const u32 kind = k % 5 == 1 ? 1 : k % 5 == 2 ? 0 : k % 5 == 3 ? 9 : 4;  // a line, a point, a polygon, triangles
+        b.send(0x00A + kind, {0});
+        for (u32 i = 0; i < (kind == 0 ? 1u : kind == 1 ? 2u : kind == 4 ? 3u : 4u); ++i) {
+            if (uses & kIndices) b.send(0x043, {f(unit() * 4095)});
+            else b.send(0x0BD, {f(unit()), f(unit()), f(unit()), f(unit())});
+            if (uses & kTextures) b.send(0x05C, {f(unit() * 3 - 1), f(unit() * 3 - 1), f(0), f(1)});
+            const float w = 0.5f + unit();
+            const float dx = kind == 9 ? (i == 1 || i == 2 ? 0.5f : -0.5f) : unit() - 0.5f, dy = kind == 9 ? (i >= 2 ? 0.5f : -0.5f) : unit() - 0.5f;
+            b.send(0x048, {f((x + dx * size) * w), f((y + dy * size) * w), f((unit() * 2 - 1) * w), f(w)});
+        }
+        b.send(0x007, {0});
+    }
+}
+
+}  // namespace
+
+// The host's graphics card draws the picture that the processor does; a card may round a colour the other way now and then.
+// Without a card that can there is nothing to test.
+TEST(ip19_venice_gl_on_the_graphics_card_is_the_same) {
+    static constexpr std::array<u32, 14> kScenes{0, kTextures, kTextures | kMipmaps, kBlending, kStencils, kFogs, kSmoothEdges, kPatterns, kLogics, kBitmaps,
+                                                 kBothBuffers | kLooks, kAlpha | kTextures, kIndices | kPatterns | kSmoothEdges, 0xFFF};
+    for (const u32 uses : kScenes) {
+        Board cpu, card;
+        std::string error;
+        if (!card.venice.use_gpu(error)) {
+            std::printf("  (skipped: %s)\n", error.c_str());
+            return;
+        }
+        random_scene(cpu, uses, 400), random_scene(card, uses, 400);
+        const auto &a = cpu.venice.raster().planes_gl, &b = card.venice.raster().planes_gl;
+        CHECK(b.gpu && !b.gpu->failed());
+        for (unsigned plane = 0; plane < 4; ++plane) b.host(plane, 0, 1024, false);
+        unsigned drawn = 0, differ = 0, far = 0, depth = 0, stencil = 0;
+        for (std::size_t i = 0; i < a.window.size(); ++i) {
+            for (unsigned k = 0; k < 2; ++k) {
+                drawn += a.color[k][i] != 0;
+                if (a.color[k][i] == b.color[k][i]) continue;
+                ++differ;
+                for (int s = 0; s < 32; s += 8) far += std::abs(static_cast<int>(a.color[k][i] >> s & 0xFF) - static_cast<int>(b.color[k][i] >> s & 0xFF)) > 2;
+            }
+            depth += std::abs(a.depth[i] - b.depth[i]) > 1e-6f;
+            stencil += a.stencil[i] != b.stencil[i];
+        }
+        if (far + depth + stencil > 50) std::printf("  scene %03x: of %u pixels %u differ, %u by more than a little; depth %u, stencil %u\n", uses, drawn, differ, far, depth, stencil);
+        CHECK(drawn > 50000);
+        CHECK(differ < 100 && far < 60 && depth < 30 && stencil < 30);
+    }
+}

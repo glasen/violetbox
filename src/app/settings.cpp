@@ -277,6 +277,7 @@ ip22::IndyConfig Settings::indy_config() const {
 ip19::Config Settings::onyx_config() const {
     ip19::Config c;
     c.graphics = graphics;
+    c.graphics_gpu = graphics_gpu;
     c.dip_switches = 4;
     if (!disk.empty()) c.drives.push_back({0, 1, ScsiDisk::Kind::Disk, disk});
     c.cdrom_drive = true;
