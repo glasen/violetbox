@@ -1,6 +1,6 @@
-# SiliconGhostImproved architecture
+# Violetbox architecture
 
-SiliconGhostImproved is an emulator for the SGI **Indy (IP22)**: MIPS R4000/R4400 CPU,
+Violetbox is an emulator for the SGI **Indy (IP22)**: MIPS R4000/R4400 CPU,
 the MC/HPC3/IOC2 chipset and **Newport (REX3)** graphics. It aims to run the
 original boot PROM and IRIX 5.3/6.5 unmodified at **≥100% of native speed**.
 It runs on Linux.
@@ -212,6 +212,6 @@ clock after every 1 ms slice (`--timing`):
 
 ## Legal
 
-SiliconGhostImproved is GPL-2.0-or-later. It does not ship SGI PROM images or IRIX;
+Violetbox is GPL-2.0-or-later. It does not ship SGI PROM images or IRIX;
 users supply their own dumps and media. GPL-compatible references (Linux,
 NetBSD, MAME's GPL-licensed code) may be consulted and adapted with attribution.

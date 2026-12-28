@@ -33,7 +33,7 @@ std::vector<PromImage> scan_proms(const std::string& folder);
 // Whether `p` can start the configured machine; if not, why not.
 bool prom_fits(const PromImage& p, const Settings& s, std::string& why);
 // The folder searched for PROMs: the setting, else "roms" in the current
-// folder if there is one, else the user's SiliconGhostImproved roms folder.
+// folder if there is one, else the user's Violetbox roms folder.
 std::string prom_folder(const Settings& s);
 // The PROM for the configuration: the newest suitable one in the PROM
 // folder. False, with a message saying

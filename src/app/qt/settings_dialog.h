@@ -29,7 +29,7 @@ public:
     static constexpr const char* kDiscFilter = "CD-ROM images (*.iso *.img *.bin *.raw *.cdr);;All files (*)";
     static constexpr const char* kSettingsFilter = "Settings (*.ini *.conf *.cfg);;All files (*)";
     // Where a file chooser starts: beside `current`, else in that folder of
-    // the user's SiliconGhostImproved folder.
+    // the user's Violetbox folder.
     static QString share_help();  // how to use the shared folder in IRIX
     static QString start_folder(const QString& current, const char* folder);
 

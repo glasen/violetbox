@@ -1,4 +1,4 @@
-# SiliconGhostImproved
+# Violetbox
 
 An open-source emulator for the SGI **Indy** and **Indigo²** (IP22, and the
 R10000 Indigo², IP28) and, in part, the **Onyx** (IP19): MIPS R4000, R4400, R4600, R5000 and R10000
@@ -34,13 +34,13 @@ two are separate projects: please report problems with this one here.
 
 ## Quick start
 
-SiliconGhostImproved does not include any SGI software: you need a dump of the
+Violetbox does not include any SGI software: you need a dump of the
 machine's boot PROM and, for IRIX, your own installation CDs (raw images of
 the discs).
 
-1. [Build it](#building) and start it once. It makes a `SiliconGhostImproved` folder in
+1. [Build it](#building) and start it once. It makes a `Violetbox` folder in
    your Documents folder.
-2. Put your PROM dump in its `roms` folder, under any name. SiliconGhostImproved
+2. Put your PROM dump in its `roms` folder, under any name. Violetbox
    recognises it and picks the right one for each machine.
 3. Open *Machine > Settings*: choose the machine, make a new NVRAM and a new
    blank disk image (the 4 GB default suits IRIX 5.3 and 6.5), and choose
@@ -55,7 +55,7 @@ NetBSD and OpenBSD.
 
 ## Status
 
-SiliconGhostImproved is under active development. What works today:
+Violetbox is under active development. What works today:
 
 - **Boot PROM:** the IP24 PROMs (5.0 and 5.3) pass their power-on tests, play the
   start-up chime and reach the System Maintenance Menu, on the serial
@@ -178,12 +178,12 @@ libslirp or Vulkan was not found.
 
 ## Running
 
-SiliconGhostImproved does not include any SGI software. You need your own dumps of
+Violetbox does not include any SGI software. You need your own dumps of
 the boot PROMs and, for IRIX, your own installation media.
 
 Put your PROM dumps, under any names, in a `roms` folder: the one in the
-SiliconGhostImproved folder (below), or one in the folder you start it from, or one
-named with `--roms`. SiliconGhostImproved recognises each dump (by its checksum,
+Violetbox folder (below), or one in the folder you start it from, or one
+named with `--roms`. Violetbox recognises each dump (by its checksum,
 or else the version string inside it) and starts each machine with the
 newest one that suits it: an Indy (IP24) PROM for the Indy, 5.3 Rev B10
 (070-9101-011) or later with an R5000, 5.0 Rev B6 (070-9101-007) or later
@@ -193,17 +193,17 @@ checking that one is fitted, and stop with a bus error. If there is none
 that fits, it says which it needs. Dumps read with each pair of
 bytes swapped are recognised and put right as they are loaded.
 
-Started with no arguments, SiliconGhostImproved opens its window with the machine
+Started with no arguments, Violetbox opens its window with the machine
 powered off: choose the NVRAM, disk and CD-ROM images and the rest in
 *Machine > Settings*, then power on. The settings are kept for next time.
 Given options on the command line, it powers on at once with them:
 
 ```sh
 # The PROM (from ./roms), with the serial console on the terminal
-build/siliconghostimproved --nvram indy.nvram --graphics none --headless
+build/violetbox --nvram indy.nvram --graphics none --headless
 
 # IRIX from an installed disk, with the CD available
-build/siliconghostimproved --nvram indy.nvram --disk irix.img --cdrom irix53.img --cpu r4400sc@175
+build/violetbox --nvram indy.nvram --disk irix.img --cdrom irix53.img --cpu r4400sc@175
 ```
 
 The machines and what each can be fitted with:
@@ -226,7 +226,7 @@ without it (the Challenge), are on the
 command line only.
 `r4400sc-2mb` is the R4400SC with 2 MB of secondary cache.
 
-The options (`siliconghostimproved --help` lists them too, and `siliconghostimproved --help indy`
+The options (`violetbox --help` lists them too, and `violetbox --help indy`
 what that machine can be fitted with and whether its PROM is there):
 
 | Option | Meaning |
@@ -235,7 +235,7 @@ what that machine can be fitted with and whether its PROM is there):
 | `--cpu MODEL[@MHZ]` | processor module, and the clock it runs at, e.g. `r4400sc@175` (default: the machine's usual module and clock). For the Onyx also how many: `2x`, `4x`, `4xr4400sc@150` |
 | `--ram MB` | memory size: 16, 32, 48, 64, 80, 96, 128, 144, 160, 192 or 256 (one or two banks of 16, 32, 64 or 128; default 64); on the Indigo² up to three banks (384); on the IP28 up to three banks of 64, 128, 256 or 512 (512 in two at most; 1024 in all); the Onyx has 128 |
 | `--graphics xl8\|xl24\|xz\|elan\|extreme\|solid-impact\|high-impact\|high-impact-aa\|max-impact\|none` | the machine's own board is the default: the 24-bit Newport in the Indy and the teal Indigo², Maximum IMPACT with 4 MB of texture memory in the two IMPACT models. `high-impact-1mb` and `max-impact-1mb` have 1 MB of texture memory. The Onyx has `re2`. The Indy and the teal Indigo² also run with no board (the console is then on the first serial port). `BOARD,gpu` draws the 3D graphics of the IMPACT boards and of `re2` on this computer's graphics card (Vulkan 1.2) instead of the processor; `BOARD,cpu` leaves it to the processor. The card is the default for `re2`, whose textured programs need it to run at full speed, the processor for IMPACT: a colour may differ by a step here and there, and without a suitable card the processor draws |
-| `--roms DIR` | the folder with all ROM files, from which the one the machine needs is chosen (default `./roms`, else `roms` in the SiliconGhostImproved folder) |
+| `--roms DIR` | the folder with all ROM files, from which the one the machine needs is chosen (default `./roms`, else `roms` in the Violetbox folder) |
 | `--nvram FILE` | NVRAM (the DS1386, and on the Indigo² the serial EEPROM), loaded at start and saved whenever the guest changes it |
 | `--console graphics\|serial` | write the PROM's console setting to the NVRAM at power-on: the screen and keyboard, or serial port 1 (default: leave it as the NVRAM has it) |
 | `--disk FILE` / `--cdrom FILE` | SCSI disk (ID 1) / CD-ROM (ID 4) image; repeat `--cdrom` for a set of discs |
@@ -275,14 +275,14 @@ own thread of the host; otherwise they take turns on one.
 
 ### The window
 
-SiliconGhostImproved keeps its files in one folder, made on first start:
-`SiliconGhostImproved` in your Documents folder (`~/Documents/SiliconGhostImproved`). It holds `settings.ini`, the message log
-`siliconghostimproved.log`, and `roms`, `diskImages` and `nvram` folders for PROM
+Violetbox keeps its files in one folder, made on first start:
+`Violetbox` in your Documents folder (`~/Documents/Violetbox`). It holds `settings.ini`, the message log
+`violetbox.log`, and `roms`, `diskImages` and `nvram` folders for PROM
 dumps, disk and CD-ROM images and NVRAM files, where the file choosers
 start. Started headless, it looks for PROMs in the same `roms` folder.
 
 Started from a terminal, the window carries on in the background and the
-terminal is free again at once; its messages go to `siliconghostimproved.log`
+terminal is free again at once; its messages go to `violetbox.log`
 (*Help > About* shows the path). `--log` keeps them on
 the terminal, and `--headless` always runs there.
 
@@ -309,7 +309,7 @@ a second instead.
   are VT100s with history (Shift+PgUp, the mouse wheel) and copy and paste
   (Ctrl+Shift+C/V). Without a graphics board the first
   one opens by itself. Only `--headless` connects the serial ports to the
-  terminal SiliconGhostImproved was started from.
+  terminal Violetbox was started from.
 - **Status bar:** power, disk, CD-ROM and network activity, the CPU's load
   (the time it is not idle), the pixels the Newport draws per second, and
   the CPU's speed as a multiple of the real one when busy, measured over
@@ -670,10 +670,10 @@ with performance layers on top that must give exactly the same results:
 SiliconGhost, on which this is based: Copyright (C) 2026 Andy Taylor. The changes
 made in this fork: Copyright (C) 2026 their authors, as the Git history names them.
 
-SiliconGhostImproved is free software, licensed under the GNU General Public License,
+Violetbox is free software, licensed under the GNU General Public License,
 version 2 or (at your option) any later version; see [LICENSE](LICENSE).
 
 It does not include SGI PROM images, IRIX or any other SGI software; users
 supply their own. SGI, Indy, IRIX and related names are trademarks of their
-respective owners. SiliconGhostImproved is an independent project, not affiliated
+respective owners. Violetbox is an independent project, not affiliated
 with or endorsed by them.

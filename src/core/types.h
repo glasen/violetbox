@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Andy Taylor
-// SiliconGhostImproved - fundamental types and helpers.
+// Violetbox - fundamental types and helpers.
 #pragma once
 
 #include <cstddef>

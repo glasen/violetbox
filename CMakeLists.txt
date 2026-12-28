@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Andy Taylor
 cmake_minimum_required(VERSION 3.21)
-project(SiliconGhostImproved VERSION 1.0.0 DESCRIPTION "SGI Indy, Indigo2 and Onyx emulator" LANGUAGES CXX)
+project(Violetbox VERSION 1.0.0 DESCRIPTION "SGI Indy, Indigo2 and Onyx emulator" LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -17,7 +17,7 @@ set(SG_VERSION "${PROJECT_VERSION}")
 
 # The window's keyboard needs the key codes of X11 or Wayland.
 if(NOT UNIX OR APPLE)
-  message(FATAL_ERROR "SiliconGhostImproved runs on Linux only")
+  message(FATAL_ERROR "Violetbox runs on Linux only")
 endif()
 find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets OpenGLWidgets)
 find_package(SDL3 CONFIG REQUIRED)
@@ -184,9 +184,9 @@ if(WIN32)
   target_link_libraries(sg_app PRIVATE shell32 ole32)  # the Documents folder
 endif()
 
-add_executable(siliconghostimproved src/app/main.cpp)
-target_link_libraries(siliconghostimproved PRIVATE sg_app sg_warnings)
-target_compile_definitions(siliconghostimproved PRIVATE SG_VERSION="${SG_VERSION}")
+add_executable(violetbox src/app/main.cpp)
+target_link_libraries(violetbox PRIVATE sg_app sg_warnings)
+target_compile_definitions(violetbox PRIVATE SG_VERSION="${SG_VERSION}")
 
 # The window (Qt 6), and the machine's sound and the key codes (SDL3)
 add_library(sg_window STATIC
@@ -210,7 +210,7 @@ add_library(sg_window STATIC
 set_target_properties(sg_window PROPERTIES AUTOMOC ON)
 target_compile_definitions(sg_window PRIVATE SG_VERSION="${SG_VERSION}")
 target_link_libraries(sg_window PUBLIC sg_app SDL3::SDL3 Qt6::Widgets Qt6::OpenGLWidgets PRIVATE sg_warnings)
-target_link_libraries(siliconghostimproved PRIVATE sg_window)
+target_link_libraries(violetbox PRIVATE sg_window)
 
 if(SG_BUILD_TESTS)
   enable_testing()

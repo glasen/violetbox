@@ -90,8 +90,8 @@ bool parse_debug(const std::string& list, Options& o, bool& any_clock, std::stri
 }  // namespace
 
 std::string help_text() {
-    return "SiliconGhostImproved " SG_VERSION
-           "\nusage: siliconghostimproved [options]\n"
+    return "Violetbox " SG_VERSION
+           "\nusage: violetbox [options]\n"
            "Without options the window opens with the machine off and the last settings.\n"
            "\n"
            "The machine\n"
@@ -105,7 +105,7 @@ std::string help_text() {
            "                      (default: the card for re2, the processor for IMPACT)\n"
            "  --roms DIR          folder with all ROM files, under any names; the one the machine\n"
            "                      needs is found by its contents\n"
-           "                      (default: ./roms, else roms in the SiliconGhostImproved folder)\n"
+           "                      (default: ./roms, else roms in the Violetbox folder)\n"
            "  --nvram FILE        the machine's settings memory, kept in this file\n"
            "  --console WHERE     graphics or serial: where the PROM talks (default: as in the NVRAM)\n"
            "\n"
@@ -195,7 +195,7 @@ bool parse_options(const std::vector<std::string>& args, Options& o, std::string
             continue;
         }
         if (a == "--version") {
-            o.print = "SiliconGhostImproved " SG_VERSION "\n";
+            o.print = "Violetbox " SG_VERSION "\n";
             return true;
         }
         if (a == "--headless") {

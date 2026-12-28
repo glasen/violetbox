@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Andy Taylor
-// SiliconGhostImproved front end. Started with no arguments it opens the window with
+// Violetbox front end. Started with no arguments it opens the window with
 // the machine powered off and the saved settings; with arguments it powers on
 // at once. With --headless both serial ports are connected
 // to this terminal.
@@ -186,7 +186,7 @@ int main(int argc, char** argv) {
     // its messages were asked for (--log).
     std::string log_file;
     if (!options.headless && !options.foreground) {
-        log_file = sg::app::user_file("siliconghostimproved.log");
+        log_file = sg::app::user_file("violetbox.log");
         if (sg::app::detach_from_terminal(argc, argv, log_file) == sg::app::Detach::Parent) return 0;
     }
 

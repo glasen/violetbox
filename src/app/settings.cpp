@@ -446,13 +446,13 @@ std::string user_data_folder() {
     PWSTR documents = nullptr;
     std::string folder;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &documents)))
-        folder = (std::filesystem::path(documents) / "SiliconGhostImproved").string();
+        folder = (std::filesystem::path(documents) / "Violetbox").string();
     CoTaskMemFree(documents);
     return folder;
 #else
     const char* home = std::getenv("HOME");
     if (!home || !*home) return {};
-    return (std::filesystem::path(home) / "Documents" / "SiliconGhostImproved").string();
+    return (std::filesystem::path(home) / "Documents" / "Violetbox").string();
 #endif
 }
 
@@ -500,7 +500,7 @@ bool save_settings(const std::string& path, const Settings& s, std::string& erro
     const std::string tmp = path + ".tmp";
     {
         std::ofstream f(tmp, std::ios::trunc);
-        f << "# SiliconGhostImproved settings\n";
+        f << "# Violetbox settings\n";
         f << "prom_dir=" << s.prom_dir << "\nnvram=" << s.nvram << "\ndisk=" << s.disk << "\n";
         for (const auto& c : s.cdroms) f << "cdrom=" << c << "\n";
         f << "machine=" << s.machine << "\ncpu=" << s.cpu << "\ncpu_mhz=" << s.cpu_mhz << "\nram_mb=" << s.ram_mb << "\ngraphics=" << graphics_name(s)

@@ -28,7 +28,7 @@ namespace sg::app {
 
 namespace {
 
-constexpr const char* kName = "SiliconGhostImproved";
+constexpr const char* kName = "Violetbox";
 
 QString str(const std::string& s) { return QString::fromStdString(s); }
 
@@ -181,9 +181,9 @@ void MainWindow::create_menus() {
                                  "<p>All other keys go to the machine, by their position on the keyboard. In a serial terminal, "
                                  "Ctrl+Shift+C and Ctrl+Shift+V copy and paste.</p>");
     });
-    help->addAction("About SiliconGhostImproved", this, [this] {
-        QMessageBox::about(this, "About SiliconGhostImproved",
-                           QString("<p><b>SiliconGhostImproved %1</b><br>An SGI Indy, Indigo2 and Onyx emulator</p>"
+    help->addAction("About Violetbox", this, [this] {
+        QMessageBox::about(this, "About Violetbox",
+                           QString("<p><b>Violetbox %1</b><br>An SGI Indy, Indigo2 and Onyx emulator</p>"
                                    "<p>Based on SiliconGhost, Copyright (C) 2026 Andy Taylor<br>GNU General Public License, version 2 or later</p>"
                                    "<p>Window: Qt %2%3</p><p>SGI, Indy and IRIX are trademarks of their owners.</p>")
                                .arg(SG_VERSION, qVersion(),
@@ -393,7 +393,7 @@ void MainWindow::share_folder(const std::string& folder, bool read_only) {
     // A machine described on the command line does not replace the saved one.
     const bool save = !options_.power_on || !options_.settings_file.empty();
     use_settings(s, save);
-    note(folder.empty() ? QString("No folder is shared") : "Shared" + QString(save ? ": " : " until SiliconGhostImproved is closed: ") + str(folder));
+    note(folder.empty() ? QString("No folder is shared") : "Shared" + QString(save ? ": " : " until Violetbox is closed: ") + str(folder));
 }
 
 void MainWindow::show_share_help() {
@@ -408,7 +408,7 @@ void MainWindow::save_screenshot() {
         note("There is no picture to save");
         return;
     }
-    const QString name = "SiliconGhostImproved " + QDateTime::currentDateTime().toString("yyyy-MM-dd HH-mm-ss") + ".png";
+    const QString name = "Violetbox " + QDateTime::currentDateTime().toString("yyyy-MM-dd HH-mm-ss") + ".png";
     const QString f = QFileDialog::getSaveFileName(
         this, "Save Screenshot", QDir(QStandardPaths::writableLocation(QStandardPaths::PicturesLocation)).filePath(name),
         "PNG pictures (*.png)");
@@ -493,7 +493,7 @@ int run_window(Settings settings, const WindowOptions& options, volatile std::si
     // Qt ends the program if it finds no display.
     if (!std::getenv("WAYLAND_DISPLAY") && !std::getenv("DISPLAY") && !std::getenv("QT_QPA_PLATFORM")) return -1;
     static int argc = 1;
-    static char name[] = "siliconghostimproved";
+    static char name[] = "violetbox";
     static char* argv[] = {name, nullptr};
     QApplication app(argc, argv);
     QApplication::setApplicationName(kName);

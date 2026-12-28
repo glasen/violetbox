@@ -157,8 +157,8 @@ void apply_log_level(const std::string& level);
 // key is unknown or the value malformed.
 bool set_option(Settings& s, const std::string& key, const std::string& value, std::string& error);
 
-// The user's folder for SiliconGhostImproved: the settings, the log, and roms,
-// diskImages and nvram folders for machine files: SiliconGhostImproved in the
+// The user's folder for Violetbox: the settings, the log, and roms,
+// diskImages and nvram folders for machine files: Violetbox in the
 // user's Documents folder. Empty if the home folder is unknown.
 std::string user_data_folder();
 // Makes the folder and its subfolders where they are missing.

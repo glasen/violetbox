@@ -1,4 +1,4 @@
-# Builds SiliconGhostImproved, runs its unit tests and packages it as an
+# Builds Violetbox, runs its unit tests and packages it as an
 # AppImage. A version tag (vX.Y.Z) puts it in a release, whose notes are the
 # tag's message.
 # Run it by hand to rebuild an existing tag, or with a branch to build the
@@ -41,7 +41,7 @@ jobs:
           if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null && [ "${TAG#v}" != "$TAG" ]; then
             v="${TAG#v}"
             # The tag must match the version the program reports.
-            p=$(sed -n 's/^project(SiliconGhostImproved VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+            p=$(sed -n 's/^project(Violetbox VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
             [ "${v%%-*}" = "$p" ] || { echo "tag $TAG does not match project version $p in CMakeLists.txt"; exit 1; }
             echo "release=true" >> "$GITHUB_OUTPUT"
           else
@@ -89,23 +89,23 @@ jobs:
           chmod +x linuxdeploy-x86_64.AppImage
           wget -q https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
           chmod +x linuxdeploy-plugin-qt-x86_64.AppImage
-          cp graphics/icon.svg siliconghostimproved.svg
-          cat > siliconghostimproved.desktop <<'EOF'
+          cp graphics/icon.svg violetbox.svg
+          cat > violetbox.desktop <<'EOF'
           [Desktop Entry]
           Type=Application
-          Name=SiliconGhostImproved
+          Name=Violetbox
           Comment=SGI Indy and Indigo2 emulator
-          Exec=siliconghostimproved
-          Icon=siliconghostimproved
+          Exec=violetbox
+          Icon=violetbox
           Categories=System;Emulator;
           EOF
-          ./linuxdeploy-x86_64.AppImage --appdir AppDir --executable build/siliconghostimproved \
-            --desktop-file siliconghostimproved.desktop --icon-file siliconghostimproved.svg --plugin qt --output appimage
-          mv SiliconGhostImproved-x86_64*.AppImage "SiliconGhostImproved-${{ needs.version.outputs.name }}-linux-x86_64.AppImage"
+          ./linuxdeploy-x86_64.AppImage --appdir AppDir --executable build/violetbox \
+            --desktop-file violetbox.desktop --icon-file violetbox.svg --plugin qt --output appimage
+          mv Violetbox-x86_64*.AppImage "Violetbox-${{ needs.version.outputs.name }}-linux-x86_64.AppImage"
       - uses: actions/upload-artifact@v7
         with:
           name: linux
-          path: SiliconGhostImproved-*.AppImage
+          path: Violetbox-*.AppImage
           retention-days: 7
 
   release:
@@ -133,5 +133,5 @@ jobs:
             git tag -l --format='%(contents:body)' "$TAG" > notes.md
             pre=""; case "$v" in *-*) pre="--prerelease";; esac
             gh release create "$TAG" assets/* --verify-tag $pre \
-              --title "SiliconGhostImproved $v" --notes-file notes.md
+              --title "Violetbox $v" --notes-file notes.md
           fi
