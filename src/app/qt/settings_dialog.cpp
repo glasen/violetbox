@@ -353,8 +353,7 @@ QWidget* SettingsDialog::network_page() {
         "<pre>ifconfig ec0 10.0.2.15 netmask 255.255.255.0 up\n"
         "route add default 10.0.2.2 1\n"
         "echo nameserver 10.0.2.3 > /etc/resolv.conf</pre>"
-        "<p>On IRIX 6.5 then also: <code>nsadmin restart</code></p>"
-        "<p>NetBSD and OpenBSD set everything up by DHCP.</p>");
+        "<p>On IRIX 6.5 then also: <code>nsadmin restart</code></p>");
     net_help_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     form->addRow(net_help_);
     connect(net_, &QComboBox::currentIndexChanged, this, &SettingsDialog::show_network);

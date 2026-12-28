@@ -264,10 +264,6 @@ TEST(settings_platform_limits_processor_clock_and_memory) {
     s.cpu = "r4600sc";
     app::make_consistent(s, true);
     CHECK_EQ(s.cpu_mhz, 133.0);
-    s.machine = "indigo2";
-    bool ecoff = false;
-    for (const auto& n : app::configuration_notes(s)) ecoff |= n.find("ECOFF") != std::string::npos;
-    CHECK(ecoff);
 }
 
 TEST(settings_check_hardware_refuses_impossible_combinations) {

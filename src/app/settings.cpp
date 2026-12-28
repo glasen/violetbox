@@ -226,24 +226,19 @@ std::vector<std::string> configuration_notes(const Settings& s) {
     const CpuModel* cpu = find_cpu_model(s.cpu);
     char text[160];
     if (!platform.board) {
-        notes.push_back("IRIX 6.5 runs, up to 6.5.22, and IRIX 5.3 with SGI's patches for the Onyx. No sound yet. "
-                        "Most programs of the older IRIS GL do not work yet; OpenGL does.");
+        notes.push_back("IRIX 6.5 runs, up to 6.5.22, and IRIX 5.3 with SGI's patches for the Onyx. No sound yet.");
     } else if (platform.board == ip22::Board::Indigo2R10000) {
-        notes.push_back("IRIX 6.5 runs, up to 6.5.22, the last release for this machine; so does OpenBSD.");
+        notes.push_back("IRIX 6.5 runs, up to 6.5.22, the last release for this machine.");
     } else if (platform.board == ip22::Board::Indigo2 && !platform.headless) {
         notes.push_back("IRIX 6.5 runs. A disk installed on an Indy or a teal Indigo2 lacks the IMPACT driver.");
     } else if (platform.board == ip22::Board::Indigo2) {
         notes.push_back("IRIX 5.3 and 6.5 run (disks installed on an Indy boot unchanged).");
-        notes.push_back("NetBSD and OpenBSD do not start with the 5.1 Indigo2 PROM: it loads only ECOFF programs and "
-                        "their boot loaders are ELF.");
     } else {
-        notes.push_back("IRIX 5.3 and 6.5, NetBSD and OpenBSD run.");
+        notes.push_back("IRIX 5.3 and 6.5 run.");
     }
     if (s.graphics && s.graphics_board == "solid-impact")
         notes.push_back("Solid IMPACT has no texture memory: IRIX draws textured OpenGL on the processor, slowly.");
     if (platform.board == ip22::Board::Indigo2 && platform.headless) notes.push_back("The EISA slots are empty.");
-    if (cpu && cpu->core == mips::Core::R4600 && cpu->scache_bytes)
-        notes.push_back("NetBSD does not use the R4600SC's secondary cache (IRIX does).");
     if (cpu) {
         const auto& speeds = cpu->mhz(platform);
         if (std::find(speeds.begin(), speeds.end(), s.cpu_mhz) == speeds.end()) {
