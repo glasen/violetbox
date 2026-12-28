@@ -281,6 +281,7 @@ int main(int argc, char** argv) try {
         }
     }
     std::fflush(stdout);
+    if (machine.powered_off()) std::fprintf(stderr, "\n[%8.3f] powered off", stamp());
     std::fprintf(stderr, "\nthe last %.0f s took %.2f s\n", last_part, std::chrono::duration<double>(std::chrono::steady_clock::now() - part_start).count());
     for (unsigned n = 0; n < machine.processors(); ++n) {
         const auto& cpu = machine.processor(n);

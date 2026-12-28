@@ -86,7 +86,7 @@ public:
     void reset() override;
     bool load_elf(const std::string& path, std::string& error) override;
     u64 run(u64 cycles) override;
-    bool powered_off() const override { return false; }  // it has a key switch, which software cannot turn
+    bool powered_off() const override { return powered_off_; }
     bool timing_cpu() const override;
     mips::R4000& cpu() override { return cpus_[0]->cpu; }
     unsigned processors() const override { return static_cast<unsigned>(cpus_.size()); }
@@ -125,7 +125,8 @@ public:
 
 private:
     std::function<void(const std::string&)> on_trace_;
-    static constexpr unsigned kNvramVersion = 1, kNvramConsole = 2, kNvramNonstop = 0x113, kNvramChecksum = 0x368;
+    static constexpr unsigned kNvramVersion = 1, kNvramConsole = 2, kNvramNonstop = 0x113, kNvramRequest = 0x31B, kNvramChecksum = 0x368;
+    enum Request : u8 { kHalt = 1, kPowerDown, kRestart, kReboot };  // (kRestart: to the PROM's menu, what `init 0` asks for)
     static constexpr unsigned kCpuSlot = 1, kMemSlot = 2, kIo4Slot = 3;
     static constexpr unsigned kEpcAdapter = 1, kAudioAdapter = 2, kS1Adapter = 4, kGraphicsAdapter = 5;
     static constexpr unsigned kConsoleDuart = 2, kConsoleChannel = 0;
@@ -279,6 +280,7 @@ private:
     u64 nvram_changes_ = 0;
     unsigned buttons_ = 0;  // held, as mouse_motion() has them
     std::atomic<bool> reset_pending_{false};
+    bool powered_off_ = false;
 };
 
 }  // namespace sg::ip19

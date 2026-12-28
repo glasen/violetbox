@@ -258,8 +258,9 @@ It needs these ROM files in the ROM folder, under any names:
 A new NVRAM starts with the graphical PROM's menu (`--console serial`: on the
 first serial port). Start the installed system there; `setenv AutoLoad Yes` in the command
 monitor makes that automatic. The Onyx has a key switch, not
-a power button: shut IRIX down (`init 0`, or *System > Shut Down System* on the desktop) and, once the
-PROM is back, use *Machine > Power Off Now*.
+a power button: shut IRIX down (`init 0`, or *System > Shut Down System* on the desktop), and the machine
+goes off when it has finished. (A real one then waits in the PROM's menu for somebody to turn the key. To
+get to that menu, choose *Stop for Maintenance* while it starts.)
 
 It has one processor unless told otherwise (`--cpu 2x`, `--cpu 4x`, or
 *Processors* in the settings). While two or more have work, each runs on its

@@ -1230,6 +1230,23 @@ TEST(ip19_reset_register_restarts_the_machine) {
     CHECK(!m.powered_off());
 }
 
+// IRIX leaves its request for the PROM in the NVRAM before it resets the machine: 3 after `init 0`, 4 after `init 6`.
+TEST(ip19_shutdown_switches_the_machine_off) {
+    for (const u8 request : {u8{3}, u8{4}}) {
+        ip19::Config c = empty_machine();
+        c.nvram.assign(4096, 0);
+        c.nvram[0] = 0xA5;
+        c.nvram[0x31B] = request;
+        u32 at = 0;
+        for (const u32 w : {0x3C08B800u, 0xAD000010u, 0x1000FFFFu, 0u})  // lui t0, 0xB800; sw zero, 0x10(t0); b .; nop
+            for (int shift = 24; shift >= 0; shift -= 8) c.cpu_prom[at++] = static_cast<u8>(w >> shift);
+        ip19::Machine m(c);
+        for (int i = 0; i < 3 && !m.powered_off(); ++i) m.run(1000);
+        CHECK_EQ(m.powered_off(), request == 3);
+        CHECK_EQ(m.nvram()[0x31B], request == 3 ? 0 : 4);  // the next start boots IRIX again
+    }
+}
+
 TEST(ip19_bus_clock_counter_starts_at_a_reset) {
     ip19::Config c = empty_machine();
     u32 at = 0;

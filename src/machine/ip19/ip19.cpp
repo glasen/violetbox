@@ -495,7 +495,15 @@ u64 Machine::run(u64 cycles) {
         scheduler_.run_due(earliest());
         enet_->service();
         if (reset_pending_) {
-            SG_LOG(Info, "ip19", "system reset");
+            // IRIX tells the PROM why. A real Onyx shows the PROM's menu after a shutdown, until somebody turns the key; that is done here.
+            u8& request = nvram_[kNvramRequest];
+            SG_LOG(Info, "ip19", "system reset, request %u", request);
+            if (request >= kHalt && request <= kRestart) {
+                request = 0;  // as the PROM leaves it
+                ++nvram_changes_;
+                powered_off_ = true;
+                break;
+            }
             reset();
             clear_stop();
         } else if (cpu().stop_requested()) {
@@ -544,7 +552,7 @@ void Machine::load_nvram_image(const std::vector<u8>& image) {
 u8 Machine::nvram_checksum() const {
     u8 sum = 0xA5;
     for (unsigned i = 0; i < 0xFDA; ++i) {
-        if (i != kNvramChecksum && i != 0x31B) sum ^= nvram_[i];
+        if (i != kNvramChecksum && i != kNvramRequest) sum ^= nvram_[i];
         sum = static_cast<u8>(sum << 1 | sum >> 7);
     }
     return sum;
