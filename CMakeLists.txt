@@ -65,11 +65,23 @@ add_library(sg_emu STATIC
   src/devices/seeq8003.cpp
   src/devices/test_device.cpp
   src/devices/wd33c93.cpp
+  src/devices/wd95a.cpp
   src/devices/z85230.cpp
+  src/machine/ip19/enet.cpp
+  src/machine/ip19/ip19.cpp
+  src/machine/ip19/s1.cpp
+  src/machine/ip19/keyboard.cpp
+  src/machine/ip19/roms.cpp
+  src/machine/ip19/venice.cpp
+  src/machine/ip19/venice_gl.cpp
+  src/machine/ip19/venice_modes.cpp
+  src/machine/ip19/venice_pixels.cpp
+  src/machine/ip19/venice_raster.cpp
   src/machine/ip22/gr2.cpp
   src/machine/ip22/gr2_engine.cpp
   src/machine/ip22/gr2_gl.cpp
   src/machine/ip22/gr2_raster.cpp
+  src/machine/machine.cpp
   src/machine/ip22/hal2.cpp
   src/machine/ip22/hpc3.cpp
   src/machine/ip22/indy.cpp
@@ -204,6 +216,7 @@ if(SG_BUILD_TESTS)
     tests/misc_tests.cpp
     tests/device_tests.cpp
     tests/fpu_cache_tests.cpp
+    tests/ip19_tests.cpp
     tests/ip22_tests.cpp
     tests/impact_tests.cpp
     tests/newport_tests.cpp
@@ -224,4 +237,9 @@ if(SG_BUILD_TESTS)
     endif()
   endif()
   add_test(NAME sg_tests COMMAND sg_tests)
+  # Runs the Onyx (IP19) without a window by a script of keys, clicks and pictures
+  if(NOT WIN32)
+    add_executable(sg_ip19 tests/ip19_run.cpp)
+    target_link_libraries(sg_ip19 PRIVATE sg_emu sg_warnings)
+  endif()
 endif()

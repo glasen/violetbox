@@ -8,6 +8,9 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <stdexcept>
+
+#include "machine/ip19/roms.h"
 
 namespace sg::app {
 
@@ -165,9 +168,11 @@ std::vector<PromImage> scan_proms(const std::string& folder) {
     return found;
 }
 
-// The PROM system a board needs.
-static const char* prom_system(ip22::Board board) {
-    switch (board) {
+// The PROM system a machine needs.
+static const char* prom_system(const Settings& s) {
+    const auto board = platform_of(s).board;
+    if (!board) return "ip19";
+    switch (*board) {
         case ip22::Board::Indigo2: return "ip22";
         case ip22::Board::Indigo2R10000: return "ip28";
         default: return "ip24";
@@ -175,8 +180,7 @@ static const char* prom_system(ip22::Board board) {
 }
 
 bool prom_fits(const PromImage& p, const Settings& s, std::string& why) {
-    const ip22::Board board = board_of(s);
-    const std::string needed = prom_system(board);
+    const std::string needed = prom_system(s);
     const std::string name = std::filesystem::path(p.path).filename().string();
     if (p.system.empty()) {
         why = name + " is not an SGI PROM image this emulator knows";
@@ -186,6 +190,10 @@ bool prom_fits(const PromImage& p, const Settings& s, std::string& why) {
         why = name + " is the " + system_name(p.system) + " PROM; the " + system_name(needed) + " needs its own";
         return false;
     }
+    if (!p.version.starts_with(s.prom_version)) {
+        why = name + " has version " + p.version;
+        return false;
+    }
     const CpuModel* cpu = find_cpu_model(s.cpu);
     if (cpu && cpu->core == mips::Core::R5000 && !p.r5000) {
         why = name + " (" + p.version + ") predates the R5000: it needs 5.3 Rev B10 (070-9101-011) or later";
@@ -193,7 +201,7 @@ bool prom_fits(const PromImage& p, const Settings& s, std::string& why) {
     }
     if (cpu && cpu->core == mips::Core::R4600 && !p.r4600) {
         why = name + " (" + p.version + ") predates the R4600: it needs " +
-              (board == ip22::Board::Indy ? "5.0 Rev B6 (070-9101-007)" : "5.3 Rev E (070-1367-012)") + " or later";
+              (needed == "ip24" ? "5.0 Rev B6 (070-9101-007)" : "5.3 Rev E (070-1367-012)") + " or later";
         return false;
     }
     if (s.graphics && is_impact(s.graphics_board) && !p.impact) {
@@ -219,12 +227,25 @@ std::string prom_folder(const Settings& s) {
 bool select_prom(const Settings& s, PromImage& out, std::string& error) {
     std::string why;
     const std::string folder = prom_folder(s);
+    if (!platform_of(s).board) {  // the Onyx has several ROMs; the IO4 board's makes the difference
+        try {
+            const ip19::Roms roms = ip19::find_roms(folder, s.prom_version, s.graphics);
+            out = {};
+            out.system = "ip19";
+            out.path = roms.io4_path;
+            out.version = roms.io4_version_text();
+            return true;
+        } catch (const std::runtime_error& e) {
+            error = e.what();
+            return false;
+        }
+    }
     const PromImage* best = nullptr;
     std::vector<std::string> unsuitable;
     const std::vector<PromImage> found = scan_proms(folder);
     for (const PromImage& p : found) {
         if (!prom_fits(p, s, why)) {
-            if (p.system == prom_system(board_of(s))) unsuitable.push_back(why);
+            if (p.system == prom_system(s)) unsuitable.push_back(why);
             continue;
         }
         if (!best || p.rank > best->rank) best = &p;
@@ -233,7 +254,7 @@ bool select_prom(const Settings& s, PromImage& out, std::string& error) {
         out = *best;
         return true;
     }
-    const std::string system = prom_system(board_of(s));
+    const std::string system = prom_system(s);
     error = std::string("no ") + system_name(system) + " boot PROM for this configuration in " + folder +
             ": put a dump there, such as " +
             (system == "ip22"   ? "ip22prom.070-1367-012.bin"

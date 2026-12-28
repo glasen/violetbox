@@ -30,7 +30,9 @@ src/core/          types, endian helpers, 128-bit multiply, logging
 src/mem/           physical bus (64 KiB page table → host RAM or Device)
 src/cpu/r4000/     R4000/R4400: interpreter, COP0/TLB, disassembler (JIT later: src/cpu/r4000/jit/)
 src/devices/       chipset and peripheral models (stub device for now)
-src/machine/ip22/  IP22 memory map and Indy machine assembly
+src/machine/       machine.h: what the front end sees of a machine (Machine) and its screen (Display)
+src/machine/ip22/  Indy and Indigo²: IP22 memory map and machine assembly, graphics boards
+src/machine/ip19/  Onyx: Everest bus registers, IO4 board, serial keyboard and mouse, RealityEngine²
 src/app/           command line, settings and sound (SDL3); the window (Qt 6) in src/app/qt/
 tests/             dependency-free unit tests + hand assembler
 docs/              this document, hardware notes

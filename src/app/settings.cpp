@@ -26,23 +26,23 @@ const std::vector<CpuModel>& cpu_models() {
     using mips::Core;
     using mips::R4000;
     static const std::vector<CpuModel> models = {
-        // id, label, core, PRId, Config, secondary cache, Indy, Indigo2, Indigo2 IMPACT, Indigo2 IMPACT 10000
+        // id, label, core, PRId, Config, secondary cache, Indy, Indigo2, Indigo2 IMPACT, Indigo2 IMPACT 10000, Onyx
         {"r4400sc", "R4400SC (1 MiB secondary cache)", Core::R4000, 0x0450, R4000::kDefaultConfig, 1u << 20,
-         {150, 100, 175, 200}, {150, 175, 200}, {175}, {}},
+         {150, 100, 175, 200}, {150, 175, 200}, {175}, {}, {ip19::Machine::kCpuHz / 1e6}},
         {"r4400sc-2mb", "R4400SC (2 MiB secondary cache)", Core::R4000, 0x0450, R4000::kDefaultConfig, 2u << 20,
-         {}, {250, 200}, {250, 200}, {}},
+         {}, {250, 200}, {250, 200}, {}, {}},
         {"r4000sc", "R4000SC (1 MiB secondary cache)", Core::R4000, 0x0430, 0x10C08263u, 1u << 20,
-         {100}, {100}, {}, {}},
-        {"r4000pc", "R4000PC (no secondary cache)", Core::R4000, 0x0430, 0x10C08263u, 0, {100}, {}, {}, {}},
+         {100}, {100}, {}, {}, {}},
+        {"r4000pc", "R4000PC (no secondary cache)", Core::R4000, 0x0430, 0x10C08263u, 0, {100}, {}, {}, {}, {}},
         {"r4600pc", "R4600PC (no secondary cache)", Core::R4600, 0x2020, R4000::kR4600Config, 0,
-         {100, 133}, {}, {}, {}},
+         {100, 133}, {}, {}, {}, {}},
         {"r4600sc", "R4600SC (512 KiB secondary cache)", Core::R4600, 0x2020, R4000::kR4600Config, 512u << 10,
-         {133}, {133}, {}, {}},
-        {"r5000pc", "R5000PC (no secondary cache)", Core::R5000, 0x2321, R4000::kR5000Config, 0, {150}, {}, {}, {}},
+         {133}, {133}, {}, {}, {}},
+        {"r5000pc", "R5000PC (no secondary cache)", Core::R5000, 0x2321, R4000::kR5000Config, 0, {150}, {}, {}, {}, {}},
         {"r5000sc", "R5000SC (512 KiB secondary cache)", Core::R5000, 0x2321, R4000::kR5000Config, 512u << 10,
-         {180, 150}, {}, {}, {}},
+         {180, 150}, {}, {}, {}, {}},
         {"r10000", "R10000 (1 MiB secondary cache)", Core::R10000, 0x0926, R4000::kR10000Config, 1u << 20,
-         {}, {}, {}, {175, 195}},
+         {}, {}, {}, {175, 195}, {}},
     };
     return models;
 }
@@ -80,6 +80,7 @@ const std::vector<GraphicsModel>& graphics_models() {
         {"high-impact-aa", "High IMPACT AA, 1 MB texture memory", G::HighImpactAa},
         {"max-impact-1mb", "Maximum IMPACT, 1 MB texture memory", G::MaxImpact1},
         {"max-impact", "Maximum IMPACT, 4 MB texture memory", G::MaxImpact4},
+        {"re2", "RealityEngine2", std::nullopt},
     };
     return models;
 }
@@ -92,7 +93,7 @@ const GraphicsModel* find_graphics_model(const std::string& id) {
 
 bool is_impact(const std::string& graphics_board) {
     const GraphicsModel* m = find_graphics_model(graphics_board);
-    return m && m->board >= ip22::IndyConfig::GraphicsBoard::SolidImpact;
+    return m && m->board && *m->board >= ip22::IndyConfig::GraphicsBoard::SolidImpact;
 }
 
 bool Platform::takes(const std::string& graphics_board) const {
@@ -113,6 +114,7 @@ const std::vector<Platform>& platforms() {
          "r4400sc-2mb", kImpact, "max-impact", false},
         {"indigo2-r10000", "Indigo2 IMPACT 10000, purple (IP28)", "Indigo2 IMPACT 10000", Board::Indigo2R10000,
          &CpuModel::impact10000, "r10000", kImpact, "max-impact", false},
+        {"onyx", "Onyx (IP19)", "Onyx", std::nullopt, &CpuModel::onyx, "r4400sc", {"re2"}, "re2", true},
     };
     return list;
 }
@@ -128,13 +130,11 @@ const Platform& platform_of(const Settings& s) {
     return p ? *p : platforms().front();
 }
 
-ip22::Board board_of(const Settings& s) { return platform_of(s).board; }
-
-std::vector<unsigned> ram_sizes(ip22::Board board, const CpuModel* cpu) {
-    (void)cpu;
+std::vector<unsigned> Platform::ram_sizes() const {
+    if (!board) return {ip19::Machine::kRamBytes >> 20};
     std::vector<unsigned> sizes;
     for (unsigned mb = 16; mb <= 1024; mb += 16)
-        if (ip22::ram_size_fits(mb, board)) sizes.push_back(mb);
+        if (ip22::ram_size_fits(mb, *board)) sizes.push_back(mb);
     return sizes;
 }
 
@@ -148,7 +148,7 @@ void make_consistent(Settings& s, bool changed) {
     }
     const auto& speeds = cpu->mhz(platform);
     if (changed && std::find(speeds.begin(), speeds.end(), s.cpu_mhz) == speeds.end()) s.cpu_mhz = speeds.front();
-    const std::vector<unsigned> sizes = ram_sizes(platform.board, cpu);
+    const std::vector<unsigned> sizes = platform.ram_sizes();
     if (std::find(sizes.begin(), sizes.end(), s.ram_mb) == sizes.end()) {
         unsigned best = sizes.front();
         for (unsigned mb : sizes)
@@ -192,13 +192,11 @@ bool check_hardware(const Settings& s, bool any_clock, std::string& error) {
                 list(speeds, " MHz") + " (add --debug any-clock to run it at " + buf + " anyway)";
         return false;
     }
-    const std::vector<unsigned> sizes = ram_sizes(platform->board, cpu);
+    const std::vector<unsigned> sizes = platform->ram_sizes();
     if (std::find(sizes.begin(), sizes.end(), s.ram_mb) == sizes.end()) {
-        error = std::string("the ") + name + " cannot hold " + std::to_string(s.ram_mb) + " MiB (" +
-                (ip22::full_house(platform->board) ? "up to three" : "one or two") +
-                (platform->board == ip22::Board::Indigo2R10000 ? " banks of 64, 128 or 256 MiB"
-                                                               : " banks of 16, 32, 64 or 128 MiB") +
-                ", the largest first); it takes " + list(sizes, "");
+        const std::string banks = !platform->board ? "" : std::string(" (") + (ip22::full_house(*platform->board) ? "up to three" : "one or two") +
+            (*platform->board == ip22::Board::Indigo2R10000 ? " banks of 64, 128 or 256 MiB" : " banks of 16, 32, 64 or 128 MiB") + ", the largest first)";
+        error = std::string("the ") + name + " cannot hold " + std::to_string(s.ram_mb) + " MiB" + banks + "; it takes " + list(sizes, "");
         return false;
     }
     if (s.graphics && !platform->takes(s.graphics_board)) {
@@ -208,7 +206,7 @@ bool check_hardware(const Settings& s, bool any_clock, std::string& error) {
         return false;
     }
     if (!s.graphics && !platform->headless) {
-        error = std::string("the ") + name + " always had an IMPACT graphics board; indy and indigo2 run without graphics";
+        error = std::string("the ") + name + " always had an IMPACT graphics board; indy, indigo2 and onyx run without graphics";
         return false;
     }
     return true;
@@ -219,7 +217,10 @@ std::vector<std::string> configuration_notes(const Settings& s) {
     const Platform& platform = platform_of(s);
     const CpuModel* cpu = find_cpu_model(s.cpu);
     char text[160];
-    if (platform.board == ip22::Board::Indigo2R10000) {
+    if (!platform.board) {
+        notes.push_back("IRIX 6.5 runs, up to 6.5.22, and IRIX 5.3 with SGI's patches for the Onyx. One processor is emulated, and no sound. "
+                        "Most programs of the older IRIS GL do not work yet; OpenGL does.");
+    } else if (platform.board == ip22::Board::Indigo2R10000) {
         notes.push_back("IRIX 6.5 runs, up to 6.5.22, the last release for this machine; so does OpenBSD.");
     } else if (platform.board == ip22::Board::Indigo2 && !platform.headless) {
         notes.push_back("IRIX 6.5 runs. A disk installed on an Indy or a teal Indigo2 lacks the IMPACT driver.");
@@ -244,14 +245,14 @@ std::vector<std::string> configuration_notes(const Settings& s) {
     }
     if (!s.graphics)
         notes.push_back(std::string("Without a graphics board (SGI sold it so as the ") +
-                        (platform.board == ip22::Board::Indy ? "Challenge S" : "Challenge M") +
+                        (!platform.board ? "Challenge" : platform.board == ip22::Board::Indy ? "Challenge S" : "Challenge M") +
                         ") the console is the first serial port.");
     return notes;
 }
 
 ip22::IndyConfig Settings::indy_config() const {
     ip22::IndyConfig c;
-    c.board = board_of(*this);
+    c.board = platform_of(*this).board.value_or(ip22::Board::Indy);
     c.ram_mb = ram_mb;
     c.cpu_hz = cpu_mhz * 1.0e6;
     if (const CpuModel* m = find_cpu_model(cpu)) {
@@ -261,7 +262,7 @@ ip22::IndyConfig Settings::indy_config() const {
         c.scache_bytes = m->scache_bytes;
     }
     c.graphics = graphics;
-    if (const GraphicsModel* g = find_graphics_model(graphics_board)) c.graphics_board = g->board;
+    if (const GraphicsModel* g = find_graphics_model(graphics_board)) c.graphics_board = g->board.value_or(c.graphics_board);
     c.graphics_revision = graphics_rev;
     c.graphics_gpu = graphics_gpu;
     c.test_device = test_device;
@@ -270,6 +271,20 @@ ip22::IndyConfig Settings::indy_config() const {
     c.cdrom_images = cdroms;
     c.mac = mac;
     c.console = console == "graphics" ? 'g' : console == "serial" ? 'd' : 0;
+    return c;
+}
+
+ip19::Config Settings::onyx_config() const {
+    ip19::Config c;
+    c.graphics = graphics;
+    c.dip_switches = 4;
+    if (!disk.empty()) c.drives.push_back({0, 1, ScsiDisk::Kind::Disk, disk});
+    c.cdrom_drive = true;
+    c.cdroms = cdroms;
+    if (mac) c.mac = *mac;
+    // (With nothing chosen, a new NVRAM gets the console a graphics board makes sense with.)
+    c.console = !graphics || console == "serial" ? 'd' : console == "graphics" ? 'g' : 0;
+    c.graphical_if_new = graphics && console.empty();
     return c;
 }
 

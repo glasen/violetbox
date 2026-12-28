@@ -29,6 +29,8 @@ namespace sg::app {
 // What the window shows about the machine, sent ten times a second.
 struct MachineStatus {
     bool on = false, picture = false, drive = false;
+    bool panel = false;    // it has power and volume buttons
+    bool counts_pixels = false;  // mpix says something
     bool pointer = false;  // the system shows its hardware cursor
     int disc = -1;         // in the drive; -1: empty
     QStringList discs;
@@ -94,8 +96,8 @@ private:
 
     void run();
     void frame();
-    void mouse_frame(ip22::Indy& m);
-    void picture_frame(ip22::Indy& m);
+    void mouse_frame(Machine& m);
+    void picture_frame(Machine& m);
     void status_frame(bool force = false);
     void switch_off(bool by_itself);
     void forget_input();
@@ -130,11 +132,11 @@ private:
     std::optional<MouseState> last_mouse_;  // for systems without a hardware cursor
     unsigned buttons_ = 0;
     int button_wait_ = 0, button_age_ = 0;
-    std::optional<ip22::Ioc2::PanelButton> volume_held_;
+    std::optional<Machine::PanelButton> volume_held_;
     int volume_frames_ = 0;
     QByteArray serial_[2];
     MachineStatus status_;
-    ip22::Indy::Activity light_activity_{}, meter_activity_{};
+    Machine::Activity light_activity_{}, meter_activity_{};
     u64 meter_instructions_ = 0, meter_ns_ = 0, next_status_ns_ = 0;
 };
 

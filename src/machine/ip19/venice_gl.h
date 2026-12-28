@@ -1,0 +1,275 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// OpenGL on RealityEngine2. The library sends its calls nearly unchanged: one
+// command a call, with GL's own enums and floats. The board transforms, lights,
+// clips and draws. Here all of that is done in software.
+#pragma once
+
+#include <array>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <span>
+#include <vector>
+
+#include "core/types.h"
+
+namespace sg::ip19 {
+
+// One level of a texture in the board's texture memory.
+struct VeniceTexels {
+    int width = 0, height = 0, depth = 1;
+    std::vector<u32> texels;  // R in the low byte, then G, B, A
+};
+
+// The pixels all programs share: two colour buffers, depth and stencil. Rows from the top.
+struct VenicePlanes {
+    static constexpr int kWidth = 1280, kHeight = 1024;
+    VenicePlanes();
+    std::array<std::vector<u32>, 2> color;  // R in the low byte, then G, B, A; or an index
+    std::vector<float> depth;
+    std::vector<std::array<float, 4>> accumulation;  // empty until used
+    std::vector<u8> stencil;
+    std::vector<u8> window;  // the ID of the window that owns the pixel
+    std::array<u8, 256> shown{};  // per window ID: the colour buffer on the screen
+    std::array<bool, 256> indexed{};  // per window ID: the buffers hold colour map indices
+    u64 changes = 0;
+    std::map<u32, std::shared_ptr<const VeniceTexels>> textures;  // by address; bit 20 is the bank
+};
+
+class VeniceGl {
+public:
+    using Vec = std::array<float, 4>;
+    using Matrix = std::array<float, 16>;  // by columns, as GL has them
+    static constexpr Matrix kIdentity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+
+    VeniceGl(VenicePlanes& planes, std::function<void(std::span<const u32>)> answer);
+
+    // Carries out a command; false if it is not one of OpenGL's.
+    bool command(u32 cmd, std::span<const u32> words);
+    // Data (command 1C0) for the last command, if that wants some.
+    bool data(std::span<const u32> words);
+    // The window: its lower left corner from the screen's lower left, its size, its ID.
+    void set_window(int x, int y, int w, int h, u32 id);
+    // Takes what goes into the program's memory: selection, feedback, textures in the board's own form.
+    std::function<void(std::span<const u32>)> to_program;
+    bool has_window() const { return window_w_ > 0; }
+    // The pixels of a box of the window, from its lower left, in the form that command 114 has set.
+    std::vector<u32> read_pixels(u32 width, u32 height, int x, int y) const;
+
+private:
+    struct Vertex {
+        Vec clip{}, color{}, back{}, tex{}, eye{};
+        float x = 0, y = 0, z = 0, q = 1;  // in the window; 1 / w
+        u32 outside = 0;                    // of which clipping planes
+    };
+    struct Light {
+        Vec ambient{0, 0, 0, 1}, diffuse{}, specular{}, position{0, 0, 1, 0}, direction{0, 0, -1, 0};
+        float exponent = 0, cutoff = 180;
+        std::array<float, 3> attenuation{1, 0, 0};
+        bool on = false;
+    };
+    struct Material {
+        Vec ambient{0.2f, 0.2f, 0.2f, 1}, diffuse{0.8f, 0.8f, 0.8f, 1}, specular{0, 0, 0, 1}, emission{0, 0, 0, 1};
+        float shininess = 0;
+    };
+    // What glPushAttrib keeps
+    struct State {
+        Vec color{1, 1, 1, 1}, normal{0, 0, 1, 0}, tex{0, 0, 0, 1};
+        Vec raster{0, 0, 0, 1}, raster_color{1, 1, 1, 1};
+        bool raster_valid = true;
+        float index = 1, raster_index = 1, clear_index = 0;
+        u32 index_mask = ~0u;
+        std::array<Light, 8> lights;
+        std::array<Material, 2> materials;
+        Vec scene_ambient{0.2f, 0.2f, 0.2f, 1};
+        bool local_viewer = false, two_sided = false;
+        bool lighting = false, normalize = false, color_material = false;
+        u32 color_material_face = 0x408, color_material_mode = 0x1602;
+        std::array<Vec, 6> clip_planes{};
+        u32 clip_enabled = 0;
+        std::array<float, 4> viewport{};
+        float near = 0, far = 1;
+        std::array<int, 4> scissor{};
+        bool scissor_on = false, smooth = true, cull = false, stipple_polygons = false, stipple_lines = false;
+        u32 cull_face = 0x405, front_face = 0x901;
+        std::array<u32, 2> polygon_mode{0x1B02, 0x1B02};
+        float line_width = 1, point_size = 1;
+        u32 line_factor = 1, line_pattern = 0xFFFF;
+        std::array<u32, 32> polygon_pattern{};
+        bool offset_on = false;
+        float offset_factor = 0, offset_bias = 0;
+        bool depth_test = false, depth_write = true, stencil_test = false, alpha_test = false, blend = false, logic = false, fog = false;
+        bool dither = true;
+        u32 depth_func = 1, stencil_func = 7, stencil_ref = 0, stencil_mask = ~0u, stencil_write = ~0u;
+        std::array<u32, 3> stencil_ops{0x1E00, 0x1E00, 0x1E00};
+        u32 alpha_func = 7, blend_source = 1, blend_dest = 0, blend_equation = 0x8006, logic_op = 0x1503;
+        float alpha_ref = 0;
+        Vec blend_color{};
+        u32 color_mask = ~0u;
+        u32 draw_buffer = 0x404;
+        Vec clear_color{}, clear_accumulation{};
+        bool smooth_points = false, smooth_lines = false, smooth_polygons = false, auto_normal = false;
+        float clear_depth = 1;
+        u32 clear_stencil = 0;
+        u32 fog_mode = 0x800;
+        float fog_density = 1, fog_start = 0, fog_end = 1;
+        Vec fog_color{};
+        struct Generator {
+            bool on = false;
+            u32 mode = 0x2400;
+            Vec eye{}, object{};
+        };
+        std::array<Generator, 4> generators{{{false, 0x2400, {1, 0, 0, 0}, {1, 0, 0, 0}}, {false, 0x2400, {0, 1, 0, 0}, {0, 1, 0, 0}}, {}, {}}};
+        u32 matrix_mode = 2;  // 1 projection, 2 modelview, 3 texture
+    };
+
+    // How a program's image lies in the words that arrive
+    struct Image {
+        u32 width = 0, height = 0, type = 0, format = 2;
+        std::array<u32, 4> at{}, size{};  // the bits of R, G, B, A in a pixel; size 0: not there
+        u32 pixel = 0;                    // bits from one pixel to the next
+        // Bits from row to row, when the image has this many words in all
+        std::size_t row(u32 words) const {
+            const std::size_t tight = std::size_t{width} * pixel;
+            return (tight * height + 31) / 32 >= words || height == 0 ? tight : std::size_t{words} / height * 32;
+        }
+        Vec operator()(std::span<const u32> words, std::size_t bit) const;
+    };
+    static Image described(u32 width, u32 height, u32 type, bool reversed, u32 sizes, u32 steps);
+    static Image named(u32 width, u32 height, u32 format, u32 type);
+    bool pixel_command(u32 cmd, std::span<const u32> words);
+    void draw_pixels();
+    void copy_pixels(int width, int height, int x, int y);
+    void copy_texture(std::span<const u32> words);
+    static std::vector<u32> texels_out(const VeniceTexels& image, u32 format);
+    void texels_in();
+    template <typename F>
+    void spread(int width, int height, F&& draw);
+    void draw_value(int x, int y, u32 format, const Vec& c);
+    void write_stencil(int x, int y, u32 value);
+    std::optional<std::size_t> place_of(int x, int y) const;
+    const std::vector<u32>& read_plane() const;
+    Vec fetch(int x, int y, u32 format) const;
+    Vec transferred(Vec c) const;
+    float transferred_index(float index, bool stencil) const;
+    Vec from_index(float index) const;
+
+    // Of an evaluator: what a vertex gets from one or two parameters
+    struct Map {
+        bool on = false;
+        std::array<u32, 2> orders{1, 1};
+        std::array<float, 4> range{0, 1, 0, 1};
+        std::vector<Vec> points;
+        std::size_t filled = 0;
+        Vec at(float u, float v, Vec* along_u = nullptr, Vec* along_v = nullptr) const;
+    };
+    bool mode_command(u32 cmd, std::span<const u32> words);
+    void send_hit();
+    void report(u32 token, std::span<const Vertex> vertices);
+    void report_raster(u32 token);
+    void evaluate(unsigned dimensions, float u, float v);
+    void accumulate(u32 what, float value);  // 0: clear
+    void smooth_point(const Vertex& v, const Vec& color);
+    void smooth_segment(const Vertex& a, const Vertex& b, const std::function<void(float, float*)>& shade);
+    void smooth_polygon(std::span<const Vertex> v, float offset);
+
+    Matrix& matrix();
+    void restore(u32 groups, const State& old);
+    void multiply(const Matrix& m);
+    void enable(u32 what, bool on);
+    bool enabled(u32 what) const;
+    void vertex(float x, float y, float z, float w);
+    Vertex transform(const Vec& object);
+    Vec light(const Vec& eye, const std::array<float, 3>& normal, const Material& m) const;
+    void set_color(const Vec& c);
+    void raster_position(const Vec& object);
+    void end();
+    void polygon(const Vertex* v, unsigned n, u32 edges, const Vertex& flat);
+    void line(Vertex a, Vertex b);
+    void point(const Vertex& v);
+    void to_window(Vertex& v) const;
+    void triangle(const Vertex& a, const Vertex& b, const Vertex& c, float offset);
+    void segment(const Vertex& a, const Vertex& b);
+    void fragment(int x, int y, float z, const float* color, float fog);
+    void clear(u32 mask);
+    void bitmap(std::span<const u32> rows);
+    void get(u32 what);
+    void bind(std::span<const u32> words, bool levels);
+    void load_texture();
+    void generate(Vertex& v, const Vec& object, const std::array<float, 3>& normal);
+    std::array<float, 3> eye_normal();
+    void texture(const std::array<float, 3>& at, float rho, float* color) const;
+    Vec sample(const VeniceTexels& image, const std::array<float, 3>& at, bool linear) const;
+    void light_parameter(std::span<const u32> w, bool integers);
+    void material_parameter(std::span<const u32> w, bool integers);
+    void limits_changed();
+    void target_changed();
+    static Matrix inverse(Matrix m);
+    static float dot(const Matrix& m, unsigned row, const Vec& v) {
+        return m[row] * v[0] + m[4 + row] * v[1] + m[8 + row] * v[2] + m[12 + row] * v[3];
+    }
+    static Vec times(const Matrix& m, const Vec& v) { return {dot(m, 0, v), dot(m, 1, v), dot(m, 2, v), dot(m, 3, v)}; }
+
+    VenicePlanes& planes_;
+    std::function<void(std::span<const u32>)> answer_;
+    State s_;
+    std::vector<std::pair<u32, State>> saved_;
+    std::array<std::vector<Matrix>, 4> matrices_;  // projection, modelview, texture, colour
+    std::array<float, 9> normal_matrix_{};
+    bool normal_stale_ = true;
+
+    int window_x_ = 0, window_y_ = 0, window_w_ = 0, window_h_ = 0;
+    u32 window_id_ = 0;
+    int x1_ = 0, y1_ = 0, x2_ = 0, y2_ = 0;  // where may be drawn, from the window's lower left; ends exclusive
+    std::array<std::vector<u32>*, 2> targets_{};
+    unsigned target_count_ = 0;
+    bool indexed() const { return planes_.indexed[window_id_ & 0xFF]; }
+    bool textured() const { return texture_.on && !indexed() && !texture_.images.empty(); }
+
+    int primitive_ = -1;
+    unsigned count_ = 0;
+    std::vector<Vertex> kept_;
+    Vertex first_;
+    unsigned stipple_at_ = 0;
+
+    struct Texture {
+        bool on = false, levels = false, mag_linear = false, alpha_kept = false;
+        u32 min_filter = 0, environment = 8;
+        std::array<bool, 3> clamp{};
+        std::vector<std::shared_ptr<const VeniceTexels>> images;
+        Vec color{};  // for the environment
+    } texture_;
+    std::vector<u32> load_, loading_;  // a load command and its data so far
+
+    enum class Wants { Nothing, Bitmap, Stipple, Texture, Texels, Pixels } wants_ = Wants::Nothing;
+    std::array<float, 4> tile_{};  // a bitmap's piece: width, height, offsets from the raster position
+    int row_words_ = 1;
+    u32 row_skip_ = 0;
+    u32 error_ = 0;
+
+    std::array<u32, 16> settings_{};  // of command 114
+    struct {
+        Vec scale{1, 1, 1, 1}, bias{};
+        float depth_scale = 1, depth_bias = 0, shift = 0, offset = 0;
+        Vec matrix_scale{1, 1, 1, 1}, matrix_bias{};  // after the colour matrix
+        bool map_color = false, map_stencil = false;
+    } transfer_;
+    std::array<std::vector<float>, 10> maps_{};  // in the order of GL's names, from I_TO_I to A_TO_A
+    std::size_t map_ = 0, map_at_ = 0;
+    std::array<float, 2> zoom_{1, 1};
+    u32 read_buffer_ = 0x404;
+    Image image_;  // being drawn
+    u32 waiting_words_ = 0;
+    std::vector<u32> pixels_;
+
+    u32 mode_ = 0x1C00, feedback_ = 0x600;  // GL's render mode, and what a vertex looks like in feedback
+    std::vector<u32> names_;
+    bool hit_ = false;  // something was in view since the names changed
+    float hit_low_ = 0, hit_high_ = 0;
+    u32 hits_ = 0;
+    std::array<Map, 4> curves_, surfaces_;  // vertex, texture coordinates, colour, normal
+    Map* filling_ = nullptr;
+};
+
+}  // namespace sg::ip19

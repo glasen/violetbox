@@ -107,7 +107,9 @@ Indy::Indy(const IndyConfig& config)
       hpc3_(bus_, ioc_, scheduler_, config.cpu_hz, full_house(config.board)),
       mc_(bus_, scheduler_, ram_.get(), checked_ram_bytes(config), config.cpu_hz, config.sysclk_hz,
           full_house(config.board), config.board == Board::Indigo2R10000),
-      serial_timer_(scheduler_, [this] { pump_serial_input(); }) {
+      serial_timer_(scheduler_, [this] {
+          if (feed_serial(ioc_.scc(), 0)) serial_timer_.schedule_in(static_cast<u64>(config_.cpu_hz / 1000));
+      }) {
     std::memset(prom_.get(), 0xFF, kPromMaxSize);
     scheduler_.set_clock([this] { return cpu_.cycles(); });
 
@@ -236,16 +238,10 @@ Indy::Indy(const IndyConfig& config)
                static_cast<unsigned long long>(slot->blocks()));
     };
     attach(disk_, ScsiDisk::Kind::Disk, config_.disk_image, 1);
-    if (!config_.cdrom_images.empty()) {
-        for (const auto& path : config_.cdrom_images)
-            if (!std::ifstream(path, std::ios::binary)) throw std::runtime_error("cannot open " + path);
-        attach(cdrom_, ScsiDisk::Kind::CdRom, config_.cdrom_images.front(), 4);
-        disc_loaded_ = true;
-    } else if (config_.cdrom_drive) {
-        cdrom_ = std::make_unique<ScsiDisk>(ScsiDisk::Kind::CdRom, std::string());  // empty drive
-        hpc3_.scsi0().attach(4, cdrom_.get());
+    if (config_.cdrom_drive || !config_.cdrom_images.empty()) {
+        fit_cdrom_drive(config_.cdrom_images);
+        hpc3_.scsi0().attach(4, cdrom());
     }
-    if (cdrom_) cdrom_->set_eject_callback([this] { next_disc(); });
 
     // The RTC starts at the host's wall-clock time and then follows guest time.
     {
@@ -262,66 +258,10 @@ Indy::Indy(const IndyConfig& config)
 
 Indy::~Indy() = default;
 
-void Indy::request_next_disc() {
-    disc_change_.store(true, std::memory_order_release);
-    cpu_.request_stop();
-}
-
-// Guest eject (or the host's "next disc"): the next disc of the set goes in,
-// after the last the first again. With no set the drive stays empty.
-void Indy::next_disc() {
-    if (!cdrom_) return;
-    if (config_.cdrom_images.empty()) {
-        cdrom_->eject();
-        disc_loaded_ = false;
-        return;
-    }
-    select_disc((disc_ + (disc_loaded_ ? 1 : 0)) % config_.cdrom_images.size());
-}
-
-int Indy::disc_in_drive() const {
-    return cdrom_ && disc_loaded_ && cdrom_->loaded() ? static_cast<int>(disc_) : -1;
-}
-
-bool Indy::eject_disc() {
-    if (!cdrom_ || cdrom_->removal_prevented()) return false;
-    cdrom_->eject();
-    disc_loaded_ = false;
-    SG_LOG(Info, "indy", "CD-ROM: ejected");
-    return true;
-}
-
-void Indy::force_eject_disc() {
-    if (!cdrom_) return;
-    cdrom_->eject();
-    disc_loaded_ = false;
-    SG_LOG(Info, "indy", "CD-ROM: ejected (forced)");
-}
-
-bool Indy::select_disc(std::size_t index) {
-    if (!cdrom_ || index >= config_.cdrom_images.size()) return false;
-    disc_ = index;
-    const std::string& path = config_.cdrom_images[disc_];
-    disc_loaded_ = cdrom_->change_medium(path);
-    if (disc_loaded_)
-        SG_LOG(Info, "indy", "CD-ROM: %s (%llu blocks)", path.c_str(), static_cast<unsigned long long>(cdrom_->blocks()));
-    else
-        SG_LOG(Warn, "indy", "CD-ROM: cannot open %s, drive empty", path.c_str());
-    return disc_loaded_;
-}
-
-bool Indy::insert_disc(const std::string& path) {
-    if (!cdrom_) return false;
-    auto& set = config_.cdrom_images;
-    auto it = std::find(set.begin(), set.end(), path);
-    if (it == set.end()) it = set.insert(set.end(), path);
-    return select_disc(static_cast<std::size_t>(it - set.begin()));
-}
-
 Indy::Activity Indy::activity() const {
     Activity a;
     a.disk = disk_ ? disk_->activity() : 0;
-    a.cdrom = cdrom_ ? cdrom_->activity() : 0;
+    a.cdrom = cdrom() ? cdrom()->activity() : 0;
     a.net_tx = hpc3_.enet_tx_frames();
     a.net_rx = hpc3_.enet_rx_frames();
     a.cycles = cpu_.cycles();
@@ -435,7 +375,7 @@ void Indy::load_nvram_image(const std::vector<u8>& image) {
 void Indy::reset() {
     apply_nvram_settings();
     if (disk_) disk_->reset();
-    if (cdrom_) cdrom_->reset();
+    if (cdrom()) cdrom()->reset();
     mc_.reset();
     ioc_.reset();
     hpc3_.reset();
@@ -503,48 +443,16 @@ u64 Indy::run(u64 cycles) {
             cpu_reset_pending_ = 0;
             cpu_.clear_stop();
         }
-        if (disc_change_.exchange(false, std::memory_order_acq_rel)) next_disc();
+        change_disc_if_asked();
         // Host input (serial bytes, Ethernet frames) is taken in by timers
         // that run only while there is some.
-        if (serial_pending_.load(std::memory_order_acquire) && !serial_timer_.active()) serial_timer_.schedule_in(1);
+        if (serial_waiting() && !serial_timer_.active()) serial_timer_.schedule_in(1);
         hpc3_.poll_network();
         cpu_.run_until(end, scheduler_.next_event_ptr());
         scheduler_.run_due(cpu_.cycles());
         if (cpu_.stop_requested() && !reset_pending_ && !cpu_reset_pending_) break;
     }
     return cpu_.cycles() - start;
-}
-
-void Indy::serial_input(unsigned channel, u8 byte) {
-    std::lock_guard<std::mutex> lock(serial_mutex_);
-    serial_in_.emplace_back(channel, byte);
-    serial_pending_.store(true, std::memory_order_release);
-}
-
-// Feed queued input at most one byte per channel per millisecond of guest
-// time, and only into an enabled receiver with an empty FIFO, so typed-ahead
-// and pasted text is not lost. The pump runs only while input is queued.
-void Indy::pump_serial_input() {
-    {
-        std::lock_guard<std::mutex> lock(serial_mutex_);
-        bool fed[2] = {false, false};
-        for (auto it = serial_in_.begin(); it != serial_in_.end();) {
-            const unsigned ch = it->first & 1;
-            if (!fed[ch] && ioc_.scc().rx_enabled(ch) && !ioc_.scc().rx_ready(ch)) {
-                ioc_.scc().receive(ch, it->second);
-                fed[ch] = true;
-                it = serial_in_.erase(it);
-            } else {
-                fed[ch] = true;  // keep per-channel order
-                ++it;
-            }
-        }
-        if (serial_in_.empty()) {
-            serial_pending_.store(false, std::memory_order_release);
-            return;
-        }
-    }
-    serial_timer_.schedule_in(static_cast<u64>(config_.cpu_hz / 1000));
 }
 
 }  // namespace sg::ip22

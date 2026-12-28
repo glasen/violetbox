@@ -7,6 +7,9 @@
 
 #include "app/proms.h"
 #include "core/log.h"
+#include "machine/ip19/ip19.h"
+#include "machine/ip19/roms.h"
+#include "machine/ip22/indy.h"
 #include "net/slirp_backend.h"
 #include "net/tap_backend.h"
 
@@ -67,20 +70,33 @@ bool Session::power_on(std::string& error) {
     if (!error.empty()) return false;
 
     try {
-        auto machine = std::make_unique<ip22::Indy>(s.indy_config());
-        if (!prom.path.empty()) {
-            std::vector<u8> image;
-            if (!read_prom(prom, image, error)) return false;
-            machine->load_prom_image(image.data(), image.size());
-            SG_LOG(Info, "session", "boot PROM: %s (%s)", prom.path.c_str(), prom.version.c_str());
+        std::unique_ptr<Machine> machine;
+        if (platform_of(s).board) {
+            auto indy = std::make_unique<ip22::Indy>(s.indy_config());
+            if (!prom.path.empty()) {
+                std::vector<u8> image;
+                if (!read_prom(prom, image, error)) return false;
+                indy->load_prom_image(image.data(), image.size());
+            }
+            indy->rtc().power_on();  // the clock follows the host's (UTC)
+            machine = std::move(indy);
+        } else {
+            ip19::Config config = s.onyx_config();
+            if (s.load_elf.empty()) {
+                ip19::Roms roms = ip19::find_roms(prom_folder(s), s.prom_version, s.graphics);
+                config.cpu_prom = std::move(roms.cpu_prom);
+                config.io4_flash = std::move(roms.io4_flash);
+                config.board_rom = std::move(roms.board_rom);
+            }
+            machine = std::make_unique<ip19::Machine>(config);
         }
+        if (!prom.path.empty()) SG_LOG(Info, "session", "boot PROM: %s (%s)", prom.path.c_str(), prom.version.c_str());
         machine->set_network(network.get());
         if (!s.nvram.empty()) {
             std::vector<u8> image(machine->nvram_size());
             if (load_file(s.nvram, image)) machine->load_nvram_image(image);
             else SG_LOG(Warn, "session", "%s not found, starting with empty NVRAM", s.nvram.c_str());
         }
-        machine->rtc().power_on();  // the clock follows the host's (UTC)
         machine->set_serial_output(serial_out_);
         machine->reset();
         if (!s.load_elf.empty() && !machine->load_elf(s.load_elf, error)) return false;
@@ -140,7 +156,7 @@ void Session::set_turbo(bool on) {
     machine_->set_fast_io(timing() == Pacer::Mode::Max);
 }
 
-void Session::set_serial_output(ip22::Indy::SerialOutput out) {
+void Session::set_serial_output(Machine::SerialOutput out) {
     serial_out_ = std::move(out);
     if (machine_) machine_->set_serial_output(serial_out_);
 }

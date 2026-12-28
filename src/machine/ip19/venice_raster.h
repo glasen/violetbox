@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// The drawing side of RealityEngine2 as the X server uses it: 2D commands on
+// the raster memory, colour maps, window modes and the cursor, all in software.
+#pragma once
+
+#include <array>
+#include <span>
+#include <vector>
+
+#include "core/types.h"
+#include "machine/ip19/venice_gl.h"
+#include "machine/machine.h"
+
+namespace sg::ip19 {
+
+class VeniceRaster final : public Display {
+public:
+    static constexpr u32 kWidth = 1280, kHeight = 1024;
+
+    VeniceRaster();
+
+    // Carries out a command; false if it means nothing here.
+    bool command(u32 cmd, std::span<const u32> words);
+    // The IO4 PROM loads programs of its own into the board, with a few commands for its text screen. True from 306, which
+    // starts that screen, until the normal programs are loaded.
+    bool text_screen() const { return text_screen_; }
+    void end_text_screen() { text_screen_ = false; arrow_registers_[0] = 0; }
+    // The IO4 PROM's cursor is in a chip of its own (like a Bt431): address low, high, shape, registers.
+    void arrow_register(unsigned which, u8 value);
+    int arrow_first_pixel = 0;
+    bool text_screen_command(u32 cmd, std::span<const u32> words);
+    // Data for the last command that wants some: through command 1C0, or by DMA.
+    void data(std::span<const u32> words);
+    // The cursor's position on the screen (of its hot spot's glyph origin).
+    void move_cursor(int x, int y) { cursor_x_ = x; cursor_y_ = y; ++changes_; }
+    // Goes up whenever the picture may have changed.
+    u64 changes() const { return changes_ + planes_gl.changes; }
+    VenicePlanes planes_gl;  // X draws into the first colour buffer
+    // The picture as a monitor would show it, 0xRRGGBB.
+    void compose(std::vector<u32>& out) const;
+
+    u64 display_version() const override { return changes(); }
+    bool render(std::vector<u32>& argb, unsigned& width, unsigned& height) override { return render_full(argb, width, height); }
+    bool render_full(std::vector<u32>& argb, unsigned& width, unsigned& height) const override {
+        compose(argb);
+        width = kWidth;
+        height = kHeight;
+        return true;
+    }
+    bool cursor_position(int& x, int& y) const override;  // the X server's cursor, else the PROM's arrow
+    u32 cursor_shape() const override;
+    // The contents of a box, for reading back: rows from the top, packed as images are.
+    std::vector<u32> read_back(std::span<const u32> words) const;
+
+private:
+    struct Box {
+        int x1 = 0, y1 = 0, x2 = kWidth, y2 = kHeight;  // x2 and y2 exclusive
+        Box cut(const Box& b) const;
+    };
+    struct Context {
+        u32 plane_mask = ~0u, fg = 0, bg = 0, function = 3, line_width = 0, fill = 0;
+        int x = 0, y = 0;  // the window
+        Box clip;
+        std::size_t layer = 0;  // 0 the normal planes, else one of the overlays
+    };
+    enum class Sink { None, ColorMap, Gamma, Cursor, Stipple, Text, Glyph, Bitmap, Image, Letter };
+
+    void put(int x, int y, u32 source);
+    void paint(int x, int y);  // with the context's colour and fill style
+    void fill(Box b);
+    void line(int x1, int y1, int x2, int y2);
+    void arc(int x, int y, int w, int h, bool filled);
+    void copy(int w, int h, int sx, int sy, int dx, int dy);
+    void text(std::span<const u32> words);
+    void glyph(std::span<const u32> words);
+    void bitmap(std::span<const u32> words);
+    void image(std::span<const u32> words);
+    void letter(std::span<const u32> words);
+    void clip_changed() { limits_ = ctx_.clip.cut(extra_clip_).cut(Box{}); }
+
+    std::vector<u32>& planes() { return ctx_.layer ? overlays_[ctx_.layer - 1] : planes_gl.color[0]; }
+    const std::vector<u32>& planes() const { return ctx_.layer ? overlays_[ctx_.layer - 1] : planes_gl.color[0]; }
+
+    // Two bits a pixel; where one is 0, what is below shows. The first is for menus, the second for programs and below it.
+    std::array<std::vector<u32>, 2> overlays_;
+    std::vector<u32> map_;                    // colour maps, 10 bits each of red, green, blue
+    std::array<u32, 1024> gamma_{};
+    std::array<std::array<u32, 2>, 64> modes_{};  // per window ID: colour map base, depth
+    std::array<std::array<u32, 4>, 1024> cursor_bits_{};  // 64 pixels a row, two bits each
+    std::vector<Context> contexts_;
+    std::vector<std::array<u32, 32>> stipples_;
+    Context ctx_;
+    int arrow_x() const { return (arrow_registers_[2] << 8 | arrow_registers_[1]) - arrow_first_pixel; }
+    int arrow_y() const { return arrow_registers_[4] << 8 | arrow_registers_[3]; }
+    bool arrow_shown() const { return arrow_registers_[0] & 0x40; }
+
+    Box extra_clip_, limits_;
+    u32 stipple_ = 0;
+    int pattern_x_ = 0, pattern_y_ = 0;
+    std::array<u32, 256> transfer_{};  // settings of command 114
+
+    // Where data goes, and how it is laid out
+    Sink sink_ = Sink::None;
+    u32 at_ = 0;
+    struct Layout {
+        int x = 0, y = 0, cell = 0, height = 0, count = 0, per_word = 1;
+        u32 words = 0;
+        bool opaque = false;
+    } layout_;
+    std::vector<u32> waiting_;
+    bool text_screen_ = false;
+    std::array<u8, 512> arrow_{};
+    std::array<u8, 16> arrow_registers_{};  // 0: 0x40 = shown; then x and y, low byte first
+    u32 arrow_at_ = 0;
+    int pen_x_ = 0, pen_y_ = 0;  // y from the bottom
+    u32 arc_size_ = 0, arc_filled_ = 0;
+
+    u64 changes_ = 0;
+    int cursor_x_ = -64, cursor_y_ = -64;
+    std::array<u8, 32> glyph_rows_{};
+    u32 glyph_ = 0;  // the cursor shown
+};
+
+}  // namespace sg::ip19

@@ -119,6 +119,11 @@ public:
     // Debugger hook: every device (MMIO) read, after it completes.
     std::function<void(u64 paddr, unsigned size, u64 value)> device_read_hook;
 
+    // Maps a device above the low 4 GiB (Everest's large I/O windows). Few and
+    // slow, so they are searched for rather than kept in the page table. The
+    // device sees offsets from `base`, which must fit 32 bits.
+    void map_high_device(u64 base, u64 size, Device* device) { high_.push_back({base, size, device}); }
+
     template <typename T>
     SG_FORCEINLINE bool read(u64 paddr, T& out) {
         if (SG_LIKELY((paddr >> 32) == 0)) {
@@ -173,12 +178,19 @@ private:
     Region& region_for(u8* host, u64 size);
     const Region* find_region(const u8* host) const;
 
+    struct HighRange {
+        u64 base, size;
+        Device* device;
+    };
+    const HighRange* find_high(u64 paddr) const;
+
     void check_range(u32 base, u64 size) const;
     bool read_slow(u64 paddr, unsigned size, u64& out);
     bool write_slow(u64 paddr, unsigned size, u64 value);
     void write_error(u64 paddr, unsigned size);  // the device's
 
     std::vector<Page> pages_;
+    std::vector<HighRange> high_;
     std::vector<std::unique_ptr<Region>> regions_;
     ErrorHandler error_handler_;
     RomWriteHandler rom_write_handler_;

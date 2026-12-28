@@ -91,7 +91,7 @@ private:
 // blocked reading stdin would also hold up the C library's cleanup at exit).
 class TerminalInput {
 public:
-    explicit TerminalInput(sg::ip22::Indy& machine)
+    explicit TerminalInput(sg::Machine& machine)
         : thread_([this, &machine] {
 #if !defined(_WIN32)
               while (!stop_.load(std::memory_order_relaxed)) {

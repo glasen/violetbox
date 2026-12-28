@@ -4,11 +4,8 @@
 #pragma once
 
 #include <array>
-#include <atomic>
-#include <deque>
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -21,6 +18,7 @@
 #include "machine/ip22/ioc2.h"
 #include "machine/ip22/mc.h"
 #include "machine/ip22/gfx_board.h"
+#include "machine/machine.h"
 #include "mem/bus.h"
 
 namespace sg::ip22 {
@@ -73,32 +71,25 @@ struct IndyConfig {
     u32 test_run_config = 0;
 };
 
-class Indy {
+class Indy final : public Machine {
 public:
-    // Serial output from the Z85230: channel 0 = A, 1 = B.
-    using SerialOutput = std::function<void(unsigned channel, u8 byte)>;
-
-    // (In huge pages: the CPU's soft TLBs are megabytes, looked up at random.)
-    static void* operator new(std::size_t size) { return large_page_alloc(size); }
-    static void operator delete(void* p, std::size_t size) { large_page_free(p, size); }
-
     explicit Indy(const IndyConfig& config);
-    ~Indy();
+    ~Indy() override;
 
     // Loads a raw big-endian PROM image (as dumped from the machine).
     bool load_prom(const std::string& path, std::string& error);
     void load_prom_image(const u8* data, std::size_t size);
 
-    void reset();
+    void reset() override;
     // Loads a static big-endian MIPS ELF executable into memory and starts
     // the CPU at its entry point instead of the PROM, with the memory banks
     // set up as the PROM would leave them. Call after reset().
-    bool load_elf(const std::string& path, std::string& error);
+    bool load_elf(const std::string& path, std::string& error) override;
     // Runs the CPU for up to `cycles`, dispatching device events on time.
-    u64 run(u64 cycles);
-    bool powered_off() const { return powered_off_; }
+    u64 run(u64 cycles) override;
+    bool powered_off() const override { return powered_off_; }
     // The code a program gave the test device's exit register, or -1.
-    int exit_code() const { return exit_code_; }
+    int exit_code() const override { return exit_code_; }
     // True while software is timing the CPU against the 8254 (the PROM and
     // the kernels calibrate their delay loops at boot by latching counter 2),
     // and for 50 ms of guest time after its last latch: the latches of one
@@ -106,40 +97,12 @@ public:
     // keeps a host that cannot reach the timed speed behind the wall clock
     // (starving the boot chime). Each such stretch starts by ending run(),
     // so the CPU's speed can be fixed first.
-    bool timing_cpu() const { return cpu_.cycles() < timing_cpu_until_; }
+    bool timing_cpu() const override { return cpu_.cycles() < timing_cpu_until_; }
 
-    // Thread-safe: put the next CD-ROM disc in the drive (after the last,
-    // the first again), as if the operator had swapped it.
-    void request_next_disc();
+    Activity activity() const override;
+    double cycles_per_second() const override { return config_.cpu_hz; }
 
-    // The CD-ROM drive as the operator sees it (call between run() calls).
-    // The discs given at start-up form a set; insert_disc() adds to it.
-    const std::vector<std::string>& discs() const { return config_.cdrom_images; }
-    // Index of the disc in the drive, or -1 if it is empty (or there is no drive).
-    int disc_in_drive() const;
-    bool has_cdrom_drive() const { return cdrom_ != nullptr; }
-    // The drive's eject button: false if the guest has locked the disc in.
-    bool eject_disc();
-    // Ejects even a locked disc (a real drive's emergency eject hole).
-    void force_eject_disc();
-    bool insert_disc(const std::string& path);
-    bool select_disc(std::size_t index);
-
-    // Counters for activity lights and load meters.
-    struct Activity {
-        u64 disk = 0, cdrom = 0;          // medium reads and writes
-        u64 net_tx = 0, net_rx = 0;       // Ethernet frames
-        u64 cycles = 0, idle_cycles = 0;  // CPU cycles, and those idle-skipped
-        u64 pixels = 0;                   // pixels drawn by the REX3
-    };
-    Activity activity() const;
-    double cycles_per_second() const { return config_.cpu_hz; }
-
-    void set_serial_output(SerialOutput out) { serial_out_ = std::move(out); }
-    // Thread-safe: queue a received byte for a serial channel.
-    void serial_input(unsigned channel, u8 byte);
-
-    mips::R4000& cpu() { return cpu_; }
+    mips::R4000& cpu() override { return cpu_; }
     Bus& bus() { return bus_; }
     Scheduler& scheduler() { return scheduler_; }
     Ds1386& rtc() { return hpc3_.rtc(); }
@@ -147,26 +110,36 @@ public:
     // What the machine keeps when powered off, as one image: the DS1386's
     // memory, after the serial EEPROM (big-endian words) on the Indigo2.
     // load_nvram_image() takes a shorter image as the start of one.
-    std::size_t nvram_size() const;
-    std::vector<u8> nvram_image();
-    void load_nvram_image(const std::vector<u8>& image);
-    u64 nvram_changes() const { return hpc3_.rtc().nvram_changes() + hpc3_.eeprom().changes(); }
+    std::size_t nvram_size() const override;
+    std::vector<u8> nvram_image() override;
+    void load_nvram_image(const std::vector<u8>& image) override;
+    u64 nvram_changes() const override { return hpc3_.rtc().nvram_changes() + hpc3_.eeprom().changes(); }
     Hpc3& hpc3() { return hpc3_; }
     // The host side of the Ethernet port (null: unplugged); it must outlive
     // the machine or be detached first.
-    void set_network(net::NetBackend* backend) { hpc3_.set_network(backend); }
+    void set_network(net::NetBackend* backend) override { hpc3_.set_network(backend); }
     // Disk, Ethernet and the memory controller's DMA as fast as the host allows
     // (see Hpc3::set_fast_io, Mc::set_fast_dma).
-    void set_fast_io(bool fast) {
+    void set_fast_io(bool fast) override {
         hpc3_.set_fast_io(fast);
         mc_.set_fast_dma(fast);
     }
     Ioc2& ioc() { return ioc_; }
     // Absent SCSI targets answer within a millisecond (see
     // Wd33c93::set_quick_selection_timeout).
-    void set_quick_scsi_scan(bool quick) { hpc3_.set_quick_scsi_scan(quick); }
+    void set_quick_scsi_scan(bool quick) override { hpc3_.set_quick_scsi_scan(quick); }
     Mc& mc() { return mc_; }
-    GfxBoard* graphics() { return gfx_.get(); }
+    GfxBoard* graphics() override { return gfx_.get(); }
+    // The PS/2 mouse, which counts up as positive.
+    void mouse_motion(int right, int up, unsigned buttons, int wheel = 0) override {
+        ioc_.kbc().mouse_motion(right, up, buttons, wheel);
+    }
+    bool mouse_has_wheel() override { return ioc_.kbc().mouse_id() >= 3; }
+    bool has_panel() const override { return true; }
+    void press_panel(PanelButton b, bool down) override {
+        using P = Ioc2::PanelButton;
+        ioc_.panel_button(b == PanelButton::Power ? P::Power : b == PanelButton::VolumeUp ? P::VolumeUp : P::VolumeDown, down);
+    }
 
 private:
     // The PROM's environment: 256 bytes, in the DS1386 from byte 0x40 on the
@@ -176,12 +149,10 @@ private:
     static constexpr unsigned kNvramChecksum = 0;  // over every other byte
     static constexpr unsigned kNvramConsole = 2;   // "g" or "d", 2 bytes
     static constexpr unsigned kNvramEaddr = 250;   // Ethernet address, 6 bytes
-    void pump_serial_input();
     u8 nvram_byte(unsigned offset);
     void set_nvram_byte(unsigned offset, u8 value);
     u8 nvram_checksum();
     void apply_nvram_settings();
-    void next_disc();
 
     IndyConfig config_;
     Scheduler scheduler_;
@@ -194,7 +165,7 @@ private:
     Mc mc_;
     std::unique_ptr<GfxBoard> gfx_;  // in the graphics slot, if fitted
     Timer serial_timer_;
-    std::unique_ptr<ScsiDisk> disk_, cdrom_;
+    std::unique_ptr<ScsiDisk> disk_;
     std::unique_ptr<TestDevice> test_device_;
     // An R4600SC module's secondary cache controller: the processor has no
     // cache interface of its own, so the module answers uncached accesses at
@@ -251,13 +222,6 @@ private:
     EisaIo eisa_io_;
     int exit_code_ = -1;
 
-    SerialOutput serial_out_;
-    std::mutex serial_mutex_;
-    std::deque<std::pair<unsigned, u8>> serial_in_;
-    std::atomic<bool> serial_pending_{false};  // input queued: run() starts the pump
-    std::size_t disc_ = 0;                   // index into config_.cdrom_images
-    bool disc_loaded_ = false;
-    std::atomic<bool> disc_change_{false};  // host asked for the next disc
     bool reset_pending_ = false;
     int cpu_reset_pending_ = 0;  // MC CPUCTRL0: 1 the processor's reset, 2 a warm reset
     bool powered_off_ = false;

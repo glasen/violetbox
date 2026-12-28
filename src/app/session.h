@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Andy Taylor
-// A machine built from Settings that can be powered on and off: owns the
-// Indy, its network connection, pacing and the NVRAM file. Used by the
+// A machine built from Settings that can be powered on and off: owns it, its network connection, pacing and the NVRAM file. Used by the
 // window and by the headless console alike.
 #pragma once
 
@@ -11,7 +10,7 @@
 
 #include "app/settings.h"
 #include "core/pacer.h"
-#include "machine/ip22/indy.h"
+#include "machine/machine.h"
 #include "net/net_backend.h"
 
 namespace sg::app {
@@ -41,7 +40,7 @@ public:
     // Immediately, as pulling the plug: the NVRAM is saved first.
     void power_off();
     bool on() const { return machine_ != nullptr; }
-    ip22::Indy* machine() { return machine_.get(); }
+    Machine* machine() { return machine_.get(); }
     Pacer* pacer() { return pacer_.get(); }
     // Turbo: Max timing (CPU uncapped, fast disk and network) while on, the
     // configured timing when off. Kept across power cycles; not a setting.
@@ -53,10 +52,10 @@ public:
     void set_turbo(bool on);
 
     // Serial bytes from the machine (set before or after power-on).
-    void set_serial_output(ip22::Indy::SerialOutput out);
+    void set_serial_output(Machine::SerialOutput out);
     // Called just after each power-on and before each power-off, while the
     // machine exists (for audio and the like).
-    void set_power_hooks(std::function<void(ip22::Indy&)> on, std::function<void(ip22::Indy&)> off) {
+    void set_power_hooks(std::function<void(Machine&)> on, std::function<void(Machine&)> off) {
         on_hook_ = std::move(on);
         off_hook_ = std::move(off);
     }
@@ -76,14 +75,14 @@ private:
 
     Settings settings_;
     std::unique_ptr<net::NetBackend> network_;
-    std::unique_ptr<ip22::Indy> machine_;
+    std::unique_ptr<Machine> machine_;
     std::unique_ptr<Pacer> pacer_;
     std::string share_error_;
     u64 nvram_saved_ = 0;
     bool turbo_ = false;
     Pacer::Mode base_timing_ = Pacer::Mode::Realtime;
-    ip22::Indy::SerialOutput serial_out_;
-    std::function<void(ip22::Indy&)> on_hook_, off_hook_;
+    Machine::SerialOutput serial_out_;
+    std::function<void(Machine&)> on_hook_, off_hook_;
 };
 
 }  // namespace sg::app

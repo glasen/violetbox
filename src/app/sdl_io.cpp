@@ -9,6 +9,8 @@
 #include <vector>
 
 #include "core/log.h"
+#include "machine/ip19/ip19.h"
+#include "machine/ip22/indy.h"
 
 namespace sg::app {
 
@@ -100,10 +102,73 @@ KeyCodes key_codes(SDL_Scancode sc) {
     }
 }
 
-}  // namespace
+constexpr u8 kNoKey = 0xFF;
 
-void send_key(ip22::Indy& m, SDL_Scancode sc, bool down, bool repeat) {
-    auto& kbc = m.ioc().kbc();
+// SGI key codes (keyboard(7)) by the key's place on the host's keyboard.
+u8 onyx_key(SDL_Scancode sc) {
+    if (sc >= SDL_SCANCODE_A && sc <= SDL_SCANCODE_Z) {
+        static constexpr u8 kLetters[26] = {10, 35, 27, 17, 16, 18, 25, 26, 39, 33, 34, 41, 43, 36, 40, 47, 9, 23, 11, 24, 32, 28, 15, 20, 31, 19};
+        return kLetters[sc - SDL_SCANCODE_A];
+    }
+    if (sc >= SDL_SCANCODE_1 && sc <= SDL_SCANCODE_0) {
+        static constexpr u8 kDigits[10] = {7, 13, 14, 21, 22, 29, 30, 37, 38, 45};
+        return kDigits[sc - SDL_SCANCODE_1];
+    }
+    if (sc >= SDL_SCANCODE_F1 && sc <= SDL_SCANCODE_F12) return static_cast<u8>(86 + sc - SDL_SCANCODE_F1);
+    if (sc >= SDL_SCANCODE_KP_1 && sc <= SDL_SCANCODE_KP_0) {
+        static constexpr u8 kPad[10] = {57, 63, 64, 62, 68, 69, 66, 67, 74, 58};
+        return kPad[sc - SDL_SCANCODE_KP_1];
+    }
+    switch (sc) {
+        case SDL_SCANCODE_RETURN: return 50;
+        case SDL_SCANCODE_ESCAPE: return 6;
+        case SDL_SCANCODE_BACKSPACE: return 60;
+        case SDL_SCANCODE_TAB: return 8;
+        case SDL_SCANCODE_SPACE: return 82;
+        case SDL_SCANCODE_MINUS: return 46;
+        case SDL_SCANCODE_EQUALS: return 53;
+        case SDL_SCANCODE_LEFTBRACKET: return 48;
+        case SDL_SCANCODE_RIGHTBRACKET: return 55;
+        case SDL_SCANCODE_BACKSLASH: case SDL_SCANCODE_NONUSHASH: return 56;
+        case SDL_SCANCODE_SEMICOLON: return 42;
+        case SDL_SCANCODE_APOSTROPHE: return 49;
+        case SDL_SCANCODE_GRAVE: return 54;
+        case SDL_SCANCODE_COMMA: return 44;
+        case SDL_SCANCODE_PERIOD: return 51;
+        case SDL_SCANCODE_SLASH: return 52;
+        case SDL_SCANCODE_NONUSBACKSLASH: return 111;
+        case SDL_SCANCODE_CAPSLOCK: return 3;
+        case SDL_SCANCODE_LSHIFT: return 5;
+        case SDL_SCANCODE_RSHIFT: return 4;
+        case SDL_SCANCODE_LCTRL: return 2;
+        case SDL_SCANCODE_RCTRL: return 85;
+        case SDL_SCANCODE_LALT: return 83;
+        case SDL_SCANCODE_RALT: return 84;
+        case SDL_SCANCODE_UP: return 80;
+        case SDL_SCANCODE_DOWN: return 73;
+        case SDL_SCANCODE_LEFT: return 72;
+        case SDL_SCANCODE_RIGHT: return 79;
+        case SDL_SCANCODE_INSERT: return 101;
+        case SDL_SCANCODE_DELETE: return 61;
+        case SDL_SCANCODE_HOME: return 102;
+        case SDL_SCANCODE_END: return 104;
+        case SDL_SCANCODE_PAGEUP: return 103;
+        case SDL_SCANCODE_PAGEDOWN: return 105;
+        case SDL_SCANCODE_PRINTSCREEN: return 98;
+        case SDL_SCANCODE_SCROLLLOCK: return 99;
+        case SDL_SCANCODE_PAUSE: return 100;
+        case SDL_SCANCODE_NUMLOCKCLEAR: return 106;
+        case SDL_SCANCODE_KP_DIVIDE: return 107;
+        case SDL_SCANCODE_KP_MULTIPLY: return 108;
+        case SDL_SCANCODE_KP_MINUS: return 75;
+        case SDL_SCANCODE_KP_PLUS: return 109;
+        case SDL_SCANCODE_KP_ENTER: return 81;
+        case SDL_SCANCODE_KP_PERIOD: return 65;
+        default: return kNoKey;
+    }
+}
+
+void send_ps2_key(Kbc8042& kbc, SDL_Scancode sc, bool down, bool repeat) {
     // Print Screen and Pause are sequences in set 2 (Pause has no break).
     if (sc == SDL_SCANCODE_PRINTSCREEN || sc == SDL_SCANCODE_PAUSE) {
         if (repeat) return;
@@ -135,6 +200,17 @@ void send_key(ip22::Indy& m, SDL_Scancode sc, bool down, bool repeat) {
     if (k.extended) kbc.key_input(0xE0);
     if (!down) kbc.key_input(0xF0);
     kbc.key_input(k.set2);
+}
+
+}  // namespace
+
+void send_key(Machine& machine, SDL_Scancode sc, bool down, bool repeat) {
+    if (auto* indy = dynamic_cast<ip22::Indy*>(&machine)) return send_ps2_key(indy->ioc().kbc(), sc, down, repeat);
+    auto* onyx = dynamic_cast<ip19::Machine*>(&machine);
+    const u8 code = onyx_key(sc);
+    if (!onyx || code == kNoKey) return;
+    if (repeat) onyx->keyboard().repeat(code);
+    else onyx->keyboard().key(code, down);
 }
 
 namespace {
@@ -312,8 +388,9 @@ private:
 
 }  // namespace
 
-std::unique_ptr<AudioOutput> start_audio(ip22::Indy& machine, AudioOptions options) {
-    return std::make_unique<AudioOut>(machine, options);
+std::unique_ptr<AudioOutput> start_audio(Machine& machine, AudioOptions options) {
+    auto* indy = dynamic_cast<ip22::Indy*>(&machine);
+    return indy ? std::make_unique<AudioOut>(*indy, options) : nullptr;
 }
 
 }  // namespace sg::app

@@ -266,6 +266,29 @@ TEST(cpu_tlb_mapped_access_and_invalid_page) {
     CHECK_EQ(t.cpu.cp0_read(cop0::EntryHi), 0x00400000ull | 5);
 }
 
+// The R4000 keeps one PTEBase for Context and XContext (IRIX's IP19 kernel
+// writes the one and reads the other); the later processors keep two.
+TEST(cpu_context_and_xcontext_share_the_r4000s_ptebase) {
+    constexpr u64 kBase = 0x3F000000000ull, kOther = 0x6000000000ull;
+    {
+        Rig t;
+        t.cpu.cp0_write(cop0::Context, kBase);
+        CHECK_EQ(t.cpu.cp0_read(cop0::XContext), kBase);
+        t.cpu.cp0_write(cop0::Context, kBase | 0x7800000);  // bits 32:23 are Context's alone
+        CHECK_EQ(t.cpu.cp0_read(cop0::XContext), kBase);
+        t.cpu.cp0_write(cop0::XContext, kOther);
+        CHECK_EQ(t.cpu.cp0_read(cop0::Context), kOther | 0x7800000);
+    }
+    R4000::Options o;
+    o.core = Core::R10000;
+    o.prid = 0x0925;
+    o.config = R4000::kR10000Config;
+    Rig t(o);
+    t.cpu.cp0_write(cop0::XContext, kOther);
+    t.cpu.cp0_write(cop0::Context, kBase);
+    CHECK_EQ(t.cpu.cp0_read(cop0::XContext), kOther);
+}
+
 TEST(cpu_tlb_refill_sets_context) {
     Rig t;
     setup_tlb(t, true);
@@ -1708,10 +1731,11 @@ static R4000::Options r10000_cpu_options() {
     return o;
 }
 
-static void check_random_fpu_programs(bool mips4 = false, bool r10k = false) {
+// `first`: a third of the 300 seeds, so that these can run side by side
+static void check_random_fpu_programs(u32 first, bool mips4 = false, bool r10k = false) {
     constexpr u64 kData = 0x10000, kBase = 0x1000;
     constexpr unsigned kLength = 400;
-    for (u32 seed = 1; seed <= 300; ++seed) {
+    for (u32 seed = first; seed < first + 100; ++seed) {
         const std::vector<u32> prog = random_fp_program(seed, kLength, kBase, mips4);
         auto run = [&](Engine engine) {
             Rig t(r10k ? r10000_cpu_options() : mips4 ? r5000_options() : R4000::Options{});
@@ -2072,23 +2096,23 @@ TEST(cpu_jit_fpu_state_between_operations_matches_interpreter) {
     R4000::set_jit_fma(true);
 }
 
-TEST(cpu_block_cache_and_jit_match_interpreter_on_random_fpu_programs_with_fma) { check_random_fpu_programs(); }
-
-TEST(cpu_block_cache_and_jit_match_interpreter_on_random_fpu_programs_without_fma) {
+static void check_random_fpu_programs_both_ways(u32 first, bool mips4) {
+    check_random_fpu_programs(first, mips4);
     R4000::set_jit_fma(false);
-    check_random_fpu_programs();
+    check_random_fpu_programs(first, mips4);
     R4000::set_jit_fma(true);
 }
 
-TEST(cpu_block_cache_and_jit_match_interpreter_on_random_mips4_fpu_programs_with_fma) { check_random_fpu_programs(true); }
+TEST(cpu_block_cache_and_jit_match_interpreter_on_random_fpu_programs_1) { check_random_fpu_programs_both_ways(1, false); }
+TEST(cpu_block_cache_and_jit_match_interpreter_on_random_fpu_programs_2) { check_random_fpu_programs_both_ways(101, false); }
+TEST(cpu_block_cache_and_jit_match_interpreter_on_random_fpu_programs_3) { check_random_fpu_programs_both_ways(201, false); }
+TEST(cpu_block_cache_and_jit_match_interpreter_on_random_mips4_fpu_programs_1) { check_random_fpu_programs_both_ways(1, true); }
+TEST(cpu_block_cache_and_jit_match_interpreter_on_random_mips4_fpu_programs_2) { check_random_fpu_programs_both_ways(101, true); }
+TEST(cpu_block_cache_and_jit_match_interpreter_on_random_mips4_fpu_programs_3) { check_random_fpu_programs_both_ways(201, true); }
 
-TEST(cpu_block_cache_and_jit_match_interpreter_on_random_mips4_fpu_programs_without_fma) {
-    R4000::set_jit_fma(false);
-    check_random_fpu_programs(true);
-    R4000::set_jit_fma(true);
-}
-
-TEST(cpu_block_cache_and_jit_match_interpreter_on_random_r10000_fpu_programs) { check_random_fpu_programs(true, true); }
+TEST(cpu_block_cache_and_jit_match_interpreter_on_random_r10000_fpu_programs_1) { check_random_fpu_programs(1, true, true); }
+TEST(cpu_block_cache_and_jit_match_interpreter_on_random_r10000_fpu_programs_2) { check_random_fpu_programs(101, true, true); }
+TEST(cpu_block_cache_and_jit_match_interpreter_on_random_r10000_fpu_programs_3) { check_random_fpu_programs(201, true, true); }
 
 // On the R10000 a 32-bit write clears a register's upper half. A loop's
 // translation holds the registers it writes and stores them all on its way

@@ -1,0 +1,260 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// sg_ip19: runs the Onyx (IP19) without a window, for tests: it types, clicks and takes pictures by a script. kUsage has the options.
+// The console goes to stdout; the CPU board's port (marked CC only in --trace)
+// too, as the machine uses it until the IO4 works. Front panel messages and
+// traces go to stderr.
+#include <fcntl.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <memory>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "machine/ip19/ip19.h"
+#include "machine/ip19/roms.h"
+#include "net/slirp_backend.h"
+
+namespace {
+
+std::vector<sg::u8> load(const std::string& path) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) throw std::runtime_error("cannot read " + path);
+    return {std::istreambuf_iterator<char>(f), {}};
+}
+
+// An option that is one thing or "none".
+bool choice(const std::string& option, const std::string& value, const std::string& wanted) {
+    if (value != wanted && value != "none") throw std::runtime_error(option + " is " + wanted + " or none, not " + value);
+    return value == wanted;
+}
+
+std::string unescape(const char* s) {
+    std::string out;
+    for (; *s; ++s) {
+        if (s[0] == '\\' && s[1] == 'r') out += '\r', ++s;
+        else if (s[0] == '\\' && s[1] == 'e') out += '\x1b', ++s;
+        else out += *s;
+    }
+    return out;
+}
+
+// Types a character on the machine's US keyboard.
+void type(sg::ip19::Keyboard& kb, char c) {
+    // The keys' characters, without and with Shift, and their codes
+    static constexpr char kPlain[] = "abcdefghijklmnopqrstuvwxyz1234567890-=[]\\;'`,./ \r\t\x1b\b";
+    static constexpr char kShifted[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ!@#$%^&*()_+{}|:\"~<>?";
+    static constexpr sg::u8 kCodes[] = {10, 35, 27, 17, 16, 18, 25, 26, 39, 33, 34, 41, 43, 36, 40, 47, 9,  23, 11, 24, 32, 28, 15, 20, 31, 19,
+                                        7,  13, 14, 21, 22, 29, 30, 37, 38, 45, 46, 53, 48, 55, 56, 42, 49, 54, 44, 51, 52, 82, 50, 8,  6,  60};
+    if (!c) return;
+    const char* at = std::strchr(kPlain, c);
+    const char* shifted = at ? nullptr : std::strchr(kShifted, c);
+    if (!at && !shifted) return;
+    const sg::u8 code = kCodes[at ? at - kPlain : shifted - kShifted];
+    if (shifted) kb.key(sg::ip19::Keyboard::kLeftShift, true);
+    kb.key(code, true);
+    kb.key(code, false);
+    if (shifted) kb.key(sg::ip19::Keyboard::kLeftShift, false);
+}
+
+void act(sg::ip19::Machine& machine, const std::string& action, const std::function<void(const std::string&)>& save_picture) {
+    auto& kb = machine.keyboard();
+    const std::size_t space = action.find(' ');
+    const std::string what = action.substr(0, space), rest = space == std::string::npos ? "" : action.substr(space + 1);
+    std::istringstream numbers(rest);
+    if (what == "type") for (char c : rest) type(kb, c);
+    else if (what == "picture") save_picture(rest);
+    else if (what == "memory") {
+        const auto ram = machine.ram();
+        std::ofstream(rest, std::ios::binary).write(reinterpret_cast<const char*>(ram.data()), static_cast<std::streamsize>(ram.size()));
+    }
+    else if (int right = 0, down = 0; what == "move" && numbers >> right >> down) kb.move(right, -down);
+    else if (unsigned n = 0; numbers >> n && n < 3 && (what == "press" || what == "release" || what == "click")) {
+        if (what != "release") kb.button(n, true);
+        if (what != "press") kb.button(n, false);
+    } else throw std::runtime_error("cannot do: " + action);
+}
+
+constexpr char kUsage[] =
+    "sg_ip19: runs the Onyx (one R4400 at 150 MHz, 128 MB) by a script, without a window\n"
+    "  --roms DIR          folder with all ROM files, under any names (default: roms). Needed: the IP19 PROM,\n"
+    "                      an IO4 PROM (io4prom.bin) and, for the one of IRIX 5.3, the graphics' GE10prom.u\n"
+    "  --io4-prom VERSION  which IO4 PROM, if there are several: 3.14 (IRIX 5.3), 4.21 (6.5.22); default: the newest\n"
+    "  --nvram FILE        the machine's settings memory, kept in this file\n"
+    "  --graphics BOARD    re2 (RealityEngine2) or none (the default: serial console here)\n"
+    "  --disk FILE         hard disk image; may be repeated\n"
+    "  --cdrom FILE        CD image; may be repeated (drives get the SCSI ids 1, 2, ... in this order)\n"
+    "  --net MODE          user (NAT: the machine is 10.0.2.15, this computer 10.0.2.2) or none (default)\n"
+    "  --forward [udp:]HOSTPORT:PORT   lead a port of this computer to the machine; may be repeated\n"
+    "  --screenshot FILE   save the screen as a PPM picture at the end\n"
+    "  --stdin             type what arrives on stdin at the serial console\n"
+    "For tests:\n"
+    "  --seconds N         stop after N seconds of the machine's time (default: 60)\n"
+    "  --expect TEXT --send TEXT       wait for TEXT on the console, then type; may be repeated\n"
+    "  --at SECONDS ACTION             \"type TEXT\", \"move RIGHT DOWN\", \"press N\", \"release N\", \"click N\" (0 left,\n"
+    "                      1 middle, 2 right), \"picture FILE\", \"memory FILE\"; may be repeated, in order\n"
+    "  --debug LIST        trace, no-jit, dip=HEX (switches), watch=HEX (report changes of a word of RAM)\n";
+
+}  // namespace
+
+int main(int argc, char** argv) try {
+    sg::ip19::Config config;
+    std::string nvram_path, picture;
+    std::string rom_folder = "roms", io4_version;
+    double seconds = 0;
+    bool net = false;
+    std::deque<std::pair<double, std::string>> actions;
+    std::vector<sg::net::PortForward> forwards;
+    bool trace = false, watching = false, typing = false;
+    sg::u64 watch = 0;  // a word of RAM: report changes, with the code's rough place
+    std::vector<std::pair<std::string, std::string>> script;
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        const auto next = [&]() -> const char* {
+            if (i + 1 >= argc) throw std::runtime_error(a + " needs a value");
+            return argv[++i];
+        };
+        if (a == "--help" || a == "-h") {
+            std::fputs(kUsage, stdout);
+            return 0;
+        }
+        if (a == "--roms") rom_folder = next();
+        else if (a == "--io4-prom") io4_version = next();
+        else if (a == "--nvram") {
+            nvram_path = next();
+            if (std::ifstream(nvram_path)) config.nvram = load(nvram_path);
+        } else if (a == "--seconds") seconds = std::stod(next());
+        else if (a == "--disk" || a == "--cdrom")
+            config.drives.push_back({0, static_cast<unsigned>(config.drives.size()) + 1,
+                                     a == "--disk" ? sg::ScsiDisk::Kind::Disk : sg::ScsiDisk::Kind::CdRom, next()});
+        else if (a == "--expect") script.emplace_back(next(), "");
+        else if (a == "--send") {
+            if (script.empty()) throw std::runtime_error("--send comes after --expect");
+            script.back().second = unescape(next());
+        } else if (a == "--debug") {
+            std::istringstream list(next());
+            for (std::string item; std::getline(list, item, ',');) {
+                if (item == "trace") trace = true;
+                else if (item == "no-jit") config.jit = false;
+                else if (item.starts_with("dip=")) config.dip_switches = static_cast<sg::u16>(std::stoul(item.substr(4), nullptr, 16));
+                else if (item.starts_with("watch=")) watch = std::stoul(item.substr(6), nullptr, 16), watching = true;
+                else throw std::runtime_error("--debug does not know " + item);
+            }
+        }
+        else if (a == "--stdin") typing = true;
+        else if (a == "--net") net = choice(a, next(), "user");
+        else if (a == "--graphics") config.graphics = choice(a, next(), "re2");
+        else if (a == "--screenshot") picture = next();
+        else if (a == "--at") {
+            const double at = std::stod(next());
+            actions.emplace_back(at, unescape(next()));
+        }
+        else if (a == "--forward") {
+            std::string f = next();
+            const bool udp = f.starts_with("udp:");
+            if (udp || f.starts_with("tcp:")) f.erase(0, 4);
+            const std::size_t colon = f.find(':');
+            if (colon == std::string::npos) throw std::runtime_error("--forward needs [udp:]HOSTPORT:PORT");
+            forwards.push_back({udp, static_cast<sg::u16>(std::stoul(f)), static_cast<sg::u16>(std::stoul(f.substr(colon + 1)))});
+            net = true;
+        }
+        else throw std::runtime_error("unknown option " + a + " (--help lists the options)");
+    }
+    sg::ip19::Roms roms = sg::ip19::find_roms(rom_folder, io4_version, config.graphics);
+    config.cpu_prom = std::move(roms.cpu_prom), config.io4_flash = std::move(roms.io4_flash), config.board_rom = std::move(roms.board_rom);
+    if (seconds <= 0) seconds = 60;
+    std::unique_ptr<sg::net::NetBackend> network;
+    if (std::string error; net) {
+        network = sg::net::make_slirp_backend(forwards, "", error);
+        if (!network) throw std::runtime_error("no network: " + error);
+        config.network = network.get();
+    }
+    sg::ip19::Machine machine(config);
+    std::fprintf(stderr, "PROM: 64-bit ADD replaced by DADD in %u functions, cache fills %s (in memory)\n",
+                 machine.prom_fixes, machine.prom_cache_fills_skipped ? "skipped" : "left in");
+    std::string seen;
+    std::size_t step = 0;
+    const auto out = [&](sg::u8 b) {
+        std::fputc(b, stdout);
+        seen += static_cast<char>(b);
+        if (step < script.size() && seen.ends_with(script[step].first)) {
+            for (char c : script[step].second) machine.serial_input(1, static_cast<sg::u8>(c));
+            ++step;
+            seen.clear();
+        }
+    };
+    machine.on_cc_uart = out;
+    machine.on_serial = [&](unsigned duart, unsigned ch, sg::u8 b) {
+        if (duart == 2 && ch == 0) out(b);
+        else if (trace) std::fprintf(stderr, "[%8.3f] duart %u channel %u: %02x\n", static_cast<double>(machine.cpu().cycles()) / machine.kCpuHz, duart, ch, b);
+    };
+    const auto stamp = [&] { return static_cast<double>(machine.cpu().cycles()) / machine.kCpuHz; };
+    machine.on_panel = [&](const std::string& s) {
+        std::fflush(stdout);
+        std::fprintf(stderr, "[%8.3f panel] %s\n", stamp(), s.c_str());
+    };
+    std::map<std::string, unsigned> counts;
+    if (trace) {
+        machine.set_trace([&](const std::string& s) {
+            if (s.starts_with("venice") || ++counts[s] <= 2) std::fprintf(stderr, "[%8.3f] %s\n", stamp(), s.c_str());
+        });
+        machine.cpu().exception_hook = [&](unsigned code, sg::u64 pc, sg::u64 status) {
+            char s[96];
+            std::snprintf(s, sizeof s, "exception %u at %llx, status %llx", code, static_cast<unsigned long long>(pc),
+                          static_cast<unsigned long long>(status));
+            if (++counts[s] <= 2) std::fprintf(stderr, "[%8.3f] %s\n", stamp(), s);
+        };
+    }
+    const auto save_picture = [&](const std::string& file) {
+        std::vector<sg::u32> pixels;
+        machine.raster().compose(pixels);
+        std::ofstream f(file, std::ios::binary);
+        f << "P6\n" << sg::ip19::VeniceRaster::kWidth << ' ' << sg::ip19::VeniceRaster::kHeight << "\n255\n";
+        for (const sg::u32 p : pixels) f.put(static_cast<char>(p >> 16)).put(static_cast<char>(p >> 8)).put(static_cast<char>(p));
+    };
+    sg::u32 last = 0;
+    if (typing) fcntl(0, F_SETFL, fcntl(0, F_GETFL) | O_NONBLOCK);
+    while (stamp() < seconds && !machine.cpu().stop_requested()) {
+        machine.run(watching ? 100 : static_cast<sg::u64>(machine.kCpuHz / 100));
+        while (!actions.empty() && actions.front().first <= stamp()) {
+            act(machine, actions.front().second, save_picture);
+            actions.pop_front();
+        }
+        if (char typed[256]; typing) {
+            for (ssize_t n = read(0, typed, sizeof typed), i = 0; i < n; ++i) machine.serial_input(1, static_cast<sg::u8>(typed[i]));
+            std::fflush(stdout);
+        }
+        const sg::u32 now = watching ? machine.ram_word(static_cast<sg::u32>(watch)) : 0;
+        if (now != last) {
+            std::fprintf(stderr, "[%8.3f] word %llx: %08x -> %08x near pc %llx ra %llx\n", stamp(),
+                         static_cast<unsigned long long>(watch), last, now,
+                         static_cast<unsigned long long>(machine.cpu().pc),
+                         static_cast<unsigned long long>(machine.cpu().gpr[31]));
+            last = now;
+        }
+    }
+    std::fflush(stdout);
+    auto& cpu = machine.cpu();
+    std::fprintf(stderr, "\n[%8.3f] stopped: pc %llx ra %llx sp %llx status %llx cause %llx epc %llx badvaddr %llx\n", stamp(),
+                 static_cast<unsigned long long>(cpu.pc), static_cast<unsigned long long>(cpu.gpr[31]),
+                 static_cast<unsigned long long>(cpu.gpr[29]), static_cast<unsigned long long>(cpu.cp0_read(12)),
+                 static_cast<unsigned long long>(cpu.cp0_read(13)), static_cast<unsigned long long>(cpu.cp0_read(14)),
+                 static_cast<unsigned long long>(cpu.cp0_read(8)));
+    if (!nvram_path.empty()) {
+        std::ofstream f(nvram_path, std::ios::binary);
+        f.write(reinterpret_cast<const char*>(machine.nvram().data()), static_cast<std::streamsize>(machine.nvram().size()));
+    }
+    if (!picture.empty()) save_picture(picture);
+    return step == script.size() ? 0 : 1;
+} catch (const std::exception& e) {
+    std::fprintf(stderr, "sg_ip19: %s\n", e.what());
+    return 2;
+}

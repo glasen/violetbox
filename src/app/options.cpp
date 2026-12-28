@@ -74,6 +74,7 @@ bool parse_debug(const std::string& list, Options& o, bool& any_clock, std::stri
         else if (item == "any-clock") any_clock = true;
         else if (item == "test-device") o.settings.test_device = true;
         else if (word == "elf" && has_value) o.settings.load_elf = value;
+        else if (word == "prom" && has_value) o.settings.prom_version = value;
         else if (word == "max" && parse_count(value, n)) o.max_cycles = n;
         else if (word == "run-config" && parse_count(value, n)) o.settings.test_run_config = static_cast<u32>(n);
         else if (word == "graphics-rev" && has_value) {
@@ -97,7 +98,7 @@ std::string help_text() {
            "  --machine NAME      " + joined(platforms(), [](const Platform& p) { return p.id; }) + "\n"
            "                      (default indy). \"--help NAME\" shows what each can have.\n"
            "  --cpu MODEL[@MHZ]   processor, e.g. r4400sc@200 (default: the machine's usual one)\n"
-           "  --ram MB            memory (default 64)\n"
+           "  --ram MB            memory (default 64; onyx: 128)\n"
            "  --graphics BOARD    graphics board, or none; BOARD,gpu draws the IMPACT boards'\n"
            "                      OpenGL on this computer's graphics card\n"
            "  --roms DIR          folder with all ROM files, under any names; the one the machine\n"
@@ -138,6 +139,7 @@ std::string debug_help() {
            "  no-quick-scsi     absent SCSI drives answer after the full timeout\n"
            "  any-clock         allow a clock no such machine shipped with\n"
            "  graphics-rev=N    board revision the graphics report, 0-7\n"
+           "  prom=VERSION      start with this PROM of the machine, if the folder has several, not the newest\n"
            "  max=CYCLES        stop after so many cycles (no window, timing free)\n"
            "  trace             print every instruction (no window, very slow)\n"
            "  state             print the CPU registers at the end\n"
@@ -156,7 +158,7 @@ std::string machine_help(const Platform& p, const Settings& given) {
         out += line + joined(m.clocks(p), number) + " MHz" + (std::string(p.cpu) == m.id ? "  (default)" : "") + "\n";
         first = false;
     }
-    out += "  --ram       " + joined(ram_sizes(p.board, nullptr), [](unsigned mb) { return std::to_string(mb); }) + "\n";
+    out += "  --ram       " + joined(p.ram_sizes(), [](unsigned mb) { return std::to_string(mb); }) + "\n";
     out += "  --graphics  " + joined(p.graphics, [&](const char* g) {
         return std::string(g) + (std::string(g) == p.usual_graphics ? " (default)" : "");
     }) + (p.headless ? ", none" : "") + "\n";
@@ -169,7 +171,7 @@ std::string machine_help(const Platform& p, const Settings& given) {
 }
 
 bool parse_options(const std::vector<std::string>& args, Options& o, std::string& error) {
-    bool any_clock = false, cpu_given = false, mhz_given = false, graphics_given = false, timing_given = false;
+    bool any_clock = false, cpu_given = false, mhz_given = false, ram_given = false, graphics_given = false, timing_given = false;
     std::string topic;
     bool help = false;
     Settings& s = o.settings;
@@ -214,6 +216,7 @@ bool parse_options(const std::vector<std::string>& args, Options& o, std::string
         if (setting != std::end(kSettings)) {
             ok = set_option(s, setting->key, v, error);
             timing_given |= a == "--timing";
+            ram_given |= a == "--ram";
             o.foreground |= a == "--log";
         } else if (a == "--cpu") {
             const std::size_t at = v.find('@');
@@ -274,6 +277,11 @@ bool parse_options(const std::vector<std::string>& args, Options& o, std::string
     if (!mhz_given && !any_clock)
         if (const CpuModel* m = find_cpu_model(s.cpu))
             if (m->fits(platform) && !m->sold_at(platform, s.cpu_mhz)) s.cpu_mhz = m->mhz(platform).front();
+    // The same for the memory: the largest size up to the one set, else the smallest.
+    if (const std::vector<unsigned> sizes = platform.ram_sizes(); !ram_given && std::find(sizes.begin(), sizes.end(), s.ram_mb) == sizes.end()) {
+        const auto above = std::upper_bound(sizes.begin(), sizes.end(), s.ram_mb);
+        s.ram_mb = above == sizes.begin() ? sizes.front() : *(above - 1);
+    }
     if (!check_hardware(s, any_clock, error)) return false;
 
     // A bare-metal program or a number of cycles: console only, as fast as possible.

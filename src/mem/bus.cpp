@@ -106,6 +106,12 @@ void Bus::set_read_stall(u32 base, u64 size, u16 cycles) {
     for (u64 a = base; a < u64{base} + size; a += kPageSize) pages_[a >> kPageShift].read_stall = cycles;
 }
 
+const Bus::HighRange* Bus::find_high(u64 paddr) const {
+    for (const HighRange& r : high_)
+        if (paddr >= r.base && paddr - r.base < r.size) return &r;
+    return nullptr;
+}
+
 bool Bus::read_slow(u64 paddr, unsigned size, u64& out) {
     if ((paddr >> 32) == 0) {
         const Page& p = pages_[paddr >> kPageShift];
@@ -115,6 +121,8 @@ bool Bus::read_slow(u64 paddr, unsigned size, u64& out) {
                 device_read_hook(paddr, size, out);
             return true;
         }
+    } else if (const HighRange* r = find_high(paddr)) {
+        if (r->device->read(static_cast<u32>(paddr - r->base), size, out)) return true;
     }
     SG_LOG(Debug, "bus", "bus error: read%u @ %09llx", size * 8, static_cast<unsigned long long>(paddr));
     if (error_handler_) error_handler_(paddr, size, false);
@@ -136,6 +144,8 @@ bool Bus::write_slow(u64 paddr, unsigned size, u64 value) {
             if (rom_write_handler_) rom_write_handler_(paddr);
             return true;
         }
+    } else if (const HighRange* r = find_high(paddr)) {
+        if (r->device->write(static_cast<u32>(paddr - r->base), size, value)) return true;
     }
     SG_LOG(Debug, "bus", "bus error: write%u @ %09llx = %llx", size * 8, static_cast<unsigned long long>(paddr),
            static_cast<unsigned long long>(value));

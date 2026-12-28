@@ -11,6 +11,7 @@
 
 #include "core/pacer.h"
 #include "core/types.h"
+#include "machine/ip19/ip19.h"
 #include "machine/ip22/indy.h"
 #include "net/slirp_backend.h"
 
@@ -29,7 +30,7 @@ struct CpuModel {
     u32 prid;
     u32 config;
     u32 scache_bytes;
-    std::vector<double> indy, indigo2, impact, impact10000;  // MHz; the first is the default
+    std::vector<double> indy, indigo2, impact, impact10000, onyx;  // MHz; the first is the default
     const std::vector<double>& mhz(const Platform& p) const;
     std::vector<double> clocks(const Platform& p) const;  // the same, slowest first, for menus
     bool sold_at(const Platform& p, double clock) const;
@@ -42,7 +43,7 @@ const CpuModel* find_cpu_model(const std::string& id);
 struct GraphicsModel {
     const char* id;     // settings file / --graphics name
     const char* label;  // for menus
-    ip22::IndyConfig::GraphicsBoard board;
+    std::optional<ip22::IndyConfig::GraphicsBoard> board;  // empty: the Onyx's
 };
 const std::vector<GraphicsModel>& graphics_models();
 const GraphicsModel* find_graphics_model(const std::string& id);
@@ -54,18 +55,20 @@ bool is_impact(const std::string& graphics_board);
 // the teal one, and the later purple one with IMPACT graphics. The command
 // line can leave out the board of the Indy and the teal Indigo2, which SGI
 // sold so as the Challenge S and Challenge M servers; the windows do not
-// offer that.
+// offer that. The Onyx without graphics was the Challenge.
 struct Platform {
     const char* id;
     const char* label;
     const char* name;
-    ip22::Board board;
+    std::optional<ip22::Board> board;  // empty: the Onyx
     std::vector<double> CpuModel::*clocks;
     const char* cpu;             // the usual module
     std::vector<const char*> graphics;  // GraphicsModel ids, for menus
     const char* usual_graphics;
     bool headless;               // also sold without graphics
     bool takes(const std::string& graphics_board) const;
+    // The memory sizes (MiB) it can have, smallest first. (No processor module limits them.)
+    std::vector<unsigned> ram_sizes() const;
 };
 const std::vector<Platform>& platforms();
 const Platform* find_platform(const std::string& id);
@@ -75,7 +78,7 @@ struct Settings {
     std::string prom_dir;  // folder of PROM images; empty: see prom_folder()
     std::string nvram, disk;
     std::vector<std::string> cdroms;
-    std::string machine = "indy";  // indy | indigo2 | indigo2-impact | indigo2-r10000
+    std::string machine = "indy";  // indy | indigo2 | indigo2-impact | indigo2-r10000 | onyx
     std::string cpu = "r4400sc";
     double cpu_mhz = 150.0;
     unsigned ram_mb = 64;
@@ -110,20 +113,18 @@ struct Settings {
     // Command line only, never saved: a bare-metal program to run instead of
     // the PROM, and the test device it can talk to the host through.
     std::string load_elf;
+    std::string prom_version;  // take this one of the machine's PROMs (or the first letters of its version), not the newest
     bool test_device = false;
     u32 test_run_config = 0;
 
     ip22::IndyConfig indy_config() const;
+    ip19::Config onyx_config() const;  // but for its ROMs
 };
 
 // What the window offers on first start, with no settings file yet: the
 // best-equipped Indy (256 MiB, the 24-bit board, a 200 MHz CPU).
 Settings first_run_settings();
 
-ip22::Board board_of(const Settings& s);
-// The memory sizes (MiB) the platform and processor allow, smallest first.
-// (No IP22 processor module limits memory; the platform's banks do.)
-std::vector<unsigned> ram_sizes(ip22::Board board, const CpuModel* cpu);
 // Puts right what the machine was never sold with: a processor it takes, a
 // clock that module shipped at, a memory size that fits and the machine's
 // graphics board, each kept if it already was valid. `changed`: the machine

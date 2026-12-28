@@ -105,18 +105,22 @@ void Emulation::power_off() {
 void Emulation::press_power_button() {
     post([this](Session& s) {
         if (!s.on()) return;
-        s.machine()->ioc().panel_button(ip22::Ioc2::PanelButton::Power, true);
+        if (!s.machine()->has_panel()) {
+            emit note("The Onyx has only a key switch: shut the system down (init 0), then use Power Off Now");
+            return;
+        }
+        s.machine()->press_panel(Machine::PanelButton::Power, true);
         emit note("Power button pressed: the system shuts down and powers off");
     });
 }
 
 void Emulation::press_volume(bool up) {
     post([this, up](Session& s) {
-        if (!s.on()) return;
-        if (volume_held_) s.machine()->ioc().panel_button(*volume_held_, false);
-        volume_held_ = up ? ip22::Ioc2::PanelButton::VolumeUp : ip22::Ioc2::PanelButton::VolumeDown;
+        if (!s.on() || !s.machine()->has_panel()) return;
+        if (volume_held_) s.machine()->press_panel(*volume_held_, false);
+        volume_held_ = up ? Machine::PanelButton::VolumeUp : Machine::PanelButton::VolumeDown;
         volume_frames_ = 9;
-        s.machine()->ioc().panel_button(*volume_held_, true);
+        s.machine()->press_panel(*volume_held_, true);
     });
 }
 
@@ -199,11 +203,10 @@ void Emulation::key(SDL_Scancode code, bool down, bool repeat) {
 void Emulation::wheel(int steps) {
     post([this, steps](Session& s) {
         if (!s.on() || !steps) return;
-        auto& kbc = s.machine()->ioc().kbc();
         // To the guest's wheel, where away from the user counts negative; or,
         // if its driver knows no wheel (IRIX's), as keys if the setting asks.
-        if (kbc.mouse_id() >= 3) {
-            kbc.mouse_motion(0, 0, buttons_, -steps);
+        if (s.machine()->mouse_has_wheel()) {
+            s.machine()->mouse_motion(0, 0, buttons_, -steps);
         } else if (const std::string& keys = s.settings().wheel_keys; keys != "off") {
             const bool pages = keys == "pages";
             const SDL_Scancode sc = steps > 0 ? (pages ? SDL_SCANCODE_PAGEUP : SDL_SCANCODE_UP)
@@ -284,7 +287,7 @@ void Emulation::frame() {
     for (const Command& c : commands) c(session_);
     if (auto* m = session_.machine()) {
         if (volume_held_ && --volume_frames_ <= 0) {
-            m->ioc().panel_button(*volume_held_, false);
+            m->press_panel(*volume_held_, false);
             volume_held_.reset();
         }
         mouse_frame(*m);
@@ -310,9 +313,8 @@ void Emulation::forget_input() {
 // Where the system shows the board's hardware cursor (the X server does), its
 // pointer is steered to where the host's is. Elsewhere the mouse can only be
 // told how far the host's pointer moved.
-void Emulation::mouse_frame(ip22::Indy& m) {
-    auto& kbc = m.ioc().kbc();
-    ip22::GfxBoard* gfx = m.graphics();
+void Emulation::mouse_frame(Machine& m) {
+    Display* gfx = m.graphics();
     GuestPointer pointer;
     if (gfx && picture_ && (pointer.visible = gfx->cursor_position(pointer.x, pointer.y))) pointer.shape = gfx->cursor_shape();
     if (picture_) steering_.set_size(static_cast<int>(width_), static_cast<int>(height_));
@@ -337,10 +339,10 @@ void Emulation::mouse_frame(ip22::Indy& m) {
             // pointer cannot get there, and for long enough to be noticed.
             const bool there = !pointer.visible || (steering_.x() == next.x && steering_.y() == next.y);
             if ((!there && ++button_wait_ < 20) || button_age_ < 2) break;
-            if (dx || dy) kbc.mouse_motion(dx, -dy, buttons_);
+            if (dx || dy) m.mouse_motion(dx, -dy, buttons_);
             dx = dy = 0;
             buttons_ = next.buttons;
-            kbc.mouse_motion(0, 0, buttons_);
+            m.mouse_motion(0, 0, buttons_);
             button_wait_ = button_age_ = 0;
             mouse_.pop_front();
             break;
@@ -351,7 +353,7 @@ void Emulation::mouse_frame(ip22::Indy& m) {
         }
     }
     if (const auto move = steering_.frame(pointer); move.dx || move.dy) dx += move.dx, dy += move.dy;
-    if (dx || dy) kbc.mouse_motion(dx, -dy, buttons_);  // PS/2 counts up as positive
+    if (dx || dy) m.mouse_motion(dx, -dy, buttons_);
 }
 
 void Emulation::show_no_picture() {
@@ -362,8 +364,8 @@ void Emulation::show_no_picture() {
     emit picture_ready();
 }
 
-void Emulation::picture_frame(ip22::Indy& m) {
-    ip22::GfxBoard* gfx = m.graphics();
+void Emulation::picture_frame(Machine& m) {
+    Display* gfx = m.graphics();
     if (!gfx || gfx->display_version() == shown_version_) return;
     shown_version_ = gfx->display_version();
     const u64 start = now_ns();
@@ -397,6 +399,8 @@ void Emulation::status_frame(bool force) {
         s.picture = picture_;
         int x = 0, y = 0;
         s.pointer = m->graphics() && m->graphics()->cursor_position(x, y);
+        s.panel = m->has_panel();
+        s.counts_pixels = m->graphics() && a.pixels;
         s.drive = m->has_cdrom_drive();
         s.disc = m->disc_in_drive();
         for (const auto& d : m->discs()) s.discs << QString::fromStdString(d);

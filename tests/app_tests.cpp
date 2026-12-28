@@ -161,7 +161,6 @@ TEST(settings_round_trip_and_validation) {
 }
 
 TEST(settings_platform_limits_processor_clock_and_memory) {
-    using ip22::Board;
     // Only the modules each machine shipped with, at the clocks it shipped them.
     const app::Platform &indy = *app::find_platform("indy"), &teal = *app::find_platform("indigo2"),
                         &impact = *app::find_platform("indigo2-impact"), &r10k = *app::find_platform("indigo2-r10000");
@@ -202,11 +201,16 @@ TEST(settings_platform_limits_processor_clock_and_memory) {
         CHECK(p.takes(p.usual_graphics));
         for (const char* g : p.graphics) CHECK(app::find_graphics_model(g) != nullptr);
     }
+    const app::Platform& onyx = *app::find_platform("onyx");
+    CHECK_STR(offered(onyx), std::string("r4400sc 150"));
+    CHECK_EQ(onyx.graphics.size(), 1u);
+    CHECK(onyx.takes("re2"));
+    CHECK(onyx.ram_sizes() == std::vector<unsigned>{128});
     for (const app::Platform& p : app::platforms()) CHECK(app::find_cpu_model(p.cpu)->fits(p));
-    CHECK_EQ(app::ram_sizes(Board::Indy, nullptr).back(), 256u);
-    CHECK_EQ(app::ram_sizes(Board::Indigo2, nullptr).back(), 384u);
-    CHECK_EQ(app::ram_sizes(Board::Indigo2R10000, nullptr).front(), 64u);
-    CHECK_EQ(app::ram_sizes(Board::Indigo2R10000, nullptr).back(), 1024u);
+    CHECK_EQ(indy.ram_sizes().back(), 256u);
+    CHECK_EQ(teal.ram_sizes().back(), 384u);
+    CHECK_EQ(r10k.ram_sizes().front(), 64u);
+    CHECK_EQ(r10k.ram_sizes().back(), 1024u);
     {
         app::Settings r;
         r.machine = "indigo2-r10000";
@@ -299,6 +303,39 @@ TEST(settings_check_hardware_refuses_impossible_combinations) {
     s.graphics = false;
     CHECK(!app::check_hardware(s, false, error));
     CHECK(error.find("always had an IMPACT") != std::string::npos);
+}
+
+TEST(settings_onyx_describes_its_own_machine) {
+    std::string error;
+    app::Settings s;
+    s.machine = "onyx";
+    app::make_consistent(s, true);
+    CHECK(app::check_hardware(s, false, error));
+    CHECK_EQ(s.ram_mb, 128u);
+    CHECK_STR(s.graphics_board, std::string("re2"));
+    s.disk = "/x/disk", s.cdroms = {"/x/cd"}, s.console = "graphics";
+    const auto config = s.onyx_config();
+    CHECK(config.graphics);
+    CHECK_EQ(config.drives.size(), 1u);
+    CHECK_EQ(config.drives[0].id, 1u);
+    CHECK_EQ(config.cdroms.size(), 1u);
+    CHECK_EQ(config.console, 'g');
+    CHECK_EQ(config.dip_switches, 4);  // the PROM asks no questions
+    s.ram_mb = 64;
+    CHECK(!app::check_hardware(s, false, error));
+    CHECK(error.find("it takes 128") != std::string::npos);
+    s.ram_mb = 128, s.graphics_board = "xl24";
+    CHECK(!app::check_hardware(s, false, error));
+    // Without its ROMs: what is missing.
+    s.graphics_board = "re2", s.prom_dir = temp_path("sg_no_such_folder");
+    app::PromImage p;
+    CHECK(!app::select_prom(s, p, error));
+    CHECK(error.find("ROM folder") != std::string::npos);
+    // From the command line, all it needs is its name.
+    app::Options o;
+    CHECK(app::parse_options({"--machine", "onyx"}, o, error));
+    CHECK_EQ(o.settings.ram_mb, 128u);
+    CHECK_STR(o.settings.graphics_board, std::string("re2"));
 }
 
 TEST(proms_are_identified_and_chosen_for_the_machine) {

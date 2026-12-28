@@ -160,7 +160,7 @@ void SettingsDialog::fill_machine() {
     if (clock_->findData(edit_.cpu_mhz) < 0) clock_->addItem(QString("%1 MHz").arg(edit_.cpu_mhz, 0, 'f', 0), edit_.cpu_mhz);
     select(clock_, edit_.cpu_mhz);
     memory_->clear();
-    for (unsigned mb : ram_sizes(platform.board, model)) memory_->addItem(QString("%1 MB").arg(mb), mb);
+    for (unsigned mb : platform.ram_sizes()) memory_->addItem(QString("%1 MB").arg(mb), mb);
     select(memory_, edit_.ram_mb);
 
     graphics_->clear();

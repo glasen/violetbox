@@ -349,6 +349,22 @@ u8 scc_rr(Z85230& scc, unsigned ch, unsigned reg) {
 }
 }  // namespace
 
+TEST(scc_receive_level_lowered) {  // IRIX does this between characters
+    Clock clk;
+    Z85230 scc(clk.sched, 50);
+    bool irq = false;
+    scc.set_irq_callback([&](bool a) { irq = a; });
+    scc_wr(scc, 0, 9, 0x08);   // MIE
+    scc_wr(scc, 0, 1, 0x10);   // receive interrupt on all characters
+    scc_wr(scc, 0, 3, 0xC1);
+    scc_wr(scc, 0, 15, 0x01);  // WR7' instead of WR7
+    scc_wr(scc, 0, 7, 0x28);   // interrupt with four characters
+    scc.receive(0, 'x');
+    CHECK(!irq);
+    scc_wr(scc, 0, 7, 0x20);   // with one: there is one
+    CHECK(irq);
+}
+
 // WR7' (WR15 D0 selects it) and the extended reads it enables: WR3, WR4,
 // WR5, WR7' and WR10 in RR9, RR4, RR5, RR14 and RR11.
 TEST(scc_wr7_prime_and_extended_read) {

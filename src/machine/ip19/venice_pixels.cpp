@@ -1,0 +1,458 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// OpenGL's images on RealityEngine2: reading, drawing and copying pixels, and
+// textures. The program's images go to and from the board as they are; the
+// board converts them.
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <optional>
+#include <utility>
+
+#include "machine/ip19/venice_color.h"
+#include "machine/ip19/venice_gl.h"
+
+namespace sg::ip19 {
+
+namespace {
+
+enum Format : u32 { kAbgr = 0, kRgba = 2, kRgb = 3, kLuminance = 4, kLuminanceAlpha = 5, kAlpha = 6, kIndex = 7, kStencil = 8, kDepth = 9, kRed = 0xA, kGreen = 0xB, kBlue = 0xC };
+enum Type : u32 { kBit = 0, kByte = 1, kUnsignedByte = 2, kShort = 5, kUnsignedShort = 6, kInt = 7, kUnsignedInt = 8, kFloat = 9 };
+// The settings of command 114 that say how images look
+constexpr u32 kDrawFormat = 0xB, kDrawType = 0xC, kReadFormat = 0xD, kReadType = 0xE;
+constexpr u32 kFloatBits = 32;
+
+u32 type_bits(u32 type) {
+    switch (type) {
+        case kBit: return 1;
+        case kByte: case kUnsignedByte: return 8;
+        case kShort: case kUnsignedShort: return 16;
+        default: return 32;
+    }
+}
+
+float decode(u32 v, u32 type, u32 size) {
+    const double most = static_cast<double>(size == 32 ? ~0u : (1u << size) - 1);
+    if (type == kFloat && size == kFloatBits) return std::bit_cast<float>(v);
+    if (type == kByte || type == kShort || type == kInt) {
+        const s32 s = static_cast<s32>(v << (32 - size)) >> (32 - size);
+        return static_cast<float>((2.0 * s + 1) / most);
+    }
+    return static_cast<float>(v / most);
+}
+
+// The same for indices: not scaled
+float decode_index(u32 v, u32 type, u32 size) {
+    if (type == kFloat && size == kFloatBits) return std::bit_cast<float>(v);
+    if (type == kByte || type == kShort || type == kInt) return static_cast<float>(static_cast<s32>(v << (32 - size)) >> (32 - size));
+    return static_cast<float>(v);
+}
+
+u32 encode(float v, u32 type) {
+    if (type == kFloat) return std::bit_cast<u32>(std::clamp(v, 0.0f, 1.0f));
+    const double c = std::clamp(v, 0.0f, 1.0f), most = type_bits(type) == 32 ? 4294967295.0 : static_cast<double>((1u << type_bits(type)) - 1);
+    if (type == kByte || type == kShort || type == kInt) return static_cast<u32>(static_cast<s64>(std::floor((c * most - 1) / 2 + 0.5)));
+    return static_cast<u32>(c * most + 0.5);
+}
+
+u32 encode_index(float v, u32 type) {
+    if (type == kFloat) return std::bit_cast<u32>(v);
+    return static_cast<u32>(static_cast<s64>(v));
+}
+
+u32 take(std::span<const u32> words, std::size_t bit, u32 size) {
+    if (bit / 32 >= words.size()) return 0;
+    const u64 two = static_cast<u64>(words[bit / 32]) << 32 | (bit / 32 + 1 < words.size() ? words[bit / 32 + 1] : 0);
+    return static_cast<u32>(two << bit % 32 >> (64 - size));
+}
+
+void place(std::vector<u32>& words, std::size_t bit, u32 size, u32 v) {
+    if (size < 32) v &= (1u << size) - 1;
+    words[bit / 32] |= v << (32 - size - bit % 32);
+}
+
+// The colour components in the order they have in memory: 0 to 3 for R, G, B, A, 4 for luminance
+std::span<const u8> components(u32 format) {
+    static constexpr u8 kAll[] = {0, 1, 2, 3}, kReversed[] = {3, 2, 1, 0}, kLa[] = {4, 3};
+    switch (format) {
+        case kAbgr: return kReversed;
+        case kRgb: return std::span(kAll).first(3);
+        case kLuminance: return std::span(kLa).first(1);
+        case kLuminanceAlpha: return kLa;
+        case kAlpha: return std::span(kAll).subspan(3);
+        case kRed: return std::span(kAll).first(1);
+        case kGreen: return std::span(kAll).subspan(1, 1);
+        case kBlue: return std::span(kAll).subspan(2, 1);
+        default: return kAll;
+    }
+}
+
+float entry(const std::vector<float>& map, float at) {
+    return map.empty() ? at : map[static_cast<std::size_t>(std::clamp(at, 0.0f, 1.0f) * static_cast<float>(map.size() - 1) + 0.5f)];
+}
+
+}  // namespace
+
+// Where the parts of a pixel are: said by the command, or by the format.
+VeniceGl::Image VeniceGl::described(u32 width, u32 height, u32 type, bool reversed, u32 sizes, u32 steps) {
+    Image image;
+    image.width = width, image.height = height, image.type = type;
+    for (unsigned i = 0; i < 4; ++i) {
+        const unsigned c = reversed ? 3 - i : i;
+        image.size[c] = sizes >> 8 * c & 0xFF ? type_bits(type) : 0;
+        image.at[c] = image.pixel;
+        image.pixel += steps >> 8 * c & 0xFF;
+    }
+    return image;
+}
+
+VeniceGl::Image VeniceGl::named(u32 width, u32 height, u32 format, u32 type) {
+    Image image;
+    image.width = width, image.height = height, image.type = type, image.format = format;
+    const u32 size = type_bits(type);
+    if (format == kIndex || format == kStencil || format == kDepth) {
+        image.size[0] = image.pixel = size;
+        return image;
+    }
+    for (const u8 c : components(format)) {
+        for (unsigned i = c == 4 ? 0 : c; i <= (c == 4 ? 2u : c); ++i) image.size[i] = size, image.at[i] = image.pixel;
+        image.pixel += size;
+    }
+    return image;
+}
+
+VeniceGl::Vec VeniceGl::Image::operator()(std::span<const u32> words, std::size_t bit) const {
+    Vec c{0, 0, 0, 1};
+    for (unsigned i = 0; i < 4; ++i) if (size[i]) c[i] = decode(take(words, bit + at[i], size[i]), type, size[i]);
+    return c;
+}
+
+VeniceGl::Vec VeniceGl::transferred(Vec c) const {
+    for (unsigned i = 0; i < 4; ++i) c[i] = c[i] * transfer_.scale[i] + transfer_.bias[i];
+    if (transfer_.map_color) for (unsigned i = 0; i < 4; ++i) c[i] = entry(maps_[6 + i], c[i]);
+    if (const Matrix& m = matrices_[3].back(); m != kIdentity || transfer_.matrix_scale != Vec{1, 1, 1, 1} || transfer_.matrix_bias != Vec{}) {
+        const Vec v = c;
+        for (unsigned i = 0; i < 4; ++i)
+            c[i] = (v[0] * m[i] + v[1] * m[4 + i] + v[2] * m[8 + i] + v[3] * m[12 + i]) * transfer_.matrix_scale[i] + transfer_.matrix_bias[i];
+    }
+    return c;
+}
+
+float VeniceGl::transferred_index(float index, bool stencil) const {
+    index = std::ldexp(index, static_cast<int>(transfer_.shift)) + transfer_.offset;
+    if (stencil ? !transfer_.map_stencil : !transfer_.map_color) return index;
+    const auto& map = maps_[stencil ? 1 : 0];
+    return map.empty() ? index : map[static_cast<u32>(static_cast<s64>(index)) & (map.size() - 1)];
+}
+
+// Hands every pixel of an image, zoomed and from the raster position, to
+// draw(x, y, source x, source y).
+template <typename F>
+void VeniceGl::spread(int width, int height, F&& draw) {
+    const auto range = [](float origin, float zoom, int i) {
+        const float a = origin + zoom * static_cast<float>(i), b = origin + zoom * static_cast<float>(i + 1);
+        return std::pair{static_cast<int>(std::ceil(std::clamp(std::min(a, b), -8192.0f, 8192.0f) - 0.5f)), static_cast<int>(std::ceil(std::clamp(std::max(a, b), -8192.0f, 8192.0f) - 0.5f))};
+    };
+    for (int j = 0; j < height; ++j) {
+        auto [y, bottom] = range(s_.raster[1], zoom_[1], j);
+        for (y = std::max(y, y1_); y < std::min(bottom, y2_); ++y)
+            for (int i = 0; i < width; ++i) {
+                auto [x, right] = range(s_.raster[0], zoom_[0], i);
+                for (x = std::max(x, x1_); x < std::min(right, x2_); ++x) draw(x, y, i, j);
+            }
+    }
+}
+
+std::optional<std::size_t> VeniceGl::place_of(int x, int y) const {
+    const int px = window_x_ + x, py = VenicePlanes::kHeight - 1 - (window_y_ + y);
+    if (x < 0 || y < 0 || x >= window_w_ || y >= window_h_ || px < 0 || py < 0 || px >= VenicePlanes::kWidth || py >= VenicePlanes::kHeight) return {};
+    return static_cast<std::size_t>(py) * VenicePlanes::kWidth + static_cast<std::size_t>(px);
+}
+
+void VeniceGl::write_stencil(int x, int y, u32 value) {
+    const auto at = place_of(x, y);
+    if (!at || planes_.window[*at] != (window_id_ & 0xFF)) return;
+    planes_.stencil[*at] = static_cast<u8>((planes_.stencil[*at] & ~s_.stencil_write) | (value & s_.stencil_write));
+}
+
+// One pixel's value, already changed by the transfer settings, goes on as a fragment.
+void VeniceGl::draw_value(int x, int y, u32 format, const Vec& c) {
+    const Vec color = indexed() ? Vec{s_.raster_index, 0, 0, 1} : s_.raster_color;
+    switch (format) {
+        case kDepth: fragment(x, y, c[0], color.data(), 0); break;
+        case kStencil: write_stencil(x, y, static_cast<u32>(static_cast<s64>(c[0]))); break;
+        default: fragment(x, y, s_.raster[2], c.data(), 0); break;
+    }
+}
+
+VeniceGl::Vec VeniceGl::from_index(float index) const {
+    if (indexed()) return {transferred_index(index, false), 0, 0, 1};
+    index = std::ldexp(index, static_cast<int>(transfer_.shift)) + transfer_.offset;
+    Vec c{0, 0, 0, 1};
+    for (unsigned i = 0; i < 4; ++i)
+        if (const auto& map = maps_[2 + i]; !map.empty()) c[i] = map[static_cast<u32>(static_cast<s64>(index)) & (map.size() - 1)];
+    return c;
+}
+
+void VeniceGl::draw_pixels() {
+    if (mode_ != 0x1C00) return report_raster(0x705);
+    if (!s_.raster_valid) return;
+    target_changed();
+    const std::size_t row = image_.row(waiting_words_);
+    const auto value = [&](int i, int j) -> Vec {
+        const std::size_t bit = row * static_cast<u32>(j) + std::size_t{image_.pixel} * static_cast<u32>(i);
+        if (image_.format == kIndex || image_.format == kStencil) {
+            const float index = decode_index(take(pixels_, bit, image_.size[0]), image_.type, image_.size[0]);
+            return image_.format == kIndex ? from_index(index) : Vec{transferred_index(index, true), 0, 0, 0};
+        }
+        if (image_.format == kDepth) return {decode(take(pixels_, bit, image_.size[0]), image_.type, image_.size[0]) * transfer_.depth_scale + transfer_.depth_bias, 0, 0, 0};
+        return transferred(image_(pixels_, bit));
+    };
+    int last_i = -1, last_j = -1;
+    Vec c{};
+    spread(static_cast<int>(image_.width), static_cast<int>(image_.height), [&](int x, int y, int i, int j) {
+        if (i != last_i || j != last_j) c = value(last_i = i, last_j = j);
+        draw_value(x, y, image_.format, c);
+    });
+    ++planes_.changes;
+}
+
+const std::vector<u32>& VeniceGl::read_plane() const {
+    const unsigned front = planes_.shown[window_id_ & 0xFF] & 1;
+    const bool back = read_buffer_ == 0x401 || read_buffer_ == 0x403 || read_buffer_ == 0x405;
+    return planes_.color[back ? front ^ 1 : front];
+}
+
+VeniceGl::Vec VeniceGl::fetch(int x, int y, u32 format) const {
+    const auto at = place_of(x, y);
+    if (!at) return {};
+    switch (format) {
+        case kDepth: return {planes_.depth[*at] * transfer_.depth_scale + transfer_.depth_bias, 0, 0, 0};
+        case kStencil: return {transferred_index(planes_.stencil[*at], true), 0, 0, 0};
+        default: break;
+    }
+    const u32 pixel = read_plane()[*at];
+    if (indexed()) return format == kIndex ? Vec{transferred_index(static_cast<float>(pixel), false), 0, 0, 1} : from_index(static_cast<float>(pixel));
+    return transferred(unpack_color(pixel));
+}
+
+// The pixels of a box as the program wants them; every row begins with a new word.
+std::vector<u32> VeniceGl::read_pixels(u32 width, u32 height, int x, int y) const {
+    if (width > 8192 || height > 8192) return {};
+    const u32 format = settings_[kReadFormat], type = settings_[kReadType], size = type_bits(type);
+    const bool one = format == kIndex || format == kStencil || format == kDepth;
+    const auto parts = one ? components(kRed) : components(format);
+    const std::size_t row = (width * parts.size() * size + 31) / 32;
+    std::vector<u32> out(row * height);
+    for (u32 j = 0; j < height; ++j) {
+        std::size_t bit = j * row * 32;
+        for (u32 i = 0; i < width; ++i) {
+            const Vec c = fetch(x + static_cast<int>(i), y + static_cast<int>(j), format);
+            for (const u8 p : parts) {
+                const float v = p == 4 ? c[0] + c[1] + c[2] : c[p];
+                place(out, bit, size, format == kIndex || format == kStencil ? encode_index(v, type) : encode(v, type));
+                bit += size;
+            }
+        }
+    }
+    return out;
+}
+
+void VeniceGl::copy_pixels(int width, int height, int x, int y) {
+    if (mode_ != 0x1C00) return report_raster(0x706);
+    if (!s_.raster_valid || width <= 0 || height <= 0 || width > 4096 || height > 4096) return;
+    target_changed();
+    const u32 format = settings_[kDrawFormat] == kStencil || settings_[kDrawFormat] == kDepth ? settings_[kDrawFormat] : indexed() ? kIndex : kRgba;
+    std::vector<Vec> box;
+    box.reserve(static_cast<std::size_t>(width) * static_cast<std::size_t>(height));
+    for (int j = 0; j < height; ++j) for (int i = 0; i < width; ++i) box.push_back(fetch(x + i, y + j, format));
+    spread(width, height, [&](int px, int py, int i, int j) { draw_value(px, py, format, box[static_cast<std::size_t>(j * width + i)]); });
+    ++planes_.changes;
+}
+
+bool VeniceGl::pixel_command(u32 cmd, std::span<const u32> w) {
+    const auto n = w.size();
+    const auto begin = [&](const Image& image, u32 words) {
+        image_ = image;
+        waiting_words_ = words;
+        pixels_.clear();
+        if (words && image.width <= 8192 && image.height <= 8192) wants_ = Wants::Pixels;
+    };
+    switch (cmd) {
+        case 0x114:
+            if (n < 2) return false;
+            settings_[w[0] & 15] = w[1];
+            return true;
+        case 0x094: {
+            if (n < 2) return false;
+            const float v = std::bit_cast<float>(w[1]);
+            const u32 what = w[0];
+            if (what == 0) transfer_.map_color = v != 0;
+            else if (what <= 8) (what & 1 ? transfer_.scale : transfer_.bias)[(what - 1) / 2] = v;
+            else if (what == 0xD11) transfer_.map_stencil = v != 0;
+            else if (what == 0xD12) transfer_.shift = v;
+            else if (what == 0xD13) transfer_.offset = v;
+            else if (what == 0xD1E) transfer_.depth_scale = v;
+            else if (what == 0xD1F) transfer_.depth_bias = v;
+            else if (what >= 0x80B4 && what < 0x80B8) transfer_.matrix_scale[what - 0x80B4] = v;
+            else if (what >= 0x80B8 && what < 0x80BC) transfer_.matrix_bias[what - 0x80B8] = v;
+            return true;
+        }
+        case 0x1D4:
+            if (n < 2) return false;
+            zoom_ = {std::bit_cast<float>(w[0]), std::bit_cast<float>(w[1])};
+            return true;
+        case 0x1B4:  // a pixel map: its number, its place in the board's memory, its size; the entries follow
+            if (n < 3) return false;
+            if (w[2] == 0 || w[2] > 65536) return true;
+            map_ = w[0] % 10;
+            maps_[map_].assign(w[2], 0);
+            map_at_ = 0;
+            return true;
+        case 0x06F:
+            for (std::size_t i = 0; i < n && map_at_ < maps_[map_].size(); ++i) maps_[map_][map_at_++] = std::bit_cast<float>(w[i]);
+            return true;
+        case 0x0C3: return true;
+        case 0x1C3: read_buffer_ = w[0]; return true;
+        case 0x028:
+            if (n < 13) return false;
+            begin(named(w[0], w[1], settings_[kDrawFormat], settings_[kDrawType]), w[12]);
+            return true;
+        case 0x12C: {
+            if (n < 16) return false;
+            const u32 format = settings_[kDrawFormat];
+            const bool color = format != kIndex && format != kStencil && format != kDepth;
+            begin(color ? described(w[0], w[1], w[5], w[7] & 1, w[9], w[10]) : named(w[0], w[1], format, w[5]), w[15]);
+            return true;
+        }
+        case 0x122: case 0x165:
+            if (n < 4) return false;
+            copy_pixels(static_cast<int>(w[0]), static_cast<int>(w[1]), static_cast<int>(w[2]), static_cast<int>(w[3]));
+            return true;
+        case 0x166:  // a texture in the board's own form follows
+            if (n < 11) return false;
+            load_.assign(w.begin(), w.end());
+            loading_.clear();
+            if (load_[4] - 1 < 4096 && load_[5] - 1 < 4096 && load_[9]) wants_ = Wants::Texels;
+            return true;
+        case 0x077: answer_(std::array<u32, 2>{0, 1}); return true;  // can the board do this zoomed copy by itself?
+        default: return false;
+    }
+}
+
+// The board's own form of a texture: blocks of two by two texels, and of these
+// one 16-bit word after the other. Only the first three forms are ever looked
+// at by the library; the others just have to come back as they went.
+namespace {
+
+struct Texel { unsigned words; std::array<u32, 4> (*split)(u32 texel); u32 (*join)(const std::array<u32, 4>& words); };
+
+Texel texel_form(u32 format) {
+    static constexpr auto split4 = [](u32 v) { return (v >> 4 & 0xF) | (v >> 8 & 0xF0) | (v >> 12 & 0xF00) | (v >> 16 & 0xF000); };
+    switch (format & 15) {
+        case 1: return {1, [](u32 v) { return std::array<u32, 4>{(v & 0xFF) * 0x101}; }, [](const std::array<u32, 4>& w) { return (w[0] >> 8) * 0x1010101; }};
+        case 2: return {1, [](u32 v) { return std::array<u32, 4>{(v & 0xFF) * 0x1010 >> 8 | (v >> 28 << 12)}; },
+                        [](const std::array<u32, 4>& w) { return (w[0] >> 4 & 0xFF) * 0x10101 | (w[0] >> 12) * 0x11000000; }};
+        case 3: return {1, [](u32 v) { return std::array<u32, 4>{(v & 0xFF) | (v >> 24 << 8)}; }, [](const std::array<u32, 4>& w) { return (w[0] & 0xFF) * 0x10101 | w[0] >> 8 << 24; }};
+        case 4: return {1, [](u32 v) { return std::array<u32, 4>{(v >> 3 & 0x1F) | (v >> 6 & 0x3E0) | (v >> 9 & 0x7C00)}; },
+                        [](const std::array<u32, 4>& w) {
+                            const auto part = [&](unsigned i) { const u32 p = w[0] >> 5 * i & 0x1F; return (p << 3 | p >> 2) << 8 * i; };
+                            return part(0) | part(1) | part(2) | 0xFF000000;
+                        }};
+        case 5: return {1, [](u32 v) { return std::array<u32, 4>{split4(v)}; },
+                        [](const std::array<u32, 4>& w) { return ((w[0] & 0xF) | (w[0] & 0xF0) << 4 | (w[0] & 0xF00) << 8 | (w[0] & 0xF000) << 12) * 0x11; }};
+        case 6: return {2, [](u32 v) { return std::array<u32, 4>{(v & 0xFF) * 0x101, (v >> 24) * 0x101}; },
+                        [](const std::array<u32, 4>& w) { return (w[0] >> 8) * 0x10101 | w[1] >> 8 << 24; }};
+        case 7: return {2, [](u32 v) { return std::array<u32, 4>{v >> 16, v & 0xFFFF}; }, [](const std::array<u32, 4>& w) { return w[0] << 16 | w[1]; }};
+        default: return {4, [](u32 v) { return std::array<u32, 4>{(v & 0xFF) * 0x101, (v >> 8 & 0xFF) * 0x101, (v >> 16 & 0xFF) * 0x101, (v >> 24) * 0x101}; },
+                         [](const std::array<u32, 4>& w) { return w[0] >> 8 | (w[1] >> 8) << 8 | (w[2] >> 8) << 16 | (w[3] >> 8) << 24; }};
+    }
+}
+
+// Calls visit(texel's number, the number of its first word, words to the next one of the texel).
+template <typename F>
+void each_texel(u32 width, u32 height, unsigned words, F&& visit) {
+    const u32 across = (width + 1) / 2;
+    for (u32 y = 0; y < height; ++y)
+        for (u32 x = 0; x < width; ++x) visit(std::size_t{y} * width + x, (std::size_t{y / 2} * across + x / 2) * 4 * words + (y & 1) * 2 + (x & 1), 4u);
+}
+
+}  // namespace
+
+std::vector<u32> VeniceGl::texels_out(const VeniceTexels& image, u32 format) {
+    const Texel form = texel_form(format);
+    const u32 width = static_cast<u32>(image.width), height = static_cast<u32>(image.height * image.depth);
+    std::vector<u32> out((std::size_t{(width + 1) / 2} * ((height + 1) / 2) * 4 * form.words + 1) / 2);
+    each_texel(width, height, form.words, [&](std::size_t texel, std::size_t at, unsigned step) {
+        const auto words = form.split(image.texels[texel]);
+        for (unsigned i = 0; i < form.words; ++i, at += step) out[at / 2] |= (words[i] & 0xFFFF) << (at & 1 ? 0 : 16);
+    });
+    return out;
+}
+
+void VeniceGl::texels_in() {
+    const Texel form = texel_form(load_[6]);
+    auto image = std::make_shared<VeniceTexels>();
+    const u32 width = load_[4], height = load_[5];
+    image->width = static_cast<int>(width), image->height = static_cast<int>(height);
+    image->texels.resize(std::size_t{width} * height);
+    each_texel(width, height, form.words, [&](std::size_t texel, std::size_t at, unsigned step) {
+        std::array<u32, 4> words{};
+        for (unsigned i = 0; i < form.words; ++i, at += step) if (at / 2 < loading_.size()) words[i] = loading_[at / 2] >> (at & 1 ? 0 : 16) & 0xFFFF;
+        image->texels[texel] = form.join(words);
+    });
+    planes_.textures[(load_[0] & 0x100000) | load_[1]] = std::move(image);
+}
+
+void VeniceGl::load_texture() {
+    // Depth 0: a part goes into the texture that is there.
+    const bool part = load_[8] == 0;
+    const u32 wide = part ? load_[12] - load_[10] + 1 : load_[6], high = part ? load_[13] - load_[11] + 1 : load_[7] * load_[8];
+    if (wide - 1 >= 4096 || high - 1 >= 1u << 20) return;
+    const Image source = described(wide, high, load_[25], load_[27] & 1, load_[29], load_[30]);
+    const u32 parts = load_[23];
+    const u32 address = (load_[2] & 0x100000) | load_[3];
+    auto image = std::make_shared<VeniceTexels>();
+    if (part) {
+        const auto there = planes_.textures.find(address);
+        if (there == planes_.textures.end()) return;
+        *image = *there->second;
+    } else {
+        image->width = static_cast<int>(load_[6]), image->height = static_cast<int>(load_[7]), image->depth = static_cast<int>(load_[8]);
+        image->texels.resize(std::size_t{wide} * high);
+    }
+    const u32 x0 = part ? load_[10] : 0, y0 = part ? load_[11] : 0;
+    if (x0 + wide > static_cast<u32>(image->width) || y0 + high > static_cast<u32>(image->height * image->depth)) return;
+    const std::size_t row = source.row(static_cast<u32>(loading_.size()));
+    for (u32 j = 0; j < high; ++j)
+        for (u32 i = 0; i < wide; ++i) {
+            Vec c = source(loading_, row * j + std::size_t{source.pixel} * i);
+            if (parts == 1) c = {c[0], c[0], c[0], c[0]};
+            if (parts == 2) c = {c[0], c[0], c[0], c[1]};
+            for (unsigned p = 0; p < 4; ++p) c[p] = c[p] * std::bit_cast<float>(load_[14 + p]) + std::bit_cast<float>(load_[18 + p]);
+            image->texels[std::size_t{y0 + j} * static_cast<u32>(image->width) + x0 + i] = pack_color(c.data());
+        }
+    // The driver can ask for the texture in the board's form, also without keeping it here.
+    if (to_program) to_program(texels_out(*image, load_[9]));
+    if (!(load_[9] & 0x100)) planes_.textures[address] = std::move(image);
+}
+
+// A texture, or a part of one, from the picture
+void VeniceGl::copy_texture(std::span<const u32> w) {
+    const u32 width = w[6], height = w[7], from_x = w[11], from_y = w[12], wide = w[25] + 1, high = w[24] + 1, parts = w[20];
+    if (width - 1 >= 4096 || height - 1 >= 4096 || wide > width || high > height || from_x + wide > width || from_y + high > height) return;
+    auto& texture = planes_.textures[(w[2] & 0x100000) | w[3]];
+    auto image = std::make_shared<VeniceTexels>();
+    if (texture && texture->width == static_cast<int>(width) && texture->height == static_cast<int>(height)) *image = *texture;
+    image->width = static_cast<int>(width), image->height = static_cast<int>(height);
+    image->texels.resize(std::size_t{width} * height * static_cast<u32>(image->depth));
+    for (u32 y = 0; y < high; ++y)
+        for (u32 x = 0; x < wide; ++x) {
+            Vec c = fetch(static_cast<int>(w[8] + x), static_cast<int>(w[9] + y), kRgba);
+            if (parts == 1) c = {c[0], c[0], c[0], c[0]};
+            if (parts == 2) c = {c[0], c[0], c[0], c[3]};
+            image->texels[std::size_t{from_y + y} * width + from_x + x] = pack_color(c.data());
+        }
+    texture = std::move(image);
+}
+
+}  // namespace sg::ip19

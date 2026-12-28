@@ -254,8 +254,10 @@ void MainWindow::show_status(const MachineStatus& s) {
     power_->setData(true);
     const bool media = first || s.discs != status_.discs || s.disc != status_.disc || s.drive != status_.drive;
     status_ = s;
+    power_->setEnabled(!s.on || s.panel);
     power_->setText(s.on ? "Power Button (Shut Down)\tCtrl+Alt+P" : "Power On\tCtrl+Alt+P");
-    for (QAction* a : {power_off_, reset_, volume_up_, volume_down_}) a->setEnabled(s.on);
+    for (QAction* a : {power_off_, reset_}) a->setEnabled(s.on);
+    for (QAction* a : {volume_up_, volume_down_}) a->setEnabled(s.on && s.panel);
     insert_->setEnabled(s.drive);
     eject_->setEnabled(s.drive && s.disc >= 0);
     force_eject_->setEnabled(s.drive && s.disc >= 0);
@@ -268,7 +270,8 @@ void MainWindow::show_status(const MachineStatus& s) {
     if (s.on && s.drive) cd += s.disc >= 0 ? ": " + QFileInfo(s.discs.value(s.disc)).fileName().left(24) : QString(": empty");
     set_light(cd_light_, cd, s.cd_active, "#e09000");
     set_light(net_light_, "Net", s.net_active, "#2090e0");
-    for (QLabel* l : {load_, gfx_, speed_}) l->setVisible(s.on);
+    for (QLabel* l : {load_, speed_}) l->setVisible(s.on);
+    gfx_->setVisible(s.on && s.counts_pixels);
     load_->setText(QString("CPU %1%").arg(s.load, 0, 'f', 0));
     gfx_->setText(QString("GFX %1 Mpix/s").arg(s.mpix, 0, 'f', 1));
     speed_->setText(s.speed > 0 ? QString("Speed %1x").arg(s.speed, 0, 'f', 1) : QString("Speed -"));
@@ -452,7 +455,7 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     QMessageBox box(QMessageBox::Question, kName, quit_after_power_off_ ? "The system is still shutting down." : "Shut down the system first?",
                     QMessageBox::Cancel, this);
     box.setInformativeText("The window closes when it has finished. Quitting now can damage its file system.");
-    const QPushButton* down = quit_after_power_off_ ? nullptr : box.addButton("Shut Down and Quit", QMessageBox::AcceptRole);
+    const QPushButton* down = quit_after_power_off_ || !status_.panel ? nullptr : box.addButton("Shut Down and Quit", QMessageBox::AcceptRole);
     const QPushButton* now = box.addButton("Quit Now", QMessageBox::DestructiveRole);
     if (down) box.setDefaultButton(const_cast<QPushButton*>(down));
     box.exec();

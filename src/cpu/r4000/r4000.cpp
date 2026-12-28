@@ -2666,7 +2666,14 @@ void R4000::cp0_write(unsigned reg, u64 v) {
         case cop0::Index: index_ = (index_ & 0x80000000u) | (v32 & 0x3F); break;
         case cop0::EntryLo0: entrylo0_ = v & entrylo_mask_; break;
         case cop0::EntryLo1: entrylo1_ = v & entrylo_mask_; break;
-        case cop0::Context: context_ = (v & ~0x7FFFFFull) | (context_ & 0x7FFFF0ull); break;
+        case cop0::Context:
+            context_ = (v & ~0x7FFFFFull) | (context_ & 0x7FFFF0ull);
+            // The R4000 and R4400 keep one PTEBase for both registers: the
+            // 64-bit IRIX kernel for them writes it here only and reads it
+            // from XContext at every refill. (Those for the R8000 and R10000
+            // write XContext.)
+            if (opts_.core == Core::R4000) xcontext_ = (v & ~0x1FFFFFFFFull) | (xcontext_ & 0x1FFFFFFF0ull);
+            break;
         case cop0::PageMask: pagemask_ = v32 & kPageMaskMask; break;
         case cop0::Wired:
             wired_ = v32 & 0x3F;
@@ -2719,6 +2726,7 @@ void R4000::cp0_write(unsigned reg, u64 v) {
         case cop0::XContext:
             if (r10k_) xcontext_ = (v & ~0x1FFFFFFFFFull) | (xcontext_ & 0x1FFFFFFFF0ull);
             else xcontext_ = (v & ~0x1FFFFFFFFull) | (xcontext_ & 0x1FFFFFFF0ull);
+            if (opts_.core == Core::R4000) context_ = (v & ~0x1FFFFFFFFull) | (context_ & 0x1FFFFFFFFull);
             break;
         case cop0::ECC: ecc_ = r10k_ ? v32 & 0x3FF : v32; break;
         case cop0::CacheErr:  // read-only on the R10000

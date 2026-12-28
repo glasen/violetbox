@@ -1,0 +1,956 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Tests for the Everest IO4 board's devices and RealityEngine2.
+#include <algorithm>
+#include <bit>
+#include <initializer_list>
+#include <filesystem>
+#include <fstream>
+#include <vector>
+
+#include "core/scheduler.h"
+#include "machine/ip19/enet.h"
+#include "machine/ip19/ip19.h"
+#include "machine/ip19/keyboard.h"
+#include "machine/ip19/roms.h"
+#include "machine/ip19/venice.h"
+#include "mem/bus.h"
+#include "net/net_backend.h"
+#include "test.h"
+
+using namespace sg;
+
+namespace {
+
+struct Wire final : net::NetBackend {
+    std::vector<std::vector<u8>> sent;
+    void send(const u8* frame, std::size_t length) override { sent.emplace_back(frame, frame + length); }
+    void arrive(const std::vector<u8>& frame) { deliver(frame.data(), frame.size()); }
+};
+
+// The Ethernet with IRIX's set-up: 256 buffers each way, sending from 1 MiB, receiving at 2 MiB.
+struct Rig {
+    static constexpr u32 kTx = 0x100000, kRx = 0x200000;
+    static constexpr double kHz = 100e6;
+    u64 now = 0;
+    Scheduler sched;
+    std::vector<u8> ram = std::vector<u8>(4u << 20);
+    Bus bus;
+    Wire wire;
+    u32 reset = 0;
+    unsigned interrupts = 0;
+    ip19::Enet enet{sched, kHz, bus, [this](bool level) { interrupts += level; }};
+
+    Rig() {
+        sched.set_clock([this] { return now; });
+        bus.map_ram(0, ram.size(), ram.data());
+        enet.connect(&wire);
+        change(ip19::Enet::kResetSeeq, true);
+        change(ip19::Enet::kResetSeeq, false);
+        enet.write(0xA260, 7);
+        enet.write(0xA2B0, 7);
+        enet.write(0xA250, kTx);
+        enet.write(0xA2A0, kRx);
+        const u8 station[6] = {8, 0, 0x69, 1, 2, 3};
+        for (u32 i = 0; i < 6; ++i) enet.write(0xA200 + 8 * i, station[i]);
+        enet.write(0xA230, 0x0F);
+        enet.write(0xA238, 0xBE);  // own address and broadcast, all interrupts
+        enet.write(0xA2C0, (enet.read(0xA2B8) - 1) & 0xFF);
+        change(ip19::Enet::kHoldOff, false);
+        change(0x080, true);  // 1.5 ms
+        arm();
+    }
+    void change(u32 bits, bool set) {
+        reset = set ? reset | bits : reset & ~bits;
+        enet.reset_bits(bits, set, reset);
+    }
+    void arm() {
+        change(ip19::Enet::kArm, false);
+        change(ip19::Enet::kArm, true);
+    }
+    void pass(double seconds) {
+        const u64 end = now + static_cast<u64>(seconds * kHz);
+        enet.service();
+        while (sched.next_event() <= end) {
+            now = sched.next_event();
+            sched.run_due(now);
+            enet.service();
+        }
+        now = end;
+    }
+    u32 word(u32 at) const { return u32{ram[at]} << 24 | u32{ram[at + 1]} << 16 | u32{ram[at + 2]} << 8 | ram[at + 3]; }
+};
+
+std::vector<u8> frame_to(u8 last, std::size_t length) {
+    std::vector<u8> f(length, 0x5A);
+    const u8 head[6] = {8, 0, 0x69, 1, 2, last};
+    std::copy_n(head, 6, f.begin());
+    return f;
+}
+
+}  // namespace
+
+TEST(ip19_enet_sends_from_index_to_top) {
+    Rig r;
+    for (u32 i = 0; i < 2; ++i) {
+        const u32 at = Rig::kTx + i * 2048, length = i ? 300 : 61;
+        r.ram[at] = static_cast<u8>(length);
+        r.ram[at + 1] = static_cast<u8>(length >> 8);
+        for (u32 b = 0; b < length; ++b) r.ram[at + 2 + b] = static_cast<u8>(b + i);
+    }
+    r.enet.write(0xA270, 2);
+    CHECK_EQ(r.enet.read(0xA268), 0u);  // it takes the wire's time
+    r.pass(1e-3);
+    CHECK_EQ(r.enet.read(0xA268), 2u);
+    CHECK_EQ(r.wire.sent.size(), 2u);
+    if (r.wire.sent.size() == 2) {
+        CHECK_EQ(r.wire.sent[0].size(), 61u);
+        CHECK_EQ(r.wire.sent[1].size(), 300u);
+        CHECK_EQ(r.wire.sent[1][299], static_cast<u8>(300));
+    }
+    CHECK_EQ(r.word(Rig::kTx + 2044), 0x00080000u);  // sent, no underflow
+    CHECK_EQ(r.word(Rig::kTx + 2048 + 2044), 0x00080000u);
+}
+
+TEST(ip19_enet_receives_what_is_addressed_to_it) {
+    Rig r;
+    r.wire.arrive(frame_to(9, 100));   // another station's
+    r.wire.arrive(frame_to(3, 42));    // short: padded
+    r.wire.arrive(frame_to(3, 1514));
+    r.pass(5e-3);
+    CHECK_EQ(r.enet.read(0xA2B8), 2u);
+    CHECK_EQ(r.word(Rig::kRx + 2044), 0x00300000u | 60);
+    CHECK_EQ(r.word(Rig::kRx + 2048 + 2044), 0x00300000u | 1514);
+    CHECK_EQ(r.ram[Rig::kRx + 2 + 5], 3u);
+    CHECK_EQ(r.ram[Rig::kRx + 2 + 41], 0x5Au);
+    CHECK_EQ(r.ram[Rig::kRx + 2 + 42], 0u);
+}
+
+TEST(ip19_enet_waits_for_a_free_buffer) {
+    Rig r;
+    r.enet.write(0xA2C0, 1);  // one buffer
+    r.wire.arrive(frame_to(3, 100));
+    r.wire.arrive(frame_to(3, 200));
+    r.pass(5e-3);
+    CHECK_EQ(r.enet.read(0xA2B8), 1u);
+    CHECK_EQ(r.word(Rig::kRx + 2048 + 2044), 0u);
+    r.enet.write(0xA2C0, 2);
+    r.pass(5e-3);
+    CHECK_EQ(r.enet.read(0xA2B8), 2u);
+    CHECK_EQ(r.word(Rig::kRx + 2048 + 2044) & 0x7FF, 200u);
+}
+
+TEST(ip19_enet_interrupts_once_each_time_it_is_armed) {
+    Rig r;
+    r.wire.arrive(frame_to(3, 100));
+    r.pass(1e-3);
+    CHECK_EQ(r.interrupts, 0u);  // held off
+    r.pass(1e-3);
+    CHECK_EQ(r.interrupts, 1u);
+    r.arm();
+    r.pass(5e-3);
+    CHECK_EQ(r.interrupts, 1u);  // nothing new
+    r.change(ip19::Enet::kArm, false);
+    r.wire.arrive(frame_to(3, 100));
+    r.pass(5e-3);
+    CHECK_EQ(r.interrupts, 1u);
+    r.arm();  // what came while it was not armed counts now
+    r.pass(5e-3);
+    CHECK_EQ(r.interrupts, 2u);
+}
+
+namespace {
+
+// RealityEngine2 with the first 2 MiB of DMA addresses leading to the same memory addresses.
+struct Board {
+    static constexpr u32 kMail = 0x40000, kReturn = 0x50000;
+    u64 now = 0;
+    Scheduler sched;
+    std::vector<u8> ram = std::vector<u8>(4u << 20), map_ram = std::vector<u8>(0x10000);
+    Bus bus;
+    std::vector<u32> interrupts;
+    ip19::Venice venice{sched, 60e6, bus, map_ram, [this](u32 v) { interrupts.push_back(v); }};
+
+    explicit Board(bool started = true) {  // by the driver, or as after power-on
+        sched.set_clock([this] { return now; });
+        bus.map_ram(0, ram.size(), ram.data());
+        constexpr u32 kTable = 0x100000, kEntry = 0xC0000000 | kTable >> 11;
+        for (u32 i = 0; i < 4; ++i) map_ram[4 + i] = static_cast<u8>(kEntry >> (24 - 8 * i));
+        for (u32 i = 0; i < 512; ++i) bus.write(u64{kTable + 4 * i}, i);
+        if (!started) return;
+        send(0x320, {0, kMail, 0x400, 4, 0x3F, 0, 1});
+        send(0x382, {0, kReturn, 0x1000});
+        venice.write(0x9900, 4, 0);  // the driver has read the message that the geometry engines are ready
+        interrupts.clear();
+    }
+    static u32 f(float v) { return std::bit_cast<u32>(v); }
+    // A program's context: number 1, with a window at 100, 200 (from the top), 64 wide and 32 high.
+    void program(bool indexed = false) {
+        send(0x3CA, {1});
+        send(0x3C2, {0, 0x60000, 0x1330});
+        send(0x318, {0, 0x61000, 0x4000});
+        send(0x382, {0, 0x62000, 0x1000});
+        send(0x05B, {12, indexed ? 0x1000u : 0u, indexed ? 12u : 0u});
+        send(0x11F, {1, 12, 100, 200, 163, 231});
+        send(0x3AF, {12 << 16 | 1, 100 << 16 | (1024 - 232), 64 << 16 | 32, 0});
+        send(0x035, {0, 0, 64, 32});
+    }
+    // The pixel of the window, from its lower left corner
+    u32 pixel(u32 x, u32 y) {
+        std::vector<u32> picture;
+        venice.raster().compose(picture);
+        return picture.at((231 - y) * 1280 + 100 + x);
+    }
+    void quad(float x1, float y1, float x2, float y2, float z) {
+        send(0x011, {0});
+        send(0x002, {f(x1), f(y1), f(z)});
+        send(0x002, {f(x2), f(y1), f(z)});
+        send(0x002, {f(x2), f(y2), f(z)});
+        send(0x002, {f(x1), f(y2), f(z)});
+        send(0x007, {0});
+    }
+    void send(u32 cmd, std::initializer_list<u32> words) {
+        u32 at = cmd << 5;
+        for (const u32 w : words) venice.fifo_write(at, w), at = 0;
+        venice.fifo_write(0xFF << 5, 0);
+    }
+    void data(std::initializer_list<u32> words) {
+        venice.fifo_write(0x1C0 << 5, static_cast<u32>(words.size()));
+        for (const u32 w : words) venice.fifo_write(0, w);
+        venice.fifo_write(0xFF << 5, 0);
+    }
+    u32 word(u32 at) {
+        u32 v = 0;
+        bus.read(u64{at}, v);
+        return v;
+    }
+    u32 reg(u32 at) {
+        u64 v = 0;
+        venice.read(at, 4, v);
+        return static_cast<u32>(v);
+    }
+    // Context 1: colours 5 on 9, the window at 100, 200, 50 wide and 40 high.
+    void context(u32 function, u32 fill) {
+        send(0x12D, {1, ~0u, 5, 9, function, 0, 0, 100, 200, 0, 0, fill, 0, 0, 0, 0, 0, 0, 0,
+                     f(99), f(150), f(1024 - 200), f(1023 - 240), 0, 0, 0, 0});
+        send(0x111, {1});
+    }
+    // Pixels as the driver reads them back, eight bits each.
+    std::vector<u32> row(u32 x, u32 y, u32 count) {
+        send(0x114, {5, 8});
+        send(0x086, {count, 1, x, 1023 - y, 0, count - 1});
+        std::vector<u32> out;
+        for (u32 i = 0; i < count; ++i) out.push_back(ram[kReturn + 4 + i]);
+        return out;
+    }
+};
+using Pixels = std::vector<u32>;
+
+}  // namespace
+
+TEST(ip19_venice_ready) {
+    Board b;
+    b.send(0x320, {0, Board::kMail, 0x400, 4, 0x3F, 0, 1});
+    CHECK_EQ(b.interrupts.size(), 1u);
+    CHECK_EQ(b.word(Board::kMail), 0u);
+}
+
+TEST(ip19_venice_messages) {
+    Board b;
+    b.send(0x342, {4, 6, 1});
+    b.send(0x342, {4, 10, 77});
+    CHECK_EQ(b.interrupts.size(), 1u);
+    CHECK_EQ(b.interrupts.at(0), 0x3F04u);
+    CHECK_EQ(b.word(Board::kMail), 6u);
+    CHECK_EQ(b.word(Board::kMail + 4), 1u);
+    b.venice.write(0x9900, 4, 0);  // taken: the next one comes
+    CHECK_EQ(b.interrupts.size(), 2u);
+    CHECK_EQ(b.word(Board::kMail), 10u);
+    CHECK_EQ(b.word(Board::kMail + 4), 77u);
+}
+
+TEST(ip19_venice_retrace) {
+    Board b;
+    b.venice.power_on();
+    b.venice.write(0x9800, 4, 2);
+    b.venice.write(0x98A0, 4, 0xBD);
+    b.send(0x3D2, {7});
+    CHECK_EQ(b.reg(0x8010), 0u);
+    b.now = 1'100'000;  // a sixtieth of a second is a million cycles
+    b.sched.run_due(b.now);
+    CHECK_EQ(b.reg(0x8010), 7u);
+    CHECK_EQ(b.interrupts.size(), 1u);
+    CHECK_EQ(b.interrupts.at(0), 0x3D02u);
+}
+
+TEST(ip19_venice_chip_number) {
+    Board b;
+    b.venice.write(0xA800, 4, 0x14);  // chain 4, single bits
+    b.venice.write(0xA810, 4, 0x12);
+    u32 id = 0;
+    for (unsigned i = 0; i < 32; ++i) {
+        b.venice.write(0xA808, 4, 0);
+        id |= (b.reg(0xA808) >> 7 & 1) << i;
+    }
+    CHECK_EQ(id, 0x01808057u);
+}
+
+TEST(ip19_venice_raster_boards) {
+    Board b;
+    u64 present = 1, terminated = 0;
+    b.venice.window_read(0x850980, 4, present);  // (a bit is 0 for each board)
+    b.venice.window_read(0x851180, 4, terminated);
+    CHECK_EQ(present & 15, 0u);
+    CHECK_EQ(terminated & 15, 15u);
+}
+
+TEST(ip19_venice_boxes_and_clipping) {
+    Board b;
+    b.context(3, 0);
+    b.send(0x19D, {90, 200, 103, 201});  // starts left of the window
+    CHECK(b.row(98, 200, 6) == Pixels({0, 0, 5, 5, 5, 0}));
+    b.send(0x096, {47u << 16 | 39, 10u << 16 | 10});  // relative to the window, over its corner
+    CHECK(b.row(146, 239, 6) == Pixels({0, 5, 5, 5, 0, 0}));
+    CHECK(b.row(146, 240, 6) == Pixels({0, 0, 0, 0, 0, 0}));
+    CHECK_EQ(b.word(Board::kReturn), 1u);  // says that the pixels are there
+    b.send(0x15D, {120, 210, 122, 211});
+    b.send(0x0D5, {118u << 16 | 210, 9});
+    CHECK(b.row(118, 210, 6) == Pixels({0, 0, 5, 5, 0, 0}));
+    b.send(0x15D, {0xFFFFFF, 0, 0, 0});
+    b.context(6, 0);  // exclusive or
+    b.send(0x0D5, {119u << 16 | 210, 1});
+    CHECK(b.row(118, 210, 6) == Pixels({0, 5, 0, 5, 0, 0}));
+}
+
+TEST(ip19_venice_copies_and_images) {
+    Board b;
+    b.context(3, 0);
+    b.send(0x114, {5, 8});
+    b.send(0x028, {5, 2, 110, 1024 - 212, 4, 0, 0, 0, 8, 0, 0, 0, 4, 0, 0, 0});
+    b.send(0x1C0, {2, 0x01020304, 0x05000000, 0x300, 0});  // in two parts, with words for the FCG after the first
+    b.data({0x11121314, 0x15000000});
+    CHECK(b.row(109, 210, 7) == Pixels({0, 1, 2, 3, 4, 5, 0}));
+    CHECK(b.row(109, 211, 7) == Pixels({0, 0x11, 0x12, 0x13, 0x14, 0x15, 0}));
+    b.send(0x122, {5, 2, 110, 1024 - 212, 111, 1024 - 213, 1, 4});  // overlaps itself
+    CHECK(b.row(109, 210, 7) == Pixels({0, 1, 2, 3, 4, 5, 0}));
+    CHECK(b.row(109, 211, 7) == Pixels({0, 0x11, 1, 2, 3, 4, 5}));
+    CHECK(b.row(109, 212, 7) == Pixels({0, 0, 0x11, 0x12, 0x13, 0x14, 0x15}));
+}
+
+TEST(ip19_venice_text) {
+    Board b;
+    b.context(3, 0);
+    b.send(0x050, {0x02461111});
+    b.send(0x1E0, {4, 2, 3, 3, 1, 2, 2});  // two rows in a word
+    b.data({0xA0004000, 0xE0000000});
+    CHECK(b.row(103, 202, 5) == Pixels({0, 5, 0, 5, 0}));
+    CHECK(b.row(103, 203, 5) == Pixels({0, 0, 5, 0, 0}));
+    CHECK(b.row(103, 204, 5) == Pixels({0, 5, 5, 5, 0}));
+    b.send(0x13A, {0x02461111});
+    b.send(0x1A4, {0, 10, 12, 1, 0, 2, 2, 0, 1});  // three cells of 12, two of them in the first word
+    b.data({0x80080000, 0xC0000000});
+    const auto line = b.row(100, 210, 37);
+    for (u32 x = 0; x < 36; ++x) CHECK_EQ(line[x], x == 0 || x == 12 || x == 24 || x == 25 ? 5u : 9u);
+    CHECK_EQ(line[36], 0u);
+}
+
+TEST(ip19_venice_picture) {
+    Board b;
+    b.context(3, 0);
+    b.send(0x19D, {100, 200, 101, 201});
+    b.send(0x05B, {3, 0x500, 8});
+    b.send(0x11F, {1, 3, 100, 200, 100, 200});
+    b.send(0x0D1, {0x500});
+    b.send(0x130, {0x505});
+    b.data({0xFFu << 22 | 0x80u << 12 | 0x40u << 2});
+    b.send(0x1D1, {0});
+    std::vector<u32> picture;
+    b.venice.raster().compose(picture);
+    CHECK_EQ(picture.at(200 * 1280 + 100), 0xFF8040u);
+    CHECK_EQ(picture.at(200 * 1280 + 101), 0u);
+    // The overlay hides it, until it is cleared again.
+    b.send(0x05B, {0x28, 0x10, 2});
+    b.send(0x0D1, {0x11});
+    b.data({0xFFu << 2});
+    for (const u32 v : {1u, 0u, 1u}) {
+        b.send(0x12D, {2, ~0u, v, 0, 3, 0, 0x18, 100, 200, 0, 0, 0, 0, 0, 0xC0000, 0, 3, 0x20, 0,
+                       0, std::bit_cast<u32>(1280.0f), std::bit_cast<u32>(1024.0f), 0, 0, 0, 0, 0});
+        b.send(0x111, {2});
+        b.send(0x19D, {100, 200, 101, 201});
+        b.venice.raster().compose(picture);
+        CHECK_EQ(picture.at(200 * 1280 + 100), v ? 0x0000FFu : 0xFF8040u);
+    }
+    b.send(0x11F, {0xF8, 0, 0, 0, 1279, 1023});
+    b.venice.raster().compose(picture);
+    CHECK_EQ(picture.at(200 * 1280 + 100), 0xFF8040u);
+    // The second overlay has its own colours and is below the first.
+    b.send(0x05B, {0x20, 0x200, 8});
+    b.send(0x0D1, {0x203});
+    b.data({0xFFu << 12});
+    b.send(0x12D, {2, ~0u, 3, 0, 3, 0, 0x12, 100, 200, 0, 0, 0, 0, 0, 0, 0x300000, 3, 0x40, 0, 0,
+                   std::bit_cast<u32>(1280.0f), std::bit_cast<u32>(1024.0f), 0, 0, 0, 0, 0});
+    b.send(0x111, {2});
+    b.send(0x19D, {100, 200, 101, 201});
+    b.venice.raster().compose(picture);
+    CHECK_EQ(picture.at(200 * 1280 + 100), 0x00FF00u);
+    b.send(0x11F, {0xF8, 1, 0, 0, 1279, 1023});
+    b.venice.raster().compose(picture);
+    CHECK_EQ(picture.at(200 * 1280 + 100), 0x0000FFu);
+    b.send(0x11F, {0xF8, 0, 0, 0, 1279, 1023});
+    b.send(0x11F, {2, 0, 0, 0, 1279, 1023});
+    b.venice.raster().compose(picture);
+    CHECK_EQ(picture.at(200 * 1280 + 100), 0xFF8040u);
+}
+
+TEST(ip19_keyboard_and_mouse) {
+    u64 now = 0;
+    Scheduler sched;
+    sched.set_clock([&] { return now; });
+    std::vector<u32> keys, mouse;
+    ip19::Keyboard kb(sched, 1e6, [&](u8 b) { keys.push_back(b); return true; }, [&](u8 b) { mouse.push_back(b); return true; });
+    const auto pass = [&](u64 us) {
+        for (const u64 end = now + us; now < end; now += 1000) sched.run_due(now);
+    };
+    kb.control(0x10);  // which keyboard?
+    kb.key(10, true);
+    kb.key(10, false);
+    pass(20'000);
+    CHECK(keys == Pixels({110}));  // 600 baud: one character takes 18 ms
+    pass(80'000);
+    CHECK(keys == Pixels({110, 0, 10, 10 | 0x80}));
+    kb.repeat(10);  // not switched on
+    kb.control(0x80);
+    kb.repeat(10);
+    kb.repeat(ip19::Keyboard::kLeftShift);  // never
+    pass(80'000);
+    CHECK_EQ(keys.size(), 5u);
+
+    kb.move(-300, -2);
+    pass(100'000);
+    CHECK(mouse == Pixels({0x87, 0x88, 0xFE, 0x88, 0, 0x87, 0xC4, 0, 0, 0}));
+    mouse.clear();
+    kb.button(0, true);
+    kb.button(0, false);
+    pass(100'000);
+    CHECK(mouse == Pixels({0x83, 0, 0, 0, 0, 0x87, 0, 0, 0, 0}));
+}
+
+// The driver takes one program's state off the board and puts another's on it. The
+// window arrives before the state that it belongs to.
+TEST(ip19_venice_prom_screen) {
+    Board b{false};
+    // The board's ROM: a mark, and a sum over everything from byte 16
+    const auto rom = [&](u32 at) {
+        u32 v = 0;
+        for (u32 i = 0; i < 4; ++i) {
+            u64 byte = 0;
+            b.venice.window_read((b.reg(0x8000) & 0xFFFFFF) * 8 + (at + i) * 8, 8, byte);
+            v = v << 8 | static_cast<u32>(byte & 0xFF);
+        }
+        return v;
+    };
+    CHECK_EQ(rom(0), 0x11EEu);
+    u32 sum = 0;
+    for (u32 at = 16; at < rom(4); at += 4) {
+        const u32 v = rom(at);
+        sum += (v >> 24) + (v >> 16 & 255) + (v >> 8 & 255) + (v & 255);
+    }
+    CHECK_EQ(rom(8), sum);
+    // The board answers only when its command processor has a program
+    b.send(0x308, {5, 0, 0, 0});
+    CHECK_EQ(b.reg(0x9000), 0u);
+    b.venice.fifo_write(0x8000 | 0x3F7 << 5, 2);
+    b.venice.fifo_write(0, 0);
+    b.venice.fifo_write(0, 0);
+    b.send(0x308, {5, 0, 0, 0});
+    CHECK_EQ(b.reg(0x9000), 5u);
+    // Colours, boxes and characters, y from the bottom
+    b.send(0x306, {1, 0, 0, 0, 0, 0});
+    b.send(0x01D, {7, 255, 0, 0});
+    b.send(0x01D, {8, 0, 0, 255});
+    b.send(0x170, {7});
+    b.send(0x05D, {10, 20, 11, 21});
+    b.send(0x170, {8});
+    b.send(0x017, {100, 50});
+    for (int i = 0; i < 2; ++i) {
+        b.send(0x0CE, {0});
+        b.send(0x1B7, {0, 3, 2, 1, ~0u});
+        b.send(0x1C0, {1, 0x8000A000});
+        b.send(0x185, {9, 0});
+    }
+    // The arrow: a chip with an address, its shape and its registers
+    const auto arrow = [&](u32 reg, u32 v) { b.venice.window_write(0x856000 + 8 * reg, 4, v * 0x101); };
+    arrow(0, 0), arrow(1, 0), arrow(2, 0x80);
+    arrow(0, 0), arrow(1, 0);
+    for (const u32 v : {0x48u, 0x2Cu, 1u, 5u, 0u}) arrow(3, v);
+    std::vector<u32> out;
+    b.venice.raster().compose(out);
+    const auto at = [&](u32 x, u32 up) { return out[(1023 - up) * 1280 + x]; };
+    CHECK_EQ(at(10, 20), 0xFF0000u);
+    CHECK_EQ(at(11, 21), 0xFF0000u);
+    CHECK_EQ(at(12, 21), 0u);
+    CHECK_EQ(at(101, 49), 0xFFu);
+    CHECK_EQ(at(103, 49), 0u);
+    CHECK_EQ(at(103, 50), 0xFFu);
+    CHECK_EQ(at(110, 49), 0xFFu);
+    CHECK_EQ(out[5 * 1280 + 300], 0xFF0000u);
+}
+
+// A ROM from a file: filled up to the size it names, with the sum it lacks; the arrow then counts the blank start of a line too.
+TEST(ip19_venice_rom_file) {
+    Board b{false};
+    std::vector<u8> rom(0x20);
+    rom[2] = 0x11, rom[3] = 0xEE, rom[6] = 0x01, rom[0x10] = 200, rom[0x1F] = 100;
+    b.venice.set_rom(rom);
+    const auto byte = [&](u32 at) {
+        u64 v = 0;
+        b.venice.window_read((b.reg(0x8000) & 0xFFFFFF) * 8 + at * 8, 8, v);
+        return static_cast<u32>(v);
+    };
+    CHECK_EQ(byte(3), 0xEEu);
+    CHECK_EQ(byte(10) << 8 | byte(11), 300u);
+    CHECK_EQ(byte(0xFF), 0u);
+    const auto arrow = [&](u32 reg, u32 v) { b.venice.window_write(0x856000 + 8 * reg, 4, v * 0x101); };
+    arrow(0, 0), arrow(1, 0), arrow(2, 0x80);
+    arrow(0, 0), arrow(1, 0);
+    for (const u32 v : {0x48u, 0x54u, 1u, 5u, 0u}) arrow(3, v);  // 340, 5
+    std::vector<u32> screen;
+    b.venice.raster().compose(screen);
+    CHECK((screen[5 * 1280 + 10] & 0xFFFFFF) != 0);
+    CHECK_EQ(screen[5 * 1280 + 340] & 0xFFFFFF, 0u);
+    bool refused = false;
+    try { b.venice.set_rom(std::vector<u8>(0x100)); } catch (const std::runtime_error&) { refused = true; }
+    CHECK(refused);
+}
+
+TEST(ip19_venice_switches_contexts) {
+    Board b;
+    b.program();
+    b.send(0x07E, {Board::f(1), 0, 0});
+    // The program is interrupted after the first word of a command.
+    b.venice.fifo_write(0x002 << 5, Board::f(7));
+    b.venice.fifo_write(0xFF << 5, 0);
+    b.venice.fifo_write(0, 0x30A);
+    b.venice.write(0x8A00, 4, 0xFEE);
+    b.send(0x342, {4, 2, 1});
+    CHECK_EQ(b.reg(0x8A00) & 0x800, 0u);
+    CHECK_EQ(b.word(Board::kMail), 2u);
+    CHECK_EQ(b.word(0x60000 + 8), 4u);
+    b.venice.write(0x9900, 4, 0);
+    // A second program sets a colour of its own.
+    b.send(0x3CA, {2});
+    b.send(0x3C2, {0, 0x70000, 0x1330});
+    b.send(0x318, {0, 0x71000, 0x4000});
+    b.send(0x382, {0, 0x72000, 0x1000});
+    b.send(0x07E, {0, Board::f(1), 0});
+    b.send(0x342, {4, 2, 2});
+    b.venice.write(0x9900, 4, 0);
+    // Back to the first
+    b.interrupts.clear();
+    b.send(0x3CA, {1});
+    b.send(0x340, {0, 0, 0x61000});
+    b.send(0x040, {0x4000, 0, 0});
+    CHECK_EQ(b.interrupts.size(), 1u);
+    CHECK_EQ(b.word(Board::kMail), 10u);
+    b.send(0x380, {0});
+    b.send(0x1F3, {0xBABEFEED});
+    CHECK_EQ(b.word(0x62000), 1u);
+    CHECK_EQ(b.word(0x62008), Board::f(1));
+    CHECK_EQ(b.word(0x6200C), 0u);
+}
+
+TEST(ip19_venice_gl_triangles) {
+    Board b;
+    b.program();
+    b.send(0x01E, {0x4000, 0, 0, Board::f(1), 0});
+    b.send(0x131, {0x4100});
+    CHECK_EQ(b.pixel(0, 0), 0x0000FFu);
+    CHECK_EQ(b.pixel(63, 31), 0x0000FFu);
+    CHECK_EQ(b.pixel(64, 0), 0u);
+    // The left half, then one behind it that shows only on the right.
+    b.send(0x071, {0xB71});
+    b.send(0x07E, {Board::f(1), 0, 0});
+    b.quad(-1, -1, 0, 1, 0);
+    b.send(0x07E, {0, Board::f(1), 0});
+    b.quad(-1, -1, 1, 1, 0.5f);
+    CHECK_EQ(b.pixel(31, 16), 0xFF0000u);
+    CHECK_EQ(b.pixel(32, 16), 0x00FF00u);
+    CHECK_EQ(b.pixel(63, 31), 0x00FF00u);
+    // Cut off by the scissor
+    b.send(0x09D, {10, 10, 1, 1});
+    b.send(0x071, {0xC11});
+    b.send(0x131, {0x4000});
+    CHECK_EQ(b.pixel(10, 10), 0x0000FFu);
+    CHECK_EQ(b.pixel(11, 10), 0xFF0000u);
+}
+
+TEST(ip19_venice_gl_light_and_blend) {
+    Board b;
+    b.program();
+    // One white light from the viewer on a grey surface; then half of it again on top.
+    b.send(0x071, {0xB50});
+    b.send(0x071, {0x4000});
+    b.send(0x05E, {0xB53, 0, 0, 0, Board::f(1)});
+    b.send(0x01F, {0x408, 0x1201, Board::f(0.4f), Board::f(0.4f), Board::f(0.4f), Board::f(0.5f)});
+    b.quad(-1, -1, 1, 1, 0);
+    CHECK_EQ(b.pixel(5, 5), 0x666666u);
+    b.send(0x071, {0xBE2});
+    b.send(0x172, {0x302, 1});
+    b.quad(-1, -1, 1, 1, 0);
+    CHECK_EQ(b.pixel(5, 5), 0x999999u);
+}
+
+TEST(ip19_venice_gl_index_and_bitmap) {
+    Board b;
+    b.program(true);
+    b.send(0x0D1, {0x1007});
+    b.data({0xFFu << 22, 0xFFu << 12});
+    b.send(0x1D1, {0});
+    b.send(0x01E, {0x10000000, Board::f(7), 0, 0, 0});
+    b.send(0x131, {0x4000});
+    CHECK_EQ(b.pixel(3, 3), 0xFF0000u);
+    b.send(0x003, {8});
+    b.send(0x1B2, {Board::f(-1), Board::f(-1)});
+    b.send(0x1F9, {0});
+    b.send(0x1BD, {8, 2, Board::f(2), 0});
+    b.data({0x80000000, 0x40000000});
+    b.send(0x097, {Board::f(9), 0});
+    CHECK_EQ(b.pixel(2, 0), 0x00FF00u);
+    CHECK_EQ(b.pixel(3, 0), 0xFF0000u);
+    CHECK_EQ(b.pixel(3, 1), 0x00FF00u);
+    b.send(0x1F3, {0xBABEFEED});
+    CHECK_EQ(b.word(0x62008 + 0x54), Board::f(9));
+}
+
+TEST(ip19_venice_gl_double_buffer) {
+    Board b;
+    b.program();
+    b.send(0x12B, {1, 1, 0x10, 1, 0, 0, 8, 0x20, 0, 0, 1, 1, 0, 0, 8, 0x20, 0, 0});
+    b.send(0x01E, {0x4000, Board::f(1), 0, 0, 0});
+    b.send(0x131, {0x4000});
+    CHECK_EQ(b.pixel(1, 1), 0u);
+    b.send(0x0B6, {1});  // finish: the program waits for the answer
+    CHECK_EQ(b.word(0x62000), 1u);
+    b.send(0x348, {12, 8, 0, 1});
+    CHECK_EQ(b.pixel(1, 1), 0xFF0000u);
+    b.send(0x01E, {0x4000, 0, Board::f(1), 0, 0});
+    b.send(0x131, {0x4000});
+    CHECK_EQ(b.pixel(1, 1), 0xFF0000u);
+    b.send(0x348, {12, 0, 0, 1});
+    CHECK_EQ(b.pixel(1, 1), 0x00FF00u);
+}
+
+// In a display list a command is a word like its values, not an address.
+TEST(ip19_venice_gl_display_list) {
+    Board b;
+    b.program();
+    const auto word = [&](u32 v) { b.venice.fifo_write(0, v); };
+    b.venice.fifo_write(0x0DA << 5, 0);  // a normal command that the list follows
+    word(0), word(0);
+    for (const u32 v : {0x011u, 0u, 0x07Eu, Board::f(1), 0u, 0u}) word(v);
+    for (const auto& [x, y] : {std::pair{-1.0f, -1.0f}, {1.0f, -1.0f}, {1.0f, 1.0f}, {-1.0f, 1.0f}}) word(0x001), word(Board::f(x)), word(Board::f(y));
+    word(0x007), word(0);
+    b.venice.fifo_write(0xFF << 5, 0);
+    CHECK_EQ(b.pixel(20, 20), 0xFF0000u);
+}
+
+TEST(ip19_venice_gl_pixels) {
+    Board b;
+    b.program();
+    const auto words = [&](u32 n) {
+        std::vector<u32> out;
+        for (u32 i = 0; i < n; ++i) out.push_back(b.word(0x62004 + 4 * i));
+        return out;
+    };
+    // Three by two pixels of RGB, a byte each and without gaps, from the lower left; zoomed
+    b.send(0x1F2, {0, 0});
+    b.send(0x035, {0, 0, 64, 32});
+    b.send(0x074, {Board::f(-1), Board::f(-1), 0});
+    b.send(0x1D4, {Board::f(2), Board::f(3)});
+    b.send(0x114, {0xB, 3});
+    b.send(0x114, {0xC, 2});
+    const auto draw = [&] {
+        b.send(0x028, {3, 2, 0, 0, 3, 0, 0, 0xF00FFFF, 0x18, 0x18, 0, 0, 5, 1, 2, 0});
+        // In two bursts, as the library sends long ones
+        b.venice.fifo_write(0x1C0 << 5, 5);
+        for (const u32 w : {0xFF000000u, 0xFF000000u}) b.venice.fifo_write(0, w);
+        b.venice.fifo_write(0xFF << 5, 0);
+        for (const u32 w : {0xFFFFFFFFu, 0x80402010u, 0x20300000u}) b.venice.fifo_write(0, w);
+        b.venice.fifo_write(0xFF << 5, 0);
+    };
+    draw();
+    CHECK_EQ(b.pixel(0, 0), 0xFF0000u);
+    CHECK_EQ(b.pixel(3, 2), 0x00FF00u);
+    CHECK_EQ(b.pixel(5, 0), 0x0000FFu);
+    CHECK_EQ(b.pixel(0, 3), 0xFFFFFFu);
+    CHECK_EQ(b.pixel(3, 5), 0x804020u);
+    CHECK_EQ(b.pixel(4, 3), 0x102030u);
+    CHECK_EQ(b.pixel(6, 0), 0u);
+    // Read as RGB bytes: rows are filled up to whole words
+    b.send(0x114, {0xD, 3});
+    b.send(0x114, {0xE, 2});
+    b.send(0x086, {3, 1, 2, 3, 0, 2});
+    CHECK(words(3) == (Pixels{0x80402080, 0x40201020, 0x30000000}));
+    // As luminance, in floating point: the sum, at most 1
+    b.send(0x114, {0xD, 4});
+    b.send(0x114, {0xE, 9});
+    b.send(0x0E1, {2, 1, 5, 2, 4, 0, 0, 1});
+    CHECK(words(2) == (Pixels{Board::f(1), 0}));
+    // Copied with red halved and green raised
+    b.send(0x1D4, {Board::f(1), Board::f(1)});
+    b.send(0x074, {Board::f(0), Board::f(0), 0});
+    b.send(0x094, {1, Board::f(0.5f)});
+    b.send(0x094, {4, Board::f(0.2f)});
+    b.send(0x122, {1, 1, 0, 0, 0, 0, 0, 0});
+    CHECK_EQ(b.pixel(32, 16), 0x803300u);
+    b.send(0x094, {1, Board::f(1)});
+    b.send(0x094, {4, 0});
+    // Many pixels go to an address of the program's; the driver hears how much was left
+    b.send(0x358, {0, 0x70000, 8});
+    b.send(0x114, {0xD, 2});
+    b.send(0x114, {0xE, 2});
+    b.send(0x086, {2, 2, 0, 2, 1, 1});
+    CHECK_EQ(b.word(0x70000), 0xFF0000FFu);
+    CHECK_EQ(b.word(0x70008), 0xFFFFFFFFu);
+    CHECK_EQ(b.word(0x70010), 0u);
+}
+
+TEST(ip19_venice_gl_modes) {
+    Board b;
+    b.program();
+    b.send(0x382, {0, 0x62000, 0x1000});
+    // Selection: a name, what is in view, and what is not
+    b.send(0x0B0, {0x1C02});
+    b.send(0x358, {0, 0x70000, 16});
+    b.send(0x1CF, {5});
+    b.send(0x04F, {7});
+    b.quad(-1, -1, 0, 0, 0);
+    b.send(0x0F6, {8});
+    b.quad(3, 3, 4, 4, 0);
+    b.send(0x0F6, {9});
+    b.quad(-1, -1, 0, 0, 1);
+    b.send(0x0B0, {0x1C00});
+    CHECK_EQ(b.word(0x70004), 1u);
+    CHECK_EQ(b.word(0x70008) >> 24, 0x7Fu);
+    CHECK_EQ(b.word(0x70010), 7u);
+    CHECK_EQ(b.word(0x70018), 1u);
+    CHECK_EQ(b.word(0x7001C), ~0u);
+    CHECK_EQ(b.word(0x70024), 9u);
+    CHECK_EQ(b.word(0x70028), 0u);
+    CHECK_EQ(b.pixel(5, 5), 0u);  // nothing was drawn
+    // Feedback of a point's position
+    b.send(0x1B9, {0x600});
+    b.send(0x0B0, {0x1C01});
+    b.send(0x358, {0, 0x71000, 16});
+    b.send(0x00A, {0});
+    b.send(0x001, {0, 0});
+    b.send(0x007, {0});
+    b.send(0x0B0, {0x1C00});
+    CHECK_EQ(b.word(0x71000), Board::f(0x701));
+    CHECK_EQ(b.word(0x71004), Board::f(32));
+    CHECK_EQ(b.word(0x71008), Board::f(16));
+    b.send(0x358, {0, 0, 0});
+    // Accumulation: half of red and half of what is blue give both
+    b.send(0x01E, {0x200, 0, 0, 0, 0});
+    b.send(0x131, {0x200});
+    for (const u32 red : {1u, 0u}) {
+        b.send(0x01E, {0x4000, Board::f(static_cast<float>(red)), 0, Board::f(static_cast<float>(1 - red)), 0});
+        b.send(0x131, {0x4000});
+        b.send(0x1FB, {0x100, Board::f(0.4f)});
+    }
+    b.send(0x1FB, {0x102, Board::f(2)});
+    CHECK_EQ(b.pixel(5, 5), 0xCC00CCu);
+    // A curve of the first order, evaluated as a line across the window
+    b.send(0x01E, {0x4000, 0, 0, 0, 0});
+    b.send(0x131, {0x4000});
+    b.send(0x1F7, {0, 3, 2, 0, Board::f(2)});
+    b.send(0x1DA, {Board::f(-1), Board::f(0.03f), 0});
+    b.send(0x1DA, {Board::f(1), Board::f(0.03f), 0});
+    b.send(0x00B, {0});
+    b.send(0x083, {0});
+    b.send(0x083, {Board::f(1)});  // half way
+    b.send(0x007, {0});
+    CHECK_EQ(b.pixel(5, 16), 0xFFFFFFu);
+    CHECK_EQ(b.pixel(40, 16), 0u);
+    // A smooth line between two rows of pixels gives half to each
+    b.send(0x01E, {0x4000, 0, 0, 0, 0});
+    b.send(0x131, {0x4000});
+    b.send(0x071, {0xB20});
+    b.send(0x071, {0xBE2});
+    b.send(0x172, {0x302, 0x303});
+    b.send(0x00B, {0});
+    b.send(0x001, {Board::f(-1), 0});
+    b.send(0x001, {Board::f(1), 0});
+    b.send(0x007, {0});
+    CHECK_EQ(b.pixel(30, 15), 0x808080u);
+    CHECK_EQ(b.pixel(30, 16), 0x808080u);
+    CHECK_EQ(b.pixel(30, 17), 0u);
+}
+
+TEST(ip19_venice_gl_texture) {
+    Board b;
+    b.program();
+    const auto variable = [&](u32 cmd, const std::vector<u32>& words) {
+        b.venice.fifo_write(0x8000 | cmd << 5, static_cast<u32>(words.size()));
+        for (const u32 w : words) b.venice.fifo_write(0, w);
+        b.venice.fifo_write(0xFF << 5, 0);
+    };
+    // Two by two texels of RGB: red, green; blue, white
+    std::vector<u32> load(39);
+    load[2] = 0x100000, load[3] = 0x24, load[5] = 3, load[6] = load[7] = 2, load[8] = 1;
+    for (u32 i = 14; i < 18; ++i) load[i] = Board::f(1);
+    load[23] = 3, load[25] = 2, load[29] = load[30] = 0x80808, load[35] = 3;
+    variable(0x139, load);
+    b.data({0xFF000000, 0xFF000000, 0xFFFFFFFF});
+    b.send(0x126, {9, Board::f(1), Board::f(1), 4, 0x11, 0, 0, 0, 0x60, 0x100024, 8, 1});
+    const auto quad = [&](float size) {
+        b.send(0x011, {0});
+        for (const auto& [x, y] : {std::pair{0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 1.0f}}) {
+            b.send(0x005, {Board::f(x * size), Board::f(y * size)});
+            b.send(0x001, {Board::f(x * 2 - 1), Board::f(y * 2 - 1)});
+        }
+        b.send(0x007, {0});
+    };
+    quad(1);
+    CHECK_EQ(b.pixel(5, 5), 0xFF0000u);
+    CHECK_EQ(b.pixel(60, 5), 0x00FF00u);
+    CHECK_EQ(b.pixel(5, 30), 0x0000FFu);
+    CHECK_EQ(b.pixel(60, 30), 0xFFFFFFu);
+    quad(2);  // repeated
+    CHECK_EQ(b.pixel(5, 2), 0xFF0000u);
+    CHECK_EQ(b.pixel(37, 2), 0xFF0000u);
+    // Off again; the colour alone
+    b.send(0x0CC, {0});
+    b.send(0x07E, {0, Board::f(1), 0});
+    quad(1);
+    CHECK_EQ(b.pixel(5, 5), 0x00FF00u);
+}
+
+// The folder with all ROMs: each file is known by its contents, the newest IO4 PROM wins, and what is missing is named.
+TEST(ip19_roms_are_found_by_contents) {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "sg_ip19_roms_test";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const auto save = [&](const char* name, const std::vector<u8>& d) {
+        std::ofstream(dir / name, std::ios::binary).write(reinterpret_cast<const char*>(d.data()), static_cast<std::streamsize>(d.size()));
+    };
+    const auto put = [](std::vector<u8>& d, std::size_t at, u32 v) { for (unsigned i = 0; i < 4; ++i) d[at + i] = static_cast<u8>(v >> (24 - 8 * i)); };
+    const auto text = [](std::vector<u8>& d, std::size_t at, const std::string& t) { std::copy(t.begin(), t.end(), d.begin() + static_cast<std::ptrdiff_t>(at)); };
+    const auto io4 = [&](u32 version) {  // as in SGI's file: one segment of three bytes
+        std::vector<u8> d(0x18 + 0x308 + 3);
+        text(d, 0, "JKSW"), put(d, 0x14, version), text(d, 0x18, "SEG2"), put(d, 0x1C, 1);
+        put(d, 0x24, 0x1000), put(d, 0x38, 3), put(d, 0x3C, 0x0102 + 0x0300);
+        d[0x320] = 1, d[0x321] = 2, d[0x322] = 3;
+        return d;
+    };
+    const auto error = [&](const std::string& version, bool graphics) -> std::string {
+        try { ip19::find_roms(dir.string(), version, graphics); } catch (const std::runtime_error& e) { return e.what(); }
+        return "";
+    };
+    CHECK(error("", false).find("IP19 processor board") != std::string::npos);
+    std::vector<u8> cpu(0x20000);
+    text(cpu, 0x500, "IP19 PROM (");
+    save("a", cpu);
+    CHECK(error("", false).find("IO4") != std::string::npos);
+    save("b", io4(314)), save("c", io4(421)), save("notes", std::vector<u8>(100, 'x'));
+    ip19::Roms r = ip19::find_roms(dir.string(), "", true);
+    CHECK_EQ(r.io4_version, 421u);
+    CHECK(r.cpu_prom == cpu && r.board_rom.empty());
+    CHECK(r.io4_flash[0] == 'J' && r.io4_flash[1] == 'F' && r.io4_flash[0x100] == 'S' && r.io4_flash[0x1002] == 3);
+    CHECK_EQ(r.io4_flash.size(), 0x1003u);
+    CHECK_EQ(ip19::find_roms(dir.string(), "3.14", false).io4_version, 314u);
+    CHECK(error("3.14", true).find("GE10prom.u") != std::string::npos);
+    CHECK(error("5.00", false).find("3.14, 4.21") != std::string::npos);
+    std::vector<u8> board(0x20);
+    put(board, 0, 0x11EE), put(board, 12, 0x3000D);
+    save("d", board);
+    CHECK(ip19::find_roms(dir.string(), "3.14", true).board_rom == board);
+    // A damaged one is left out, and said to be.
+    std::vector<u8> bad = io4(421);
+    bad.back() ^= 1;
+    save("c", bad);
+    CHECK_EQ(ip19::find_roms(dir.string(), "", false).io4_version, 314u);
+    CHECK(error("4.21", false).find("c is damaged") != std::string::npos);
+    fs::remove_all(dir);
+}
+
+// The machine without a PROM worth the name: what the front ends use of it.
+static ip19::Config empty_machine() {
+    ip19::Config c;
+    c.cpu_prom.resize(0x20000);
+    return c;
+}
+
+TEST(ip19_console_setting_goes_into_a_valid_nvram_only) {
+    ip19::Config c = empty_machine();
+    c.console = 'g';
+    ip19::Machine m(c);
+    CHECK_EQ(m.nvram_image()[2], 'g');  // blank: made as the PROM would, but with this console
+    CHECK_EQ(m.nvram_image()[1], 10);
+    CHECK(ip19::Machine(empty_machine()).nvram_image() == std::vector<u8>(4096));  // not asked for: left to the PROM
+    std::vector<u8> nvram(4096);
+    nvram[0] = 0xA5, nvram[1] = 10, nvram[2] = 'd', nvram[0x31B] = 0x77;
+    const auto sum = [&] {
+        u8 s = 0xA5;
+        for (std::size_t i = 0; i < 0xFDA; ++i) s ^= i == 0x31B || i == 0x368 ? 0 : nvram[i], s = static_cast<u8>(s << 1 | s >> 7);
+        return s;
+    };
+    nvram[0x368] = static_cast<u8>(sum() + 1);
+    m.load_nvram_image(nvram);
+    m.reset();
+    CHECK(m.nvram_image() == nvram);  // damaged: left alone
+    nvram[0x368] = sum();
+    m.load_nvram_image(nvram);
+    m.reset();
+    nvram[2] = 'g', nvram[0x113] = '1';
+    nvram[0x368] = sum();
+    CHECK(m.nvram_image() == nvram);
+}
+
+TEST(ip19_cd_drive_takes_the_discs_of_its_set) {
+    const auto dir = std::filesystem::temp_directory_path();
+    ip19::Config c = empty_machine();
+    c.cdrom_drive = true;
+    for (const char* name : {"sg_ip19_a.img", "sg_ip19_b.img"}) {
+        c.cdroms.push_back((dir / name).string());
+        std::ofstream(c.cdroms.back(), std::ios::binary) << std::string(4096, 'x');
+    }
+    ip19::Machine m(c);
+    CHECK(m.has_cdrom_drive());
+    CHECK_EQ(m.disc_in_drive(), 0);
+    m.request_next_disc();
+    m.run(1000);
+    CHECK_EQ(m.disc_in_drive(), 1);
+    CHECK(m.eject_disc());
+    CHECK_EQ(m.disc_in_drive(), -1);
+    CHECK(m.select_disc(0));
+    m.reset();  // the disc stays in
+    CHECK_EQ(m.disc_in_drive(), 0);
+    for (const auto& path : c.cdroms) std::filesystem::remove(path);
+    CHECK(!ip19::Machine(empty_machine()).has_cdrom_drive());
+}
+
+TEST(ip19_reset_register_restarts_the_machine) {
+    ip19::Config c = empty_machine();
+    u32 at = 0;
+    for (const u32 w : {0x3C08B800u, 0xAD000010u, 0x1000FFFFu, 0u})  // lui t0, 0xB800; sw zero, 0x10(t0); b .; nop
+        for (int shift = 24; shift >= 0; shift -= 8) c.cpu_prom[at++] = static_cast<u8>(w >> shift);
+    ip19::Machine m(c);
+    int resets = 0;
+    m.set_trace([&](const std::string& s) { resets += s.starts_with("system reset"); });
+    for (int i = 0; i < 3; ++i) m.run(1000);
+    CHECK(resets > 1);  // the program ran again
+    CHECK(!m.powered_off());
+}
+
+TEST(ip19_bus_clock_counter_starts_at_a_reset) {
+    ip19::Config c = empty_machine();
+    u32 at = 0;
+    for (const u32 w : {0x3C08B802u, 0xDD090000u, 0x1000FFFFu, 0u})  // lui t0, 0xB802; ld t1, 0(t0); b .; nop
+        for (int shift = 24; shift >= 0; shift -= 8) c.cpu_prom[at++] = static_cast<u8>(w >> shift);
+    ip19::Machine m(c);
+    m.run(1'000'000);
+    m.reset();
+    m.run(1000);
+    CHECK(m.cpu().gpr[9] < 1000);  // the PROM stops with an error if it goes on counting
+}

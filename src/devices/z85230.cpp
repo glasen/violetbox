@@ -427,6 +427,7 @@ void Z85230::write_register(unsigned ch, unsigned reg, u8 value) {
         case 7:
             if (c.wr[15] & kWr15Wr7Prime) c.wr7p = value & 0x7F;
             else c.wr[7] = value;
+            update_irq();  // a lower receive level can make waiting characters interrupt
             return;
         case 8: {  // transmit: into the FIFO's entry (over its last character if full)
             const u8 old = rr0_live(ch);
