@@ -106,6 +106,7 @@ constexpr char kUsage[] =
     "  --expect TEXT --send TEXT       wait for TEXT on the console, then type; may be repeated\n"
     "  --at SECONDS ACTION             \"type TEXT\", \"move RIGHT DOWN\", \"press N\", \"release N\", \"click N\" (0 left,\n"
     "                      1 middle, 2 right), \"picture FILE\", \"memory FILE\"; may be repeated, in order\n"
+    "  --do FIFO           the same actions, a line each, at once as they arrive there, and \"quit\"; each is answered on stderr\n"
     "  --debug LIST        trace, no-jit, charge=CYCLES (per instruction), threads=never|always (default: when busy), dip=HEX (switches), watch=HEX (report changes of a word of RAM)\n";
 
 }  // namespace
@@ -118,7 +119,9 @@ int main(int argc, char** argv) try {
     bool net = false;
     std::deque<std::pair<double, std::string>> actions;
     std::vector<sg::net::PortForward> forwards;
-    bool trace = false, watching = false, typing = false;
+    bool trace = false, watching = false, typing = false, quit = false;
+    int orders = -1;
+    std::string order;
     sg::u64 watch = 0;  // a word of RAM: report changes, with the code's rough place
     std::vector<std::pair<std::string, std::string>> script;
     for (int i = 1; i < argc; ++i) {
@@ -159,6 +162,10 @@ int main(int argc, char** argv) try {
             }
         }
         else if (a == "--stdin") typing = true;
+        else if (a == "--do") {
+            orders = open(next(), O_RDWR | O_NONBLOCK);  // (to write as well: it stays open between two orders)
+            if (orders < 0) throw std::runtime_error("cannot open what --do names");
+        }
         else if (a == "--net") net = choice(a, next(), "user");
         else if (a == "--cpus") config.processors = static_cast<unsigned>(std::stoul(next()));
         else if (a == "--graphics") {
@@ -260,12 +267,22 @@ int main(int argc, char** argv) try {
     const double last_part = std::min(10.0, seconds);  // how long this computer takes for the end of the run
     auto part_start = std::chrono::steady_clock::now();
     bool in_last_part = false;
-    while (stamp() < seconds && !machine.cpu().stop_requested()) {
+    while (!quit && stamp() < seconds && !machine.cpu().stop_requested()) {
         if (!in_last_part && stamp() >= seconds - last_part) in_last_part = true, part_start = std::chrono::steady_clock::now();
         machine.run(watching ? 100 : static_cast<sg::u64>(machine.kCpuHz / 100));
         while (!actions.empty() && actions.front().first <= stamp()) {
             act(machine, actions.front().second, save_picture);
             actions.pop_front();
+        }
+        for (char c; orders >= 0 && !quit && read(orders, &c, 1) == 1;) {
+            if (c != '\n') {
+                order += c;
+                continue;
+            }
+            if (order == "quit") quit = true;
+            else act(machine, order, save_picture);
+            std::fprintf(stderr, "[%8.3f] did %s\n", stamp(), order.c_str());
+            order.clear();
         }
         if (char typed[256]; typing) {
             for (ssize_t n = read(0, typed, sizeof typed), i = 0; i < n; ++i) machine.serial_input(1, static_cast<sg::u8>(typed[i]));
