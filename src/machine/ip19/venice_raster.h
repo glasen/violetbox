@@ -118,6 +118,7 @@ private:
         int x = 0, y = 0, cell = 0, height = 0, count = 0, per_word = 1;
         u32 words = 0;
         bool opaque = false;
+        u32 skip = 0;  // bits before the first pixel of a row
     } layout_;
     std::vector<u32> waiting_;
     bool text_screen_ = false;

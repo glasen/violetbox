@@ -395,6 +395,11 @@ TEST(ip19_venice_copies_and_images) {
     CHECK(b.row(109, 210, 7) == Pixels({0, 1, 2, 3, 4, 5, 0}));
     CHECK(b.row(109, 211, 7) == Pixels({0, 0x11, 1, 2, 3, 4, 5}));
     CHECK(b.row(109, 212, 7) == Pixels({0, 0, 0x11, 0x12, 0x13, 0x14, 0x15}));
+    // Rows can begin with unused bits, here 24, and are a word longer for it.
+    b.send(0x028, {3, 2, 110, 1024 - 222, 4, 0, 0, 0xF180000, 8, 8, 0x3331, 0, 4, 1, 2, 16});
+    b.data({0xFFFFFF01, 0x0203FFFF, 0xFFFFFF11, 0x1213FFFF});
+    CHECK(b.row(109, 220, 5) == Pixels({0, 1, 2, 3, 0}));
+    CHECK(b.row(109, 221, 5) == Pixels({0, 0x11, 0x12, 0x13, 0}));
     // A window has two buffers, and the X server moves both: mode 7 names the one it reads and draws.
     const auto move = [&b] { b.send(0x122, {5, 1, 110, 1024 - 211, 112, 1024 - 211, 0, 4}); };
     b.send(0x095, {7, 0x1000});  // (IRIX 6.5: 5000)

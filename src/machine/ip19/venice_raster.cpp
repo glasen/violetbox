@@ -148,11 +148,12 @@ void VeniceRaster::text(std::span<const u32> words) {
     }
 }
 
+// Rows of whole words; their first bits can be unused, as the image lay in the program's memory.
 void VeniceRaster::image(std::span<const u32> words) {
-    const u32 row = (static_cast<u32>(layout_.cell * layout_.count) + 31) / 32;
+    const u32 row = layout_.words / static_cast<u32>(std::max(layout_.height, 1));
     for (int y = 0; y < layout_.height; ++y)
         for (int x = 0; x < layout_.cell; ++x) {
-            const u32 bit = static_cast<u32>(x) * layout_.count, at = static_cast<u32>(y) * row + bit / 32;
+            const u32 bit = layout_.skip + static_cast<u32>(x) * layout_.count, at = static_cast<u32>(y) * row + bit / 32;
             if (at >= words.size()) return;
             const u32 depth = static_cast<u32>(layout_.count);
             const u32 v = depth == 32 ? words[at] : words[at] >> (32 - depth - bit % 32) & ((1u << depth) - 1);
@@ -398,7 +399,7 @@ bool VeniceRaster::command(u32 cmd, std::span<const u32> w) {
         case 0x028: {
             if (n < 13) return false;
             const int depth = std::clamp(static_cast<int>(transfer_[5]), 1, 32);
-            layout_ = {s(2), kH - s(3) - s(1), s(0), s(1), depth, 1, w[12], false};
+            layout_ = {s(2), kH - s(3) - s(1), s(0), s(1), depth, 1, w[12], false, w[7] >> 16 & 31};
             sink_ = Sink::Image;
             waiting_.clear();
             return true;
