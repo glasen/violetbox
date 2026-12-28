@@ -285,11 +285,11 @@ private:
     // sound on its own), and again after it has run dry. Each time the
     // guest's samples come late enough to run it dry mid-sound, the lead
     // grows (up to kMaxLead) so that the next hiccup of that size is covered;
-    // after kSteady without one it shrinks back a step at a time. When the
-    // guest runs ahead of real time (or the device stalls) more than a quarter
-    // of a second beyond the extra lead, new samples are dropped rather than
-    // letting the delay grow.
-    static constexpr double kLead = 0.08, kMaxLead = 0.2, kLeadStep = 0.04;  // seconds
+    // after kSteady without one it shrinks back a step at a time. A new stream
+    // starts with the largest lead: at power on the machine is at its most
+    // uneven, falling behind and then catching up faster than real time, so
+    // samples may also come early. Only beyond kMaxWaiting are they dropped.
+    static constexpr double kLead = 0.08, kMaxLead = 0.2, kLeadStep = 0.04, kMaxWaiting = 1.0;  // seconds
     static constexpr u64 kSteady = 5'000'000'000;                          // ns
 
     void play(const s16* samples, std::size_t frames, unsigned voices, double rate) {
@@ -300,14 +300,13 @@ private:
         if (voices != voices_ || rate != rate_) {
             pending_.clear();
             started_ = dry_ = false;
-            lead_ = kLead;
+            lead_ = kMaxLead;
             voices_ = voices;
             rate_ = rate;
         }
         if (!stream) return;
         const std::size_t n = frames * voices;
-        const std::size_t extra = static_cast<std::size_t>(rate_ * (lead_ - kLead)) * voices_ * sizeof(s16);
-        if ((pending_.size() + n) * sizeof(s16) > static_cast<std::size_t>(playback_->quarter_second()) + extra) return;
+        if (pending_.size() + n > static_cast<std::size_t>(rate_ * kMaxWaiting) * voices_) return;
         pending_.insert(pending_.end(), samples, samples + n);
         last_put_ns_ = SDL_GetTicksNS();
     }
@@ -377,7 +376,7 @@ private:
     bool started_ = false;          // the device is taking them (the lead was reached)
     bool dry_ = false;              // it ran dry (at dry_ns_) and nothing has come since
     u64 dry_ns_ = 0, steady_ns_ = 0;  // when it ran dry; when the lead last changed
-    double lead_ = kLead;           // seconds of samples to gather before starting
+    double lead_ = kMaxLead;           // seconds of samples to gather before starting
     unsigned voices_ = 0;
     double rate_ = 0;
     u64 last_put_ns_ = 0;

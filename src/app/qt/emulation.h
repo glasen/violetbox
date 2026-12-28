@@ -129,6 +129,7 @@ private:
     bool picture_ = false;
     u64 picture_ns_ = 0;
     PointerSteering steering_;
+    u64 mouse_cycles_ = 0;  // guest time of the last mouse_frame
     std::optional<MouseState> last_mouse_;  // for systems without a hardware cursor
     unsigned buttons_ = 0;
     int button_wait_ = 0, button_age_ = 0;

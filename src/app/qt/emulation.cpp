@@ -13,6 +13,7 @@ namespace sg::app {
 namespace {
 
 constexpr u64 kFrameNs = 1000000000ull / 60;
+constexpr double kMouseSeconds = 0.014;  // a little less than a frame; the mouse sends a report every 10 ms
 
 u64 now_ns() {
     return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -303,6 +304,7 @@ void Emulation::frame() {
 
 void Emulation::forget_input() {
     steering_ = PointerSteering();
+    mouse_cycles_ = 0;
     last_mouse_.reset();
     buttons_ = 0;
     button_wait_ = button_age_ = 0;
@@ -313,7 +315,12 @@ void Emulation::forget_input() {
 // Where the system shows the board's hardware cursor (the X server does), its
 // pointer is steered to where the host's is. Elsewhere the mouse can only be
 // told how far the host's pointer moved.
+// Paced by the guest's time: movements closer together than the mouse can
+// send them arrive as one, which IRIX accelerates.
 void Emulation::mouse_frame(Machine& m) {
+    const u64 now = m.progress().cycles;
+    if (now - mouse_cycles_ < static_cast<u64>(m.cycles_per_second() * kMouseSeconds)) return;
+    mouse_cycles_ = now;
     Display* gfx = m.graphics();
     GuestPointer pointer;
     if (gfx && picture_ && (pointer.visible = gfx->cursor_position(pointer.x, pointer.y))) pointer.shape = gfx->cursor_shape();
