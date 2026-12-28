@@ -11,7 +11,6 @@ constexpr u32 kSeeqBase = 0xA200, kTxBase = 0xA250, kRxBase = 0xA2A0, kLoopback 
 enum : unsigned { kBaseLow, kBaseHigh, kLimit, kIndex, kTop };  // of a ring's registers
 constexpr u32 kData = 2, kStatus = 2044;
 constexpr std::size_t kMinFrame = 60, kMaxFrame = 1514;  // without the frame check sequence
-constexpr double kBitsPerSecond = 10e6;
 
 // The Seeq's register behind one of the EPC's: here the transmit command comes before the receive command.
 unsigned seeq_register(u32 off) {
@@ -31,7 +30,7 @@ Enet::Enet(Scheduler& scheduler, double cpu_hz, Bus& bus, std::function<void(boo
 
 u64 Enet::cycles(std::size_t bytes) const {
     const std::size_t wire = std::max(bytes, kMinFrame) + 24;  // preamble, check sequence and gap
-    return static_cast<u64>(static_cast<double>(wire) * 8 / kBitsPerSecond * cpu_hz_);
+    return static_cast<u64>(static_cast<double>(wire) * 8 / bits_per_second_ * cpu_hz_);
 }
 
 u32 Enet::read(u32 off) {

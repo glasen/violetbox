@@ -97,6 +97,11 @@ public:
     void mouse_motion(int right, int up, unsigned buttons, int wheel = 0) override;
     void set_audio(ip22::Hpc3::AudioSink sink, ip22::Hpc3::AudioSource source) override;
     void set_network(net::NetBackend* backend) override { enet_->connect(config_.network = backend); }
+    void set_fast_io(bool fast) override {
+        fast_io_ = fast;
+        s1_->set_fast_transfers(fast);
+        enet_->set_fast(fast);
+    }
     std::size_t nvram_size() const override { return nvram_.size(); }
     std::vector<u8> nvram_image() override { return nvram_; }
     void load_nvram_image(const std::vector<u8>& image) override;
@@ -266,6 +271,7 @@ private:
     // IO4
     std::vector<u8> map_ram_;
     std::array<Z85230, 3> duarts_;
+    bool fast_io_ = false;
     std::optional<S1> s1_;  // these five are made anew at a reset
     std::optional<Enet> enet_;
     std::optional<Venice> venice_;

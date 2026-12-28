@@ -171,6 +171,7 @@ void Machine::reset() {
     }
     enet_.emplace(scheduler_, kCpuHz, bus_, [this](bool level) { set_epc_source(4, level); });
     enet_->connect(config_.network);
+    set_fast_io(fast_io_);
     venice_.emplace(scheduler_, kCpuHz, bus_, map_ram_, [this](u32 vector) { send_interrupt(vector); });
     keyboard_.emplace(scheduler_, kCpuHz, [this](u8 b) { return to_input_port(kKeyboardChannel, b); },
                       [this](u8 b) { return to_input_port(kMouseChannel, b); });

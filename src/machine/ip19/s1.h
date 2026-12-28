@@ -23,6 +23,7 @@ public:
     S1(Scheduler& scheduler, double cycles_per_us, Bus& bus, std::function<void(u32)> interrupt);
 
     void attach(unsigned channel, unsigned id, ScsiTarget* target) { ch_[channel].chip->attach(id, target); }
+    void set_fast_transfers(bool fast) { for (Channel& c : ch_) c.chip->set_fast_transfers(fast); }
     void set_trace(std::function<void(const std::string&)> cb);
 
     // `off` is the doubleword within the adapter's 64 KiB window.

@@ -328,7 +328,7 @@ Wd95a::Outcome Wd95a::data_phase() {
         update_irq();
     }
     if (data_at_ == data_.size() && data_out_) status_ = target_->finish_data_out(cdb_.data(), data_);
-    timer_.schedule_in(static_cast<u64>(cycles_per_us_ * (1 + moved / 20.0)));  // 20 MB/s
+    timer_.schedule_in(static_cast<u64>(cycles_per_us_ * (1 + moved / bytes_per_us_)));
     return Outcome::Wait;
 }
 

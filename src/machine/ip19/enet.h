@@ -41,6 +41,8 @@ public:
     void reset_bits(u32 bits, bool set, u32 now);
 
     void connect(net::NetBackend* backend) { net_ = backend; }
+    // 1 Gbit/s instead of the real 10 Mbit/s.
+    void set_fast(bool fast) { bits_per_second_ = fast ? 1e9 : 10e6; }
     u64 frames_sent = 0, frames_received = 0;
     // Collects frames that have arrived from outside.
     void service() {
@@ -66,7 +68,7 @@ private:
 
     Bus& bus_;
     std::function<void(bool)> interrupt_;
-    double cpu_hz_;
+    double cpu_hz_, bits_per_second_ = 10e6;
     Seeq8003 seeq_;
     net::NetBackend* net_ = nullptr;
     Ring tx_, rx_;

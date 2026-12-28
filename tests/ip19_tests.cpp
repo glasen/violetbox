@@ -113,6 +113,16 @@ TEST(ip19_enet_sends_from_index_to_top) {
     CHECK_EQ(r.word(Rig::kTx + 2048 + 2044), 0x00080000u);
 }
 
+TEST(ip19_enet_is_a_hundred_times_as_fast_with_fast_io) {
+    Rig r;
+    r.ram[Rig::kTx + 1] = 1500 >> 8;
+    r.ram[Rig::kTx] = 1500 & 0xFF;
+    r.enet.set_fast(true);
+    r.enet.write(0xA270, 1);
+    r.pass(20e-6);  // 1.2 ms at the real rate
+    CHECK_EQ(r.wire.sent.size(), 1u);
+}
+
 TEST(ip19_enet_receives_what_is_addressed_to_it) {
     Rig r;
     r.wire.arrive(frame_to(9, 100));   // another station's

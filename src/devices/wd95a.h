@@ -46,7 +46,12 @@ public:
     void bus_reset();                        // RST on the SCSI bus
     bool irq() const { return irq_; }
 
+    // Data as fast as the host allows, not at the bus's rate.
+    void set_fast_transfers(bool fast) { bytes_per_us_ = fast ? kFastBytesPerUs : kBytesPerUs; }
+
 private:
+    static constexpr double kBytesPerUs = 20, kFastBytesPerUs = 4000;
+
     enum class Outcome { False, True, Wait, Halt };
 
     static unsigned group_length(u8 opcode, u8 size1, u8 size2);
@@ -72,6 +77,7 @@ private:
 
     Scheduler& scheduler_;
     double cycles_per_us_;
+    double bytes_per_us_ = kBytesPerUs;
     std::array<ScsiTarget*, 16> targets_{};
     std::function<void(bool)> irq_cb_;
     DmaToMemory to_memory_;
