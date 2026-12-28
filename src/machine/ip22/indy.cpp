@@ -7,6 +7,7 @@
 #include "machine/ip22/newport.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <ctime>
 #include <fstream>
@@ -36,6 +37,10 @@ mips::R4000::Options cpu_options(const IndyConfig& c) {
     if (c.board == Board::Indigo2R10000) {
         o.uncached_only_base = 0x1F000000;
         o.uncached_only_end = 0x1FC00000;
+        // SysClkDiv: PClk is (field + 1) / 2 times a bus clock of 50 MHz at
+        // most. The PROM sets the memory's refresh interval by it.
+        const u32 half_clocks = static_cast<u32>(std::ceil(2 * c.cpu_hz / c.sysclk_hz));
+        o.config = (o.config & ~0x1E00u) | std::clamp(half_clocks - 1, 1u, 15u) << 9;
     }
     return o;
 }

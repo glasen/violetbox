@@ -1358,6 +1358,29 @@ TEST(ip22_mc_dma_fast_io_fills_memory_faster) {
     }
 }
 
+// The R10000's Config names a bus clock of 50 MHz at most, from which the
+// PROM and IRIX work out how often memory needs its refresh.
+TEST(ip28_config_names_the_bus_clock) {
+    const std::pair<double, u32> kRatios[] = {{175e6, 6}, {195e6, 7}};  // PClk is 3.5 and 4 times SysClk
+    for (const auto& [hz, field] : kRatios) {
+        IndyConfig c;
+        c.board = Board::Indigo2R10000;
+        c.cpu_core = mips::Core::R10000;
+        c.cpu_config = mips::R4000::kR10000Config;
+        c.cpu_hz = hz;
+        c.graphics = false;
+        Indy m(c);
+        std::vector<u8> prom(12);
+        store_be<u32>(&prom[0], test::as::MFC0(8, 16));
+        store_be<u32>(&prom[4], test::as::BEQ(0, 0, -1));
+        store_be<u32>(&prom[8], test::as::NOP);
+        m.load_prom_image(prom.data(), prom.size());
+        m.reset();
+        m.run(1000);
+        CHECK_EQ(m.cpu().gpr[8] >> 9 & 0xF, field);
+    }
+}
+
 // A fill across pages, from the middle of one to the middle of another, up and
 // down, touches nothing beside it.
 TEST(ip22_mc_dma_fills_exactly_the_area) {

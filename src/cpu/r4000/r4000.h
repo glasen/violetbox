@@ -168,7 +168,7 @@ public:
     static constexpr u32 kR5000Config = 0x1041E6F3u;
     // The R10000's Config is its boot mode bits (the system sets them; the
     // IP28's): 32 KiB primary caches, SCClk = PClk/1.5, big-endian, 32-word
-    // secondary lines, SysClk = PClk/3.5, one outstanding request (IRIX
+    // secondary lines, SysClk = PClk/3.5 (at 175 MHz), one outstanding request (IRIX
     // calls more a prototype configuration on the IP28), kseg0 cacheable
     // noncoherent. SS (secondary size) is derived from scache_bytes.
     static constexpr u32 kR10000Config = 0x6C11AC03u;
