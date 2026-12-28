@@ -1369,7 +1369,7 @@ namespace {
 enum Feature : u32 {
     kTextures = 1, kBlending = 2, kStencils = 4, kFogs = 8, kSmoothEdges = 16, kPatterns = 32, kLogics = 64, kBitmaps = 128, kBothBuffers = 256,
     kLooks = 512, kAlpha = 1024, kMipmaps = 2048, kIndices = 4096,
-    kMagnifiers = 8192
+    kMagnifiers = 8192, kSamples = 16384
 };
 
 void random_scene(Board& b, u32 uses, unsigned shapes) {
@@ -1390,6 +1390,10 @@ void random_scene(Board& b, u32 uses, unsigned shapes) {
         for (const u32 w : words) b.venice.fifo_write(0, w);
         b.venice.fifo_write(0xFF << 5, 0);
     };
+    if (uses & kSamples) {
+        const u32 samples = 4u << next() % 3;
+        b.send(0x12B, {1, 0, 0x10, 0, 0, samples, 1, 0x18, 0, 0, 0, 0, 0, samples, 1, 0x18, 0, 0});
+    }
     enable(true, 0x0B71);
     b.send(0x131, {0x4500});
     const auto texture = [&](u32 bank, u32 at, u32 size) {
@@ -1425,6 +1429,11 @@ void random_scene(Board& b, u32 uses, unsigned shapes) {
             enable(next() % 4 != 0, 0x0B71);
         }
         if (k % 5 == 0) b.send(0x109, {next() % 3 != 0});
+        if (uses & kSamples && k % 6 == 0) {
+            enable(next() % 4 != 0, 0x809D);
+            for (const u32 what : {0x809Eu, 0x809Fu, 0x80A0u}) enable(next() % 3 == 0, what);
+            b.send(0x1BE, {next() % 2, f(unit()), 0});
+        }
         if (uses & kTextures && k % 6 == 0) {
             static constexpr std::array<u32, 4> kWays{0x60, 0x68, 0x1C, 0x54};
             u32 clamp = next() % 2, filter = next() % 8;
@@ -1707,7 +1716,8 @@ TEST(ip19_venice_gl_samples) {
 }
 
 TEST(ip19_venice_gl_on_the_graphics_card_is_the_same) {
-    static constexpr std::array<u32, 15> kScenes{0, kTextures, kTextures | kMipmaps, kTextures | kMipmaps | kMagnifiers, kBlending, kStencils, kFogs, kSmoothEdges, kPatterns, kLogics, kBitmaps,
+    static constexpr std::array<u32, 20> kScenes{0, kSamples, kSamples | kTextures | kMipmaps | kAlpha, kSamples | kBlending | kStencils | kFogs, kSamples | kBothBuffers | kLooks | kBitmaps,
+                                                 kSamples | kSmoothEdges | kPatterns | kLogics, kTextures, kTextures | kMipmaps, kTextures | kMipmaps | kMagnifiers, kBlending, kStencils, kFogs, kSmoothEdges, kPatterns, kLogics, kBitmaps,
                                                  kBothBuffers | kLooks, kAlpha | kTextures, kIndices | kPatterns | kSmoothEdges, 0xFFF};
     for (const u32 uses : kScenes) {
         Board cpu, card;
@@ -1719,7 +1729,10 @@ TEST(ip19_venice_gl_on_the_graphics_card_is_the_same) {
         random_scene(cpu, uses, 400), random_scene(card, uses, 400);
         const auto &a = cpu.venice.raster().planes_gl, &b = card.venice.raster().planes_gl;
         CHECK(b.gpu && !b.gpu->failed());
-        for (unsigned plane = 0; plane < 4; ++plane) b.host(plane, 0, 1024, false);
+        for (unsigned plane = 0; plane < 5; ++plane) b.host(plane, 0, 1024, false);
+        unsigned samples = 0;
+        for (std::size_t i = 0; i < a.samples.size(); ++i) samples += std::abs(a.samples[i].depth - b.samples[i].depth) > 1e-6f || a.samples[i].stencil != b.samples[i].stencil;
+        CHECK((a.samples.empty() == !(uses & kSamples)) && a.samples.size() == b.samples.size());
         unsigned drawn = 0, differ = 0, far = 0, depth = 0, stencil = 0;
         for (std::size_t i = 0; i < a.window.size(); ++i) {
             for (unsigned k = 0; k < 2; ++k) {
@@ -1731,8 +1744,9 @@ TEST(ip19_venice_gl_on_the_graphics_card_is_the_same) {
             depth += std::abs(a.depth[i] - b.depth[i]) > 1e-6f;
             stencil += a.stencil[i] != b.stencil[i];
         }
-        if (far + depth + stencil > 50) std::printf("  scene %03x: of %u pixels %u differ, %u by more than a little; depth %u, stencil %u\n", uses, drawn, differ, far, depth, stencil);
+        if (far + depth + stencil + samples > 50)
+            std::printf("  scene %03x: of %u pixels %u differ, %u by more than a little; depth %u, stencil %u, samples %u\n", uses, drawn, differ, far, depth, stencil, samples);
         CHECK(drawn > 50000);
-        CHECK(differ < 100 && far < 60 && depth < 30 && stencil < 30);
+        CHECK(differ < 100 && far < 60 && depth < 30 && stencil < 30 && samples < 200);
     }
 }

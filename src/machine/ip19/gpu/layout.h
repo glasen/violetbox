@@ -17,11 +17,14 @@ const uint kWidth = 1280u, kHeight = 1024u;
 const uint kLevels = 14u;
 const uint kImages = kLevels + 2u;         // a texture's levels, then its detail image and its colour table
 const uint kCurve = 33u;                   // of a detail or sharpen texture
+const uint kSamples = 16u;                 // to a pixel, at most
+const uint kSampleWords = 3u;              // a sample: colour, depth, stencil
 const uint kSpanWords = 6u;                // a pixel of a span: colour, depth, distance
 
 struct Batch {
     int tx0, ty0, ntx, nty;  // its tiles of 8 x 8 pixels
     uint items, big_words;   // items, and words of them with large ones
+    uint sample_room;        // samples that a pixel has room for
 };
 
 // Flags of a State
@@ -30,6 +33,7 @@ const uint kBlend = 1u << 5, kLogic = 1u << 6, kIndex = 1u << 7, kStipple = 1u <
 const uint kClampS = 1u << 10, kClampT = 1u << 11, kClampR = 1u << 12;
 const uint kMagLinear = 1u << 13, kMipmaps = 1u << 14, kAlphaKept = 1u << 15;
 const uint kSharpen = 1u << 16, kDetail = 1u << 17, kDetailAdds = 1u << 18, kMoreColour = 1u << 19, kMoreAlpha = 1u << 20, kTable = 1u << 21;
+const uint kMultisample = 1u << 22, kAlphaToMask = 1u << 23, kAlphaToOne = 1u << 24;
 
 struct State {
     uint flags;
@@ -48,6 +52,8 @@ struct State {
     uint tw[kImages], th[kImages], td[kImages], tat[kImages];  // an image's size, and its first texel
     float curve[kCurve], detail_repeats[2];
     uint stipple[32];
+    uint samples, sample_mask;               // of the window's pixels (0: it has none), and those that may be drawn
+    int sample_x[kSamples], sample_y[kSamples];  // from the pixel's centre in 1/16, y upwards
 };
 
 // The kinds of Item, and what each keeps where. Colours, depths and distances
@@ -60,6 +66,8 @@ const uint kLine = 1u;      // at[0]: first step, at[1]: last; dx[0]: step, dx[1
 const uint kBox = 2u;       // one colour, already textured
 const uint kSpan = 3u;      // one row; ref[0]: its pixels' first word
 const uint kClear = 4u;     // at[0]: colour, at[1]: which: colour 1, depth 2, stencil 4, at[2]: the stencil value; z[0]
+
+const uint kDisc = 5u;      // for samples: like a box, but only what is no further than f[2] from f[0], f[1]
 
 struct Item {
     uint kind, state;

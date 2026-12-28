@@ -5,6 +5,7 @@
 // host's graphics card (venice_gpu.h).
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <bitset>
 #include <functional>
@@ -31,8 +32,8 @@ struct VeniceTexels {
 struct VeniceSample {
     static constexpr unsigned kMost = 16;
     u32 color = 0;
-    float depth = 1;
-    u8 stencil = 0;
+    float depth = 0;
+    u32 stencil = 0;
 };
 
 struct VenicePlanes {
@@ -51,7 +52,7 @@ struct VenicePlanes {
     std::map<u32, std::shared_ptr<const VeniceTexels>> textures;  // by address; bit 20 is the bank
 
     // With the host's graphics card the newest pixels can be there. Before rows (from the top, y2 exclusive) of a plane
-    // are read or written here: 0 and 1 the colour buffers, 2 depth, 3 stencil.
+    // are read or written here: 0 and 1 the colour buffers, 2 depth, 3 stencil, 4 the samples.
     void host(unsigned plane, int y1, int y2, bool write) const {
         if (!gpu) return;
         for (int c = y1 / kChunk; c * kChunk < y2; ++c) gpu->host(plane, static_cast<unsigned>(c), write);
@@ -273,7 +274,10 @@ private:
     std::span<VeniceSample> samples_of(std::size_t pixel) { return {&planes_->samples[pixel * planes_->sample_room], samples_}; }
     // `depths`: of every sample, if they differ
     void fragment(int x, int y, float z, const float* color, float fog, u32 samples = kAllSamples, const float* depths = nullptr);
-    bool tested(float z, float& depth, u8& stencil) const;  // the stencil and depth tests, and what they write
+    u32 part_of_samples(float value) const { return (1u << static_cast<unsigned>(std::clamp(value, 0.0f, 1.0f) * static_cast<float>(samples_) + 0.5f)) - 1; }
+    u32 masked_samples() const { return part_of_samples(s_.mask_value) ^ (s_.mask_inverted ? kAllSamples : 0); }
+    template <typename Stencil>
+    bool tested(float z, float& depth, Stencil& stencil) const;  // the stencil and depth tests, and what they write
     u32 mixed(const Vec& color, u32 pixel) const;           // what a pixel becomes
     void sampled(std::size_t at, u32 samples, Vec color, float z, const float* depths);
     void sampled_point(const Vertex& v, const Vec& color);
@@ -288,6 +292,7 @@ private:
     static constexpr u32 kFragments = ~0u;  // the planes that the state needs
     u32 card_planes() const;
     bool card_line(const Vertex& a, const Vertex& b, bool steep, int first, int last, int step, int width);
+    bool card_disc(const Vertex& v, float radius, const Vec& color, int x1, int y1, int x2, int y2);
     bool card_box(int x, int y, int size, float z, const Vec& color, float distance);
     bool card_clear(u32 mask, u32 color);
     void to_host(int y1, int y2, bool stencil = false);  // rows of the window that are drawn here

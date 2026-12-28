@@ -1094,11 +1094,12 @@ void VeniceGl::fragment(int x, int y, float z, const float* given, float distanc
     }
 }
 
-bool VeniceGl::tested(float z, float& depth, u8& stencil) const {
+template <typename Stencil>
+bool VeniceGl::tested(float z, float& depth, Stencil& stencil) const {
     z = std::clamp(z, 0.0f, 1.0f);
     const bool nearer = !s_.depth_test || compare(s_.depth_func, z, depth);
     if (s_.stencil_test) {
-        const u8 value = stencil;
+        const u8 value = static_cast<u8>(stencil);
         const bool pass = compare(s_.stencil_func, s_.stencil_ref & s_.stencil_mask & 0xFF, value & s_.stencil_mask & 0xFF);
         u8 next = value;
         switch (s_.stencil_ops[!pass ? 0 : !nearer ? 1 : 2]) {
@@ -1147,12 +1148,10 @@ u32 VeniceGl::mixed(const Vec& color, u32 pixel) const {
 
 // A fragment for some of a pixel's samples. The normal planes get the average colour at once, as the board has it.
 void VeniceGl::sampled(std::size_t at, u32 samples, Vec color, float z, const float* depths) {
-    const float count = static_cast<float>(samples_);
     if (s_.multisample) {
-        const auto part = [&](float value) { return (1u << static_cast<unsigned>(std::clamp(value, 0.0f, 1.0f) * count + 0.5f)) - 1; };
-        if (s_.alpha_to_mask) samples &= part(color[3]);
+        if (s_.alpha_to_mask) samples &= part_of_samples(color[3]);
         if (s_.alpha_to_one) color[3] = 1;
-        if (s_.sample_mask) samples &= part(s_.mask_value) ^ (s_.mask_inverted ? kAllSamples : 0);
+        if (s_.sample_mask) samples &= masked_samples();
     }
     const auto all = samples_of(at);
     std::array<u32, 4> sums;
@@ -1162,7 +1161,7 @@ void VeniceGl::sampled(std::size_t at, u32 samples, Vec color, float z, const fl
         if (samples >> i & 1 && tested(depths ? depths[i] : z, sample.depth, sample.stencil)) sample.color = mixed(color, sample.color);
         for (unsigned k = 0; k < 4; ++k) sums[k] += sample.color >> k * 8 & 0xFF;
     }
-    planes_->depth[at] = all[0].depth, planes_->stencil[at] = all[0].stencil;
+    planes_->depth[at] = all[0].depth, planes_->stencil[at] = static_cast<u8>(all[0].stencil);
     u32 average = 0;
     for (unsigned k = 0; k < 4; ++k) average |= sums[k] / samples_ << k * 8;
     for (unsigned t = 0; t < target_count_; ++t) (*targets_[t])[at] = average;
@@ -1173,6 +1172,7 @@ void VeniceGl::sample_window(unsigned count) {
     if (samples_ > planes_->sample_room) {  // (the windows that had some lose them; as with any new window, their programs draw again)
         planes_->sample_room = samples_;
         planes_->samples.assign(planes_->window.size() * samples_, {});
+        if (planes_->gpu) planes_->gpu->sample_room(samples_);
     }
     // The library's own places, which it does not always send
     static constexpr std::array<u32, 4> kFour{0x2F, 0x19, 0x0D, 0x3B};
@@ -1191,6 +1191,7 @@ void VeniceGl::sampled_point(const Vertex& v, const Vec& color) {
     const float radius = std::max(s_.point_size, 1.0f) / 2;
     const int x1 = static_cast<int>(std::floor(v.x - radius)), x2 = static_cast<int>(std::floor(v.x + radius));
     const int y1 = static_cast<int>(std::floor(v.y - radius)), y2 = static_cast<int>(std::floor(v.y + radius));
+    if (card_disc(v, radius, color, x1, y1, x2 + 1, y2 + 1)) return;
     to_host(y1, y2 + 1);
     for (int y = y1; y <= y2; ++y)
         for (int x = x1; x <= x2; ++x) {
@@ -1212,9 +1213,11 @@ void VeniceGl::sampled_line(const Vertex& a, const Vertex& b) {
         const float side = i == 0 || i == 3 ? across : -across;
         corners[i].x -= dy * side, corners[i].y += dx * side;
     }
-    const bool pattern = std::exchange(s_.stipple_polygons, false);
+    const bool pattern = std::exchange(s_.stipple_polygons, false);  // (not for lines)
+    card_stale_ |= pattern;
     for (unsigned i = 2; i < 4; ++i) triangle(corners[0], corners[i - 1], corners[i], 0, corners[0].color, corners[i - 1].color, corners[i].color);
     s_.stipple_polygons = pattern;
+    card_stale_ |= pattern;
 }
 
 void VeniceGl::clear(u32 mask) {

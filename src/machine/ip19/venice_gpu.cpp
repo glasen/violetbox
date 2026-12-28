@@ -28,6 +28,8 @@ constexpr VkDeviceSize kPixels = VkDeviceSize{gpu::kWidth} * gpu::kHeight;
 constexpr VkDeviceSize kChunkPixels = VkDeviceSize{gpu::kWidth} * VeniceGpu::kChunkRows, kChunkBytes = kChunkPixels * 4;
 constexpr VkDeviceSize kTexels = VkDeviceSize{1} << 24;  // twice what the largest board holds, for old ones to stay a while
 constexpr VkDeviceSize kBinBytes = kPixels / 64 * gpu::kBinWords * 4;
+constexpr VkDeviceSize kSampleBytes = sizeof(VeniceSample);
+static_assert(sizeof(VeniceSample) == gpu::kSampleWords * 4 && VeniceSample::kMost == gpu::kSamples);
 constexpr VkDeviceSize kLargeBytes = 2 * gpu::kItemWords * 4;
 constexpr u32 kSpanPixels = 1u << 15;  // to a batch
 
@@ -45,10 +47,11 @@ struct VeniceGpu::Card : VulkanCard {
         Buffer items, states, large, spans;
     };
     VkPipeline small, large, draw;
-    Buffer bins, colours, depth, stencil, windows, texels, down;
+    Buffer bins, colours, depth, stencil, windows, texels, samples, down;
+    VkDeviceSize room = 0;  // for samples, to a pixel
     std::array<Own, kSlots> own;  // by slot
 
-    Card() : VulkanCard(10, sizeof(gpu::Batch), kTexels * 4) {
+    Card() : VulkanCard(11, sizeof(gpu::Batch), kPixels * gpu::kSamples * kSampleBytes) {
         small = pipeline(kSmallCode), large = pipeline(kLargeCode), draw = pipeline(kDrawCode);
         bins = make(kBinBytes, kLocal, kLocal);
         colours = make(kPixels * 8, kLocal, kLocal);
@@ -62,13 +65,25 @@ struct VeniceGpu::Card : VulkanCard {
             o.states = make(gpu::kStates * sizeof(gpu::State), kMapped | kLocal, kMapped);
             o.large = make(kLargeBytes, kMapped | kLocal, kMapped);
             o.spans = make(VkDeviceSize{kSpanPixels} * gpu::kSpanWords * 4, kMapped | kLocal, kMapped);
+        }
+        make_samples(0);
+    }
+    void make_samples(unsigned wanted) {
+        for (unsigned i = 0; i < kSlots; ++i) wait(slot(i));
+        drop(samples);
+        room = wanted;
+        samples = make(std::max<VkDeviceSize>(kPixels * room * kSampleBytes, 4), kLocal, kLocal);
+        for (unsigned i = 0; i < kSlots; ++i) {
+            const Own& o = own[i];
             bind(slot(i), std::array{o.items.buffer, o.states.buffer, bins.buffer, o.large.buffer, colours.buffer, depth.buffer,
-                                     stencil.buffer, windows.buffer, texels.buffer, o.spans.buffer});
+                                     stencil.buffer, windows.buffer, texels.buffer, o.spans.buffer, samples.buffer});
         }
     }
     Own& mine() { return own[next()]; }
 
+    VkDeviceSize chunk_bytes(unsigned plane) const { return plane == 4 ? kChunkPixels * room * kSampleBytes : kChunkBytes; }
     std::pair<VkBuffer, VkDeviceSize> place(unsigned plane, unsigned chunk) const {
+        if (plane == 4) return {samples.buffer, chunk * chunk_bytes(4)};
         const VkBuffer b = plane < 2 ? colours.buffer : plane == 2 ? depth.buffer : stencil.buffer;
         return {b, ((plane == 1 ? kPixels : 0) + chunk * kChunkPixels) * 4};
     }
@@ -187,7 +202,7 @@ void VeniceGpu::flush() {
         };
         for (const auto& [plane, chunk] : up_) {
             const auto [buffer, at] = card.place(plane, chunk);
-            take(buffer, at, kChunkBytes);
+            take(buffer, at, card.chunk_bytes(plane));
         }
         for (unsigned c = 0; c < kChunks; ++c)
             if (windows_[c]) take(card.windows.buffer, c * kChunkPixels, kChunkPixels);
@@ -200,6 +215,7 @@ void VeniceGpu::flush() {
             const std::size_t first = chunk * kChunkPixels;
             if (plane < 2) put(&planes_.color[plane][first], kChunkBytes);
             else if (plane == 2) put(&planes_.depth[first], kChunkBytes);
+            else if (plane == 4) put(&planes_.samples[first * card.room], card.chunk_bytes(4));
             else {
                 std::array<u32, kChunkPixels> wide;
                 std::copy_n(&planes_.stencil[first], kChunkPixels, wide.begin());
@@ -214,6 +230,7 @@ void VeniceGpu::flush() {
         b.tx0 = x0_ >> 3, b.ty0 = y0_ >> 3;
         b.ntx = (x1_ >> 3) - b.tx0 + 1, b.nty = (y1_ >> 3) - b.ty0 + 1;
         b.items = count_;
+        b.sample_room = static_cast<u32>(card.room);
         for (u32 w = 0; w < gpu::kItemWords; ++w)
             if (large_[gpu::kItemWords + w]) large_[b.big_words++] = w;
         std::memcpy(own.large.map, large_.data(), sizeof large_);
@@ -257,11 +274,15 @@ void VeniceGpu::fetch(const std::vector<std::pair<unsigned, unsigned>>& chunks) 
     if (failed_) return;
     try {
         Card& card = *card_;
-        card.grow(card.down, chunks.size() * kChunkBytes, true);  // (nothing uses it: every copy back is waited for)
+        VkDeviceSize size = 0;
+        for (const auto& [plane, c] : chunks) size += card.chunk_bytes(plane);
+        card.grow(card.down, size, true);  // (nothing uses it: every copy back is waited for)
         card.wait(card.submit([&](VkCommandBuffer c) {
-            for (std::size_t i = 0; i < chunks.size(); ++i) {
-                const auto [buffer, at] = card.place(chunks[i].first, chunks[i].second);
-                const VkBufferCopy copy{at, i * kChunkBytes, kChunkBytes};
+            VkDeviceSize to = 0;
+            for (const auto& [plane, chunk] : chunks) {
+                const auto [buffer, at] = card.place(plane, chunk);
+                const VkBufferCopy copy{at, to, card.chunk_bytes(plane)};
+                to += copy.size;
                 vkCmdCopyBuffer(c, buffer, card.down.buffer, 1, &copy);
             }
         }));
@@ -270,9 +291,22 @@ void VeniceGpu::fetch(const std::vector<std::pair<unsigned, unsigned>>& chunks) 
             const std::size_t first = chunk * kChunkPixels;
             if (plane < 2) std::memcpy(&planes_.color[plane][first], from, kChunkBytes);
             else if (plane == 2) std::memcpy(&planes_.depth[first], from, kChunkBytes);
+            else if (plane == 4) std::memcpy(&planes_.samples[first * card.room], from, card.chunk_bytes(4));
             else for (std::size_t i = 0; i < kChunkPixels; ++i) planes_.stencil[first + i] = from[i * 4];
-            from += kChunkBytes;
+            from += card.chunk_bytes(plane);
         }
+    } catch (const VulkanError&) {
+        failed_ = true;
+    }
+}
+
+void VeniceGpu::sample_room(unsigned room) {
+    flush();
+    copies_[4].fill(Copy::Same);
+    if (failed_) return;
+    try {
+        card_->make_samples(room);
+        card_->submit([&](VkCommandBuffer c) { vkCmdFillBuffer(c, card_->samples.buffer, 0, VK_WHOLE_SIZE, 0); });
     } catch (const VulkanError&) {
         failed_ = true;
     }
@@ -305,6 +339,7 @@ void VeniceGpu::add(const gpu::Item&, u32, double) {}
 void VeniceGpu::flush() {}
 void VeniceGpu::fetch(unsigned, unsigned) {}
 void VeniceGpu::fetch(const std::vector<std::pair<unsigned, unsigned>>&) {}
+void VeniceGpu::sample_room(unsigned) {}
 void VeniceGpu::windows_changing(unsigned) {}
 void VeniceGpu::restart() {}
 

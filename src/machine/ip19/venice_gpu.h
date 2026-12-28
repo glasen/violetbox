@@ -32,7 +32,7 @@ struct VeniceTexels;
 
 class VeniceGpu {
 public:
-    static constexpr unsigned kChunkRows = 16, kChunks = gpu::kHeight / kChunkRows, kPlanes = 4;
+    static constexpr unsigned kChunkRows = 16, kChunks = gpu::kHeight / kChunkRows, kPlanes = 5;
 
     // Null, with the reason in `error`, if there is no card that can do it or this program was built without Vulkan.
     static std::unique_ptr<VeniceGpu> create(VenicePlanes& planes, std::string& error);
@@ -57,6 +57,7 @@ public:
     void flush();
 
     // ---- the planes ----
+    void sample_room(unsigned room);  // that VenicePlanes::samples now has to a pixel; what was there is gone
     void host(unsigned plane, unsigned chunk, bool write) {
         Copy& c = copies_[plane][chunk];
         if (c == Copy::Card) fetch(plane, chunk);

@@ -14,6 +14,7 @@ layout(std430, binding = 6) buffer Stencils { uint stencil[]; };
 layout(std430, binding = 7) readonly buffer Windows { uint window[]; };
 layout(std430, binding = 8) readonly buffer Texels { uint texels[]; };
 layout(std430, binding = 9) readonly buffer Spans { float span[]; };
+layout(std430, binding = 10) buffer Samples { uint samples[]; };
 
 uint s;  // the item's state, its flags, and the item
 uint fl;
@@ -23,6 +24,8 @@ uint n;
 uint pixel[2];
 float pixel_depth;
 uint pixel_stencil;
+uint first_sample;  // of the pixel, in `samples`
+uint unresolved = 0;  // samples that the pixel does not show yet: how many, and in which colour buffers (<< 8)
 
 bool on(uint f) { return (fl & f) != 0; }
 
@@ -191,10 +194,10 @@ uint logic(uint op, uint a, uint d) {
 }
 
 // The depth and stencil tests, and what they write; whether the fragment lives
-bool tested(float z) {
-    bool nearer = !on(kDepthTest) || compare(st[s].depth_func, z, pixel_depth);
+bool tested(float z, inout float depth_there, inout uint stencil_there) {
+    bool nearer = !on(kDepthTest) || compare(st[s].depth_func, z, depth_there);
     if (on(kStencil)) {
-        uint value = pixel_stencil, next = value, mask = st[s].st_mask & 0xFF;
+        uint value = stencil_there, next = value, mask = st[s].st_mask & 0xFF;
         bool pass = compare(st[s].st_func, float(st[s].st_ref & mask), float(value & mask));
         switch (st[s].st_ops[!pass ? 0 : !nearer ? 1 : 2]) {
             case 0: next = 0; break;
@@ -203,10 +206,10 @@ bool tested(float z) {
             case 0x1E03: next = value == 0 ? 0 : value - 1; break;
             case 0x150A: next = ~value & 0xFF; break;
         }
-        pixel_stencil = ((value & ~st[s].st_write) | (next & st[s].st_write)) & 0xFF;
+        stencil_there = ((value & ~st[s].st_write) | (next & st[s].st_write)) & 0xFF;
         if (!pass) return false;
     }
-    if (nearer && on(kDepthTest) && on(kDepthWrite)) pixel_depth = z;
+    if (nearer && on(kDepthTest) && on(kDepthWrite)) depth_there = z;
     return nearer;
 }
 
@@ -221,28 +224,77 @@ vec4 fogged(vec4 c, float distance) {
     return vec4(o, c.a);
 }
 
-void write(vec4 c) {
-    uint mask = st[s].mask, index = uint(int(c.r)) & 0xFFF, plain = pack(c);
-    if (on(kBlend) && !on(kIndex)) c = clamp(c, 0.0, 1.0);
-    for (uint t = 0; t < 2; ++t) {
-        if ((st[s].targets >> t & 1) == 0) continue;
-        uint old = pixel[t], o;
-        if (on(kIndex)) o = on(kLogic) ? logic(st[s].logic_op, index, old) & 0xFFF : index;
-        else if (on(kBlend)) {
-            vec4 d = unpack(old);
-            vec4 a = factor(st[s].blend_src, c, d), b = factor(st[s].blend_dst, c, d);
-            precise vec4 r;
-            switch (st[s].blend_eq) {
-                case 0x8007: r = min(c, d); break;
-                case 0x8008: r = max(c, d); break;
-                case 0x800A: r = c * a - d * b; break;
-                case 0x800B: r = d * b - c * a; break;
-                default: r = c * a + d * b; break;
-            }
-            o = pack(r);
-        } else o = on(kLogic) ? logic(st[s].logic_op, plain, old) : plain;
-        pixel[t] = (old & ~mask) | (o & mask);
+uint mixed(vec4 c, uint old) {
+    uint o, mask = st[s].mask;
+    if (on(kIndex)) {
+        uint index = uint(int(c.r)) & 0xFFF;
+        o = on(kLogic) ? logic(st[s].logic_op, index, old) & 0xFFF : index;
+    } else if (on(kBlend)) {
+        c = clamp(c, 0.0, 1.0);
+        vec4 d = unpack(old);
+        vec4 a = factor(st[s].blend_src, c, d), b = factor(st[s].blend_dst, c, d);
+        precise vec4 r;
+        switch (st[s].blend_eq) {
+            case 0x8007: r = min(c, d); break;
+            case 0x8008: r = max(c, d); break;
+            case 0x800A: r = c * a - d * b; break;
+            case 0x800B: r = d * b - c * a; break;
+            default: r = c * a + d * b; break;
+        }
+        o = pack(r);
+    } else o = on(kLogic) ? logic(st[s].logic_op, pack(c), old) : pack(c);
+    return (old & ~mask) | (o & mask);
+}
+
+// ---- samples ----
+
+// The pixel shows the average of its samples, and has the first one's depth and stencil.
+void resolve() {
+    if (unresolved == 0) return;
+    uint count = unresolved & 0xFF;
+    uvec4 sum = uvec4(count / 2);
+    for (uint i = 0; i < count; ++i) {
+        uint c = samples[first_sample + i * kSampleWords];
+        sum += uvec4(c & 0xFF, c >> 8 & 0xFF, c >> 16 & 0xFF, c >> 24);
     }
+    sum /= count;
+    for (uint t = 0; t < 2; ++t)
+        if ((unresolved >> (8 + t) & 1) != 0) pixel[t] = sum.x | sum.y << 8 | sum.z << 16 | sum.w << 24;
+    pixel_depth = uintBitsToFloat(samples[first_sample + 1]), pixel_stencil = samples[first_sample + 2];
+    unresolved = 0;
+}
+
+uint part_of_samples(float value) {
+    precise float v = clamp(value, 0.0, 1.0) * float(st[s].samples) + 0.5;
+    return (1u << uint(v)) - 1;
+}
+
+ivec3 beside(uint i) {
+    return (ivec3(item[n].dx[0], item[n].dx[1], item[n].dx[2]) * st[s].sample_x[i] - ivec3(item[n].dy[0], item[n].dy[1], item[n].dy[2]) * st[s].sample_y[i]) / 16;
+}
+
+float depth_at(ivec3 e) {
+    precise float u = float(e.y) * item[n].scale, v = float(e.z) * item[n].scale;
+    precise float z = item[n].z[0] + item[n].z[1] * u + item[n].z[2] * v + item[n].offset;
+    return z;
+}
+
+void write_samples(vec4 c, float z, ivec3 e, uint cover) {
+    bool several = on(kMultisample), triangle = item[n].kind == kTriangle;
+    if (several) {
+        if (on(kAlphaToMask)) cover &= part_of_samples(c.a);
+        if (on(kAlphaToOne)) c.a = 1;
+    }
+    cover &= st[s].sample_mask;
+    for (uint i = 0; i < st[s].samples; ++i) {
+        if ((cover >> i & 1) == 0) continue;
+        uint k = first_sample + i * kSampleWords, there = samples[k + 2];
+        float d = uintBitsToFloat(samples[k + 1]);
+        bool lives = tested(several && triangle ? clamp(depth_at(e + beside(i)), 0.0, 1.0) : z, d, there);
+        samples[k + 1] = floatBitsToUint(d), samples[k + 2] = there;
+        if (lives) samples[k] = mixed(c, samples[k]);
+    }
+    unresolved = st[s].samples | st[s].targets << 8;
 }
 
 // ---- the kinds of item ----
@@ -250,6 +302,8 @@ void write(vec4 c) {
 struct Fragment {
     vec4 c;
     float z, distance;
+    ivec3 e;     // a triangle's edges
+    uint cover;  // which samples
     vec3 t;  // where in the texture, and its texels to a pixel
     float rho;
     bool textured;
@@ -258,17 +312,24 @@ struct Fragment {
 vec4 colour_at(uint k) { return vec4(item[n].c[k], item[n].c[k + 1], item[n].c[k + 2], item[n].c[k + 3]); }
 vec4 tex_at(uint k) { return vec4(item[n].tex[k], item[n].tex[k + 1], item[n].tex[k + 2], item[n].tex[k + 3]); }
 
-bool triangle(ivec2 p, ivec2 q, out Fragment f) {
+bool triangle(ivec2 p, ivec2 q, inout Fragment f) {
     int x = p.x - item[n].xa, y = p.y - item[n].ya;
     ivec3 e = ivec3(item[n].at[0], item[n].at[1], item[n].at[2]) + ivec3(item[n].dx[0], item[n].dx[1], item[n].dx[2]) * x +
               ivec3(item[n].dy[0], item[n].dy[1], item[n].dy[2]) * y;
-    if ((e.x | e.y | e.z) < 0) return false;
+    if (on(kMultisample)) {
+        f.cover = 0;
+        for (uint i = 0; i < st[s].samples; ++i) {
+            ivec3 there = e + beside(i);
+            if ((there.x | there.y | there.z) >= 0) f.cover |= 1u << i;
+        }
+        if (f.cover == 0) return false;
+    } else if ((e.x | e.y | e.z) < 0) return false;
+    f.e = e;
     if (on(kStipple) && (st[s].stipple[q.y & 31] >> (31 - (q.x & 31)) & 1) == 0) return false;
     precise float u = float(e.y) * item[n].scale, v = float(e.z) * item[n].scale;
-    precise float z = item[n].z[0] + item[n].z[1] * u + item[n].z[2] * v + item[n].offset;
     precise vec4 c = colour_at(0) + (colour_at(4) * u + colour_at(8) * v);
     precise float d = item[n].eye[0] + item[n].eye[1] * u + item[n].eye[2] * v;
-    f.c = c, f.z = z, f.distance = abs(d), f.textured = on(kTex);
+    f.c = c, f.z = depth_at(e), f.distance = abs(d), f.textured = on(kTex);
     if (f.textured) {
         float dx = float(q.x * 16 + 8 - item[n].ref[0]) / 16, dy = float(q.y * 16 + 8 - item[n].ref[1]) / 16;
         vec4 along = tex_at(4), up = tex_at(8);
@@ -288,7 +349,7 @@ vec3 line_texture(float t) {
     return vec3(div(v.x, v.w), div(v.y, v.w), div(v.z, v.w));
 }
 
-bool line(ivec2 q, out Fragment f) {
+bool line(ivec2 q, inout Fragment f) {
     bool steep = item[n].dx[2] != 0;
     int along = steep ? q.y : q.x, other = steep ? q.x : q.y, count = (along - item[n].at[0]) * item[n].dx[0], width = item[n].dx[1];
     if (count < 0 || count >= (item[n].at[1] - item[n].at[0]) * item[n].dx[0]) return false;
@@ -317,7 +378,10 @@ void draw_item(ivec2 p) {
     ivec2 q = ivec2(p.x - st[s].ox, st[s].oy - p.y);
     uint at = uint(p.y) * kWidth + uint(p.x);
     if ((window[at >> 2] >> ((at & 3) * 8) & 0xFF) != st[s].window) return;
+    // What is drawn otherwise, or into another buffer, meets a finished pixel.
+    if (unresolved != 0 && (item[n].kind == kClear || unresolved != (st[s].samples | st[s].targets << 8))) resolve();
     Fragment f;
+    f.cover = ~0u, f.e = ivec3(0);
     switch (item[n].kind) {
         case kTriangle: if (!triangle(p, q, f)) return; break;
         case kLine: if (!line(q, f)) return; break;
@@ -327,6 +391,17 @@ void draw_item(ivec2 p) {
             f.c = vec4(span[k], span[k + 1], span[k + 2], span[k + 3]), f.z = span[k + 4], f.distance = span[k + 5], f.textured = false;
             break;
         }
+        case kDisc: {
+            f.cover = 0;
+            for (uint i = 0; i < st[s].samples; ++i) {
+                precise float dx = float(q.x * 16 + 8 + st[s].sample_x[i]) / 16 - item[n].f[0], dy = float(q.y * 16 + 8 + st[s].sample_y[i]) / 16 - item[n].f[1];
+                precise float far = dx * dx + dy * dy, reach = item[n].f[2] * item[n].f[2];
+                if (far <= reach) f.cover |= 1u << i;
+            }
+            if (f.cover == 0) return;
+            f.c = colour_at(0), f.z = item[n].z[0], f.distance = item[n].eye[0], f.textured = false;
+            break;
+        }
         default: {
             uint which = uint(item[n].at[1]);
             if ((which & 1) != 0)
@@ -334,16 +409,28 @@ void draw_item(ivec2 p) {
                     if ((st[s].targets >> t & 1) != 0) pixel[t] = (pixel[t] & ~st[s].mask) | (uint(item[n].at[0]) & st[s].mask);
             if ((which & 2) != 0) pixel_depth = item[n].z[0];
             if ((which & 4) != 0) pixel_stencil = ((pixel_stencil & ~st[s].st_write) | (uint(item[n].at[2]) & st[s].st_write)) & 0xFF;
+            for (uint i = 0; i < st[s].samples; ++i) {
+                uint k = first_sample + i * kSampleWords;
+                if ((which & 1) != 0) samples[k] = (samples[k] & ~st[s].mask) | (uint(item[n].at[0]) & st[s].mask);
+                if ((which & 2) != 0) samples[k + 1] = floatBitsToUint(item[n].z[0]);
+                if ((which & 4) != 0) samples[k + 2] = ((samples[k + 2] & ~st[s].st_write) | (uint(item[n].at[2]) & st[s].st_write)) & 0xFF;
+            }
             return;
         }
     }
     float z = clamp(f.z, 0.0, 1.0);
     // The texture has no say in the tests unless its alpha can drop the fragment first.
-    if (!on(kAlphaTest) && !tested(z)) return;
+    bool several = st[s].samples != 0;  // (then each is tested for itself, at the end)
+    if (!several && !on(kAlphaTest) && !tested(z, pixel_depth, pixel_stencil)) return;
     if (f.textured) f.c = textured(f.c, f.t, f.rho);
     if (on(kFog)) f.c = fogged(f.c, f.distance);
-    if (on(kAlphaTest) && (!compare(st[s].alpha_func, f.c.a, st[s].alpha_ref) || !tested(z))) return;
-    write(f.c);
+    if (on(kAlphaTest) && (!compare(st[s].alpha_func, f.c.a, st[s].alpha_ref) || (!several && !tested(z, pixel_depth, pixel_stencil)))) return;
+    if (several) {
+        write_samples(f.c, z, f.e, f.cover);
+        return;
+    }
+    for (uint t = 0; t < 2; ++t)
+        if ((st[s].targets >> t & 1) != 0) pixel[t] = mixed(f.c, pixel[t]);
 }
 
 void main() {
@@ -355,6 +442,7 @@ void main() {
     pixel[0] = colour[at], pixel[1] = colour[kPlane + at], pixel_depth = depth[at], pixel_stencil = stencil[at];
     uint first = pixel[0], second = pixel[1], old_stencil = pixel_stencil;
     float old_depth = pixel_depth;
+    first_sample = at * batch.sample_room * kSampleWords;
     for (; words != 0; words &= words - 1) {
         uint w = uint(findLSB(words));
         for (uint m = bins[bin + 1 + w]; m != 0; m &= m - 1) {
@@ -362,6 +450,7 @@ void main() {
             draw_item(p);
         }
     }
+    resolve();
     if (pixel[0] != first) colour[at] = pixel[0];
     if (pixel[1] != second) colour[kPlane + at] = pixel[1];
     if (pixel_depth != old_depth) depth[at] = pixel_depth;

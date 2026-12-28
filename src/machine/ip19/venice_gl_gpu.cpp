@@ -41,11 +41,14 @@ VeniceGpu* VeniceGl::card() {
         SG_LOG(Error, "venice", "the graphics card (%s) stopped answering: drawing on the processor from here on", planes_->gpu->device().c_str());
         planes_->gpu.reset();
     }
-    return samples_ ? nullptr : planes_->gpu.get();  // (it knows nothing of samples)
+    return planes_->gpu.get();
 }
 
 // What a fragment can need or change
-u32 VeniceGl::card_planes() const { return card_state_.targets | (s_.depth_test ? 4u : 0) | (s_.stencil_test ? 8u : 0); }
+u32 VeniceGl::card_planes() const {
+    if (samples_) return card_state_.targets | 4 | 8 | 16;
+    return card_state_.targets | (s_.depth_test ? 4u : 0) | (s_.stencil_test ? 8u : 0);
+}
 
 bool VeniceGl::card_state(VeniceGpu& gpu) {
     target_changed();
@@ -69,6 +72,12 @@ bool VeniceGl::card_state(VeniceGpu& gpu) {
     o.fog_mode = s_.fog_mode, o.fog_density = s_.fog_density, o.fog_start = s_.fog_start, o.fog_end = s_.fog_end;
     std::copy_n(s_.fog_color.begin(), 3, o.fog_colour);
     if (s_.stipple_polygons) std::copy(s_.polygon_pattern.begin(), s_.polygon_pattern.end(), o.stipple);
+    o.samples = samples_, o.sample_mask = kAllSamples;
+    if (sampling()) {
+        on(true, gpu::kMultisample), on(s_.alpha_to_mask, gpu::kAlphaToMask), on(s_.alpha_to_one, gpu::kAlphaToOne);
+        if (s_.sample_mask) o.sample_mask = masked_samples();
+        for (u32 i = 0; i < samples_; ++i) o.sample_x[i] = s_.sample_at[i][0], o.sample_y[i] = s_.sample_at[i][1];
+    }
     card_usable_ = true;
     if (textured()) {
         const auto& t = texture_;
@@ -114,7 +123,7 @@ bool VeniceGl::card_add(gpu::Item& item, int x1, int y1, int x2, int y2, u32 pla
     item.xa = card_state_.ox + x1, item.xb = card_state_.ox + x2 - 1;
     item.ya = card_state_.oy - (y2 - 1), item.yb = card_state_.oy - y1;
     if (span) std::memcpy(gpu->span(span, item.ref[0]), span_.data(), span_.size() * sizeof(float));
-    gpu->add(item, planes, work);
+    gpu->add(item, planes, work * std::max(1u, samples_));
     return true;
 }
 
@@ -155,6 +164,15 @@ bool VeniceGl::card_box(int x, int y, int size, float z, const Vec& color, float
     return card_add(t, x, y, x + size, y + size, kFragments, static_cast<double>(size) * size);
 }
 
+bool VeniceGl::card_disc(const Vertex& v, float radius, const Vec& color, int x1, int y1, int x2, int y2) {
+    gpu::Item t{};
+    t.kind = gpu::kDisc;
+    std::copy(color.begin(), color.end(), t.c);
+    t.z[0] = v.z, t.eye[0] = std::abs(v.eye[2]);
+    t.f[0] = v.x, t.f[1] = v.y, t.f[2] = radius;
+    return card_add(t, x1, y1, x2, y2, kFragments, static_cast<double>(x2 - x1) * (y2 - y1));
+}
+
 bool VeniceGl::card_clear(u32 mask, u32 color) {
     VeniceGpu* const gpu = card();
     if (!gpu || !card_state(*gpu)) return false;
@@ -163,7 +181,7 @@ bool VeniceGl::card_clear(u32 mask, u32 color) {
     const u32 which = (mask & 0x4000 ? 1u : 0) | ((mask & 0x100) && s_.depth_write ? 2u : 0) | (mask & 0x400 ? 4u : 0);
     t.at[0] = static_cast<int>(color), t.at[1] = static_cast<int>(which), t.at[2] = static_cast<int>(s_.clear_stencil);
     t.z[0] = s_.clear_depth;
-    const u32 planes = (which & 1 ? card_state_.targets : 0) | (which & 2 ? 4u : 0) | (which & 4 ? 8u : 0);
+    const u32 planes = samples_ ? kFragments : (which & 1 ? card_state_.targets : 0) | (which & 2 ? 4u : 0) | (which & 4 ? 8u : 0);
     return card_add(t, x1_, y1_, x2_, y2_, planes, static_cast<double>(std::max(0, x2_ - x1_)) * std::max(0, y2_ - y1_));
 }
 
@@ -173,8 +191,9 @@ void VeniceGl::to_host(int y1, int y2, bool stencil) {
     if (y1 >= y2) return;
     const int top = VenicePlanes::kHeight - (window_y_ + y2), bottom = VenicePlanes::kHeight - (window_y_ + y1);
     for (unsigned t = 0; t < target_count_; ++t) planes_->host(targets_[t] == &planes_->color[1], top, bottom, true);
-    if (s_.depth_test) planes_->host(2, top, bottom, true);
-    if (s_.stencil_test || stencil) planes_->host(3, top, bottom, true);
+    if (samples_) planes_->host(4, top, bottom, true);
+    if (s_.depth_test || samples_) planes_->host(2, top, bottom, true);
+    if (s_.stencil_test || stencil || samples_) planes_->host(3, top, bottom, true);
 }
 
 bool VeniceGl::spans_begin() {

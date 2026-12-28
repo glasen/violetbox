@@ -12,9 +12,12 @@ layout(std430, binding = 3) readonly buffer Large { uint large_word[kItemWords];
 bool touches(uint i, int x, int y) {
     if (x > item[i].xb || x + 7 < item[i].xa || y > item[i].yb || y + 7 < item[i].ya) return false;
     if (item[i].kind == kTriangle) {
+        bool beside = (st[item[i].state].flags & kMultisample) != 0;  // samples are up to half a pixel from the centre
         for (int e = 0; e < 3; ++e) {
             int dx = item[i].dx[e], dy = item[i].dy[e];
-            if (item[i].at[e] + dx * (x - item[i].xa) + dy * (y - item[i].ya) + 7 * (max(dx, 0) + max(dy, 0)) < 0) return false;
+            int most = item[i].at[e] + dx * (x - item[i].xa) + dy * (y - item[i].ya) + 7 * (max(dx, 0) + max(dy, 0));
+            if (beside) most += (abs(dx) + abs(dy)) / 2;
+            if (most < 0) return false;
         }
     } else if (item[i].kind == kLine) {
         // The line's middle where the tile begins and ends, along the line
