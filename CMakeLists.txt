@@ -193,20 +193,16 @@ target_compile_definitions(violetbox PRIVATE SG_VERSION="${SG_VERSION}")
 add_library(sg_window STATIC
   src/app/sdl_io.cpp
   src/app/qt/emulation.cpp
-  src/app/qt/irix_style.cpp
   src/app/qt/main_window.cpp
   src/app/qt/pointer_steering.cpp
   src/app/qt/screen_widget.cpp
   src/app/qt/settings_dialog.cpp
   src/app/qt/terminal_window_qt.cpp
-  src/app/qt/window_frame.cpp
   src/app/qt/emulation.h
-  src/app/qt/irix_style.h
   src/app/qt/main_window.h
   src/app/qt/screen_widget.h
   src/app/qt/settings_dialog.h
   src/app/qt/terminal_window_qt.h
-  src/app/qt/window_frame.h
 )
 set_target_properties(sg_window PROPERTIES AUTOMOC ON)
 # (icon.png is icon.svg at 256 x 256.)

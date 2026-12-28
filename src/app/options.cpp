@@ -124,7 +124,6 @@ std::string help_text() {
            "  --timing MODE       realtime (default), max (disk and network at full speed),\n"
            "                      cycle (reproducible) or free (no waiting)\n"
            "  --audio MODE        on (default), off or record (also record from this computer)\n"
-           "  --look STYLE        irix (default) or native: how the window is drawn\n"
            "  --headless          no window: the serial ports use this terminal\n"
            "  --screenshot FILE   save the screen as a PPM picture at the end\n"
            "  --log LEVEL         error, warn, info, debug or trace, on this terminal\n"
@@ -205,7 +204,7 @@ bool parse_options(const std::vector<std::string>& args, Options& o, std::string
         const auto same = [&](const auto& e) { return a == e.flag; };
         const auto setting = std::find_if(std::begin(kSettings), std::end(kSettings), same);
         static const std::vector<std::string> kOthers = {"--settings", "--cpu",   "--graphics", "--forward", "--share",
-                                                         "--audio",    "--look",  "--screenshot", "--debug"};
+                                                         "--audio",    "--screenshot", "--debug"};
         if (setting == std::end(kSettings) && std::find(kOthers.begin(), kOthers.end(), a) == kOthers.end()) {
             error = "unknown option " + a + " (--help lists the options)";
             return false;
@@ -215,8 +214,7 @@ bool parse_options(const std::vector<std::string>& args, Options& o, std::string
             return false;
         }
         std::string v = args[++i];
-        // How the window looks and what it prints say nothing about a machine.
-        if (a != "--look" && a != "--log") o.machine_given = true;
+        if (a != "--log") o.machine_given = true;
         bool ok = true;
         if (setting != std::end(kSettings)) {
             ok = set_option(s, setting->key, v, error);
@@ -251,8 +249,6 @@ bool parse_options(const std::vector<std::string>& args, Options& o, std::string
             ok = v == "on" || v == "off" || v == "record";
             s.audio = v != "off";
             s.audio_in = v == "record";
-        } else if (a == "--look") {
-            ok = set_option(s, "look", v, error);
         } else if (a == "--screenshot") {
             o.screenshot = v;
         } else if (a == "--debug") {

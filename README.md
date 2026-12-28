@@ -241,7 +241,6 @@ what that machine can be fitted with and whether its PROM is there):
 | `--settings FILE` | start from a settings file saved by the window |
 | `--timing realtime\|cycle\|max\|free` | how guest time relates to host time (see below) |
 | `--audio on\|off\|record` | play the machine's audio (default), do not, or also let it record from the host's audio input |
-| `--look irix\|native` | how the window is drawn: as the IRIX desktop drew its windows (default), or as this computer's other windows |
 | `--headless` | no window: both serial ports use the terminal |
 | `--screenshot FILE` | save the screen as a PPM picture at the end |
 | `--log LEVEL` | `error`, `warn`, `info`, `debug` or `trace`; the messages stay on the terminal |
@@ -331,10 +330,9 @@ a second instead.
   one (IntelliMouse, with buttons 4 and 5 as the side buttons); IRIX's driver
   does not, and the settings can send the wheel to it as the Up and Down arrow
   keys or Page Up and Page Down instead.
-- **Look:** the window is drawn as the IRIX desktop drew its windows, frame
-  included. A double click on the menu button at the upper left closes it, as
-  it did there. `--look native` or *Settings*, *Performance* gives it the look
-  of this computer's other windows, from the next start.
+- **Look:** the desktop's own. On GNOME that takes Qt's GTK plugin
+  (`qt6-gtk-platformtheme` on Debian and Ubuntu); without it Qt shows its plain
+  style and its own file dialogs.
 - **Keys kept by the window:** Ctrl+Alt+P (power button), Ctrl+Alt+E (next disc), Ctrl+Alt+F (full screen).
 - **Keyboard:** keys are sent by position as a PS/2 keyboard would send
   them, including the numeric keypad and the UK keys `#~` and `\|`; IRIX's

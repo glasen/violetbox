@@ -408,13 +408,6 @@ QWidget* SettingsDialog::performance_page() {
     for (const char* l : {"error", "warn", "info", "debug", "trace"}) log_->addItem(l, QString(l));
     select(log_, str(edit_.log));
     form->addRow("Messages in the log", log_);
-    look_ = new QComboBox;
-    look_->addItem("As on IRIX", "irix");
-    look_->addItem("As this computer's other windows", "native");
-    look_->setToolTip("Takes effect when Violetbox is next started");
-    select(look_, str(edit_.look));
-    form->addRow("Look of the window", look_);
-    form->addRow(QString(), hint("A new look appears when Violetbox is next started."));
     return page;
 }
 
@@ -477,7 +470,6 @@ bool SettingsDialog::read(QString& error) {
     edit_.quick_scsi_scan = scsi_->isChecked();
     edit_.jit = jit_->isChecked();
     edit_.block_cache = cache_->isChecked();
-    edit_.look = look_->currentData().toString().toStdString();
     edit_.log = log_->currentData().toString().toStdString();
     edit_.audio = audio_->isChecked();
     edit_.audio_in = audio_in_->isChecked();

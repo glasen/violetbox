@@ -426,7 +426,6 @@ bool set_option(Settings& s, const std::string& key, const std::string& v, std::
     else if (key == "audio") ok = parse_bool(v, s.audio);
     else if (key == "audio_in") ok = parse_bool(v, s.audio_in);
     else if (key == "wheel_keys") ok = (v == "off" || v == "arrows" || v == "pages") && (s.wheel_keys = v, true);
-    else if (key == "look") ok = (v == "irix" || v == "native") && (s.look = v, true);
     else if (key == "log") ok = (v == "trace" || v == "debug" || v == "info" || v == "warn" || v == "error") && (s.log = v, true);
     else {
         error = "unknown setting \"" + key + "\"";
@@ -510,7 +509,7 @@ bool save_settings(const std::string& path, const Settings& s, std::string& erro
         f << "timing=" << timing_name(s.timing) << "\nidle_skip=" << (s.idle_skip ? 1 : 0) << "\nquick_scsi_scan=" << (s.quick_scsi_scan ? 1 : 0)
           << "\nblock_cache=" << (s.block_cache ? 1 : 0) << "\njit=" << (s.jit ? 1 : 0) << "\naudio=" << (s.audio ? 1 : 0)
           << "\naudio_in=" << (s.audio_in ? 1 : 0) << "\nlog=" << s.log
-          << "\nwheel_keys=" << s.wheel_keys << "\nlook=" << s.look << "\n";
+          << "\nwheel_keys=" << s.wheel_keys << "\n";
         if (!f) {
             error = "cannot write " + tmp;
             return false;

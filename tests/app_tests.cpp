@@ -116,9 +116,6 @@ TEST(settings_round_trip_and_validation) {
     CHECK(app::set_option(s, "jit", "0", error));
     CHECK(app::set_option(s, "wheel_keys", "arrows", error));
     CHECK(!app::set_option(s, "wheel_keys", "1", error));
-    CHECK_STR(s.look, std::string("irix"));  // the default
-    CHECK(app::set_option(s, "look", "native", error));
-    CHECK(!app::set_option(s, "look", "motif", error));
     CHECK(app::set_option(s, "console", "serial", error));
     CHECK(!app::set_option(s, "console", "d", error));
     CHECK(s.quick_scsi_scan);  // the default
@@ -147,7 +144,6 @@ TEST(settings_round_trip_and_validation) {
     CHECK(loaded.timing == Pacer::Mode::Cycle);
     CHECK(!loaded.jit);
     CHECK_STR(loaded.wheel_keys, std::string("arrows"));
-    CHECK_STR(loaded.look, std::string("native"));
     CHECK_STR(loaded.console, std::string("serial"));
     CHECK(!loaded.quick_scsi_scan);
     CHECK(loaded.gpu_draws());
@@ -475,7 +471,7 @@ TEST(options_describe_a_machine) {
     app::Options o;
     CHECK(parse({}, o));
     CHECK(!o.machine_given);
-    CHECK(parse({"--look", "native", "--log", "info"}, o));  // the window only: nothing to power on
+    CHECK(parse({"--log", "info"}, o));  // the messages only: nothing to power on
     CHECK(!o.machine_given && o.foreground);
     CHECK(parse({"--machine", "indigo2-impact", "--cpu", "r4400sc-2mb@250", "--graphics", "high-impact,gpu", "--roms", "some/roms"}, o));
     CHECK(o.machine_given && !o.headless);
