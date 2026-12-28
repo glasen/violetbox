@@ -100,7 +100,8 @@ std::string help_text() {
            "  --cpu MODEL[@MHZ]   processor, e.g. r4400sc@200 (default: the machine's usual one)\n"
            "  --ram MB            memory (default 64; onyx: 128)\n"
            "  --graphics BOARD    graphics board, or none; BOARD,gpu lets this\n"
-           "                      computer's graphics card draw 3D (IMPACT boards, re2)\n"
+           "                      computer's graphics card draw 3D, BOARD,cpu the processor\n"
+           "                      (default: the card for re2, the processor for IMPACT)\n"
            "  --roms DIR          folder with all ROM files, under any names; the one the machine\n"
            "                      needs is found by its contents\n"
            "                      (default: ./roms, else roms in the SiliconGhostImproved folder)\n"
@@ -227,9 +228,9 @@ bool parse_options(const std::vector<std::string>& args, Options& o, std::string
                 mhz_given = true;
             }
         } else if (a == "--graphics") {
-            const bool gpu = strip(v, ",gpu");
+            const bool gpu = strip(v, ",gpu"), cpu = !gpu && strip(v, ",cpu");
             ok = set_option(s, "graphics", v, error);
-            if (gpu) s.graphics_gpu = true;
+            if (gpu || cpu) s.graphics_gpu = gpu;
             graphics_given = true;
         } else if (a == "--forward") {
             ok = set_option(s, "hostfwd", !v.empty() && v[0] >= '0' && v[0] <= '9' ? "tcp:" + v : v, error);

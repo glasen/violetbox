@@ -7,6 +7,8 @@
 #include <stdexcept>
 #include <utility>
 
+#include "core/log.h"
+
 namespace sg::ip19 {
 
 namespace {
@@ -109,6 +111,7 @@ void Venice::add_context() {
 
 bool Venice::use_gpu(std::string& error) {
     raster_.planes_gl.gpu = VeniceGpu::create(raster_.planes_gl, error);
+    if (raster_.planes_gl.gpu) SG_LOG(Info, "venice", "drawing on the graphics card: %s", raster_.planes_gl.gpu->device().c_str());
     return raster_.planes_gl.gpu != nullptr;
 }
 

@@ -85,7 +85,10 @@ struct Settings {
     bool graphics = true;  // a graphics board fitted
     std::string graphics_board = "xl24";  // a GraphicsModel id
     int graphics_rev = -1;  // its board revision, 0-7; -1 for the usual one
-    bool graphics_gpu = false;  // drawing on the host's graphics card: IMPACT's GL, RealityEngine2
+    // Drawing on the host's graphics card: IMPACT's GL, RealityEngine2. Empty: as the board has it, which is on for RealityEngine2.
+    std::optional<bool> graphics_gpu;
+    bool gpu_usual() const { return graphics_board == "re2"; }
+    bool gpu_draws() const { return graphics_gpu.value_or(gpu_usual()); }
     // Where the PROM puts its console, written to NVRAM at power-on (see
     // IndyConfig::console): "graphics", "serial", or empty to leave it.
     std::string console;

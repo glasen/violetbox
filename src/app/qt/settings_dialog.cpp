@@ -102,8 +102,10 @@ QWidget* SettingsDialog::machine_page() {
     graphics_gpu_ = new QCheckBox("Draw 3D graphics on this computer's graphics card");
     graphics_gpu_->setToolTip("With Vulkan. A colour may differ by a step here and there from what\n"
                               "the processor draws. Without a suitable card the processor draws as before.");
-    graphics_gpu_->setChecked(edit_.graphics_gpu);
-    connect(graphics_gpu_, &QCheckBox::toggled, this, [this](bool on) { edit_.graphics_gpu = on; });
+    connect(graphics_gpu_, &QCheckBox::clicked, this, [this](bool on) {
+        edit_.graphics_gpu.reset();
+        if (on != edit_.gpu_usual()) edit_.graphics_gpu = on;
+    });
     form->addRow(QString(), graphics_gpu_);
     console_ = new QComboBox;
     console_->addItem("As the NVRAM has it", "");
@@ -167,6 +169,7 @@ void SettingsDialog::fill_machine() {
     for (const char* id : platform.graphics) graphics_->addItem(find_graphics_model(id)->label, QString(id));
     select(graphics_, str(edit_.graphics_board));
     graphics_gpu_->setVisible(is_impact(edit_.graphics_board) || edit_.graphics_board == "re2");
+    graphics_gpu_->setChecked(edit_.gpu_draws());
     show_prom();
 }
 
