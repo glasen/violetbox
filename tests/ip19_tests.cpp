@@ -7,6 +7,7 @@
 
 #include "core/scheduler.h"
 #include "machine/ip19/enet.h"
+#include "machine/ip19/keyboard.h"
 #include "machine/ip19/venice.h"
 #include "mem/bus.h"
 #include "net/net_backend.h"
@@ -277,7 +278,8 @@ TEST(ip19_venice_copies_and_images) {
     b.context(3, 0);
     b.send(0x114, {5, 8});
     b.send(0x028, {5, 2, 110, 1024 - 212, 4, 0, 0, 0, 8, 0, 0, 0, 4, 0, 0, 0});
-    b.data({0x01020304, 0x05000000, 0x11121314, 0x15000000});
+    b.send(0x1C0, {2, 0x01020304, 0x05000000, 0x300, 0});  // in two parts, with words for the FCG after the first
+    b.data({0x11121314, 0x15000000});
     CHECK(b.row(109, 210, 7) == Pixels({0, 1, 2, 3, 4, 5, 0}));
     CHECK(b.row(109, 211, 7) == Pixels({0, 0x11, 0x12, 0x13, 0x14, 0x15, 0}));
     b.send(0x122, {5, 2, 110, 1024 - 212, 111, 1024 - 213, 1, 4});  // overlaps itself
@@ -317,4 +319,52 @@ TEST(ip19_venice_picture) {
     b.venice.raster().compose(picture);
     CHECK_EQ(picture.at(200 * 1280 + 100), 0xFF8040u);
     CHECK_EQ(picture.at(200 * 1280 + 101), 0u);
+    // The overlay hides it, until it is cleared again.
+    b.send(0x05B, {0x28, 0x10, 2});
+    b.send(0x0D1, {0x11});
+    b.data({0xFFu << 2});
+    for (const u32 v : {1u, 0u, 1u}) {
+        b.send(0x12D, {2, ~0u, v, 0, 3, 0, 0x18, 100, 200, 0, 0, 0, 0, 0, 0xC0000, 0, 3, 0x20, 0,
+                       0, std::bit_cast<u32>(1280.0f), std::bit_cast<u32>(1024.0f), 0, 0, 0, 0, 0});
+        b.send(0x111, {2});
+        b.send(0x19D, {100, 200, 101, 201});
+        b.venice.raster().compose(picture);
+        CHECK_EQ(picture.at(200 * 1280 + 100), v ? 0x0000FFu : 0xFF8040u);
+    }
+    b.send(0x11F, {0xF8, 0, 0, 0, 1279, 1023});
+    b.venice.raster().compose(picture);
+    CHECK_EQ(picture.at(200 * 1280 + 100), 0xFF8040u);
+}
+
+TEST(ip19_keyboard_and_mouse) {
+    u64 now = 0;
+    Scheduler sched;
+    sched.set_clock([&] { return now; });
+    std::vector<u32> keys, mouse;
+    ip19::Keyboard kb(sched, 1e6, [&](u8 b) { keys.push_back(b); return true; }, [&](u8 b) { mouse.push_back(b); return true; });
+    const auto pass = [&](u64 us) {
+        for (const u64 end = now + us; now < end; now += 1000) sched.run_due(now);
+    };
+    kb.control(0x10);  // which keyboard?
+    kb.key(10, true);
+    kb.key(10, false);
+    pass(20'000);
+    CHECK(keys == Pixels({110}));  // 600 baud: one character takes 18 ms
+    pass(80'000);
+    CHECK(keys == Pixels({110, 0, 10, 10 | 0x80}));
+    kb.repeat(10);  // not switched on
+    kb.control(0x80);
+    kb.repeat(10);
+    kb.repeat(ip19::Keyboard::kLeftShift);  // never
+    pass(80'000);
+    CHECK_EQ(keys.size(), 5u);
+
+    kb.move(-300, -2);
+    pass(100'000);
+    CHECK(mouse == Pixels({0x87, 0x88, 0xFE, 0x88, 0, 0x87, 0xC4, 0, 0, 0}));
+    mouse.clear();
+    kb.button(0, true);
+    kb.button(0, false);
+    pass(100'000);
+    CHECK(mouse == Pixels({0x83, 0, 0, 0, 0, 0x87, 0, 0, 0, 0}));
 }

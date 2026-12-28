@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "machine/ip19/venice.h"
 
+#include <algorithm>
 #include <cstdio>
 
 namespace sg::ip19 {
@@ -10,6 +11,7 @@ namespace {
 constexpr u32 kSequence = 0x8010, kOdmaCount = 0x9000, kInterruptTarget = 0x9800, kVideoInterrupt = 0x98A0,
               kMailTaken = 0x9900, kScanControl = 0xA800, kScanData = 0xA808, kScanMode = 0xA810, kScanStatus = 0xA818;
 constexpr u32 kVideo = 0x800000;  // in the large window: the video board's 16-bit registers, one per doubleword
+constexpr int kFirstPixel = 330;  // of a line, as the cursor counts (1280x1024 at 60 Hz)
 constexpr u32 kDisplayChain = 4, kDisplayId = 0x01808057;
 }  // namespace
 
@@ -136,6 +138,7 @@ void Venice::command(u32 cmd, const std::vector<u32>& words) {
             mail_.push_back({words[0], words[1], words[2]});
             notify();
             break;
+        case 0x080: case 0x0C0: case 0x140: break;  // the course of a transfer
         case 0x382:
             if (words.size() == 3) return_area_ = words[1];
             break;
@@ -147,7 +150,8 @@ void Venice::command(u32 cmd, const std::vector<u32>& words) {
         case 0x308: regs_[kOdmaCount] = words[0]; break;
         case 0x3D2: sequence_ = words[0]; break;
         case 0x1C0:
-            if (words.size() > 1) raster_.data(std::span(words).subspan(1));
+            // (words for the FCG itself, about a transfer that follows, can stand after the data)
+            if (words.size() > 1) raster_.data(std::span(words).subspan(1, std::min<std::size_t>(words[0], words.size() - 1)));
             break;
         default:
             if (!raster_.command(cmd, words) && on_trace) on_trace("venice: unknown command");
@@ -217,7 +221,7 @@ bool Venice::window_write(u32 off, unsigned size, u64 v) {
     regs_[off] = v;
     if (off >= kVideo + 0x1138 && off <= kVideo + 0x1150) {  // the cursor: x low, x high, y low, y high, each byte twice
         const auto at = [&](u32 reg) { return static_cast<int>(static_cast<s16>((regs_[kVideo + reg + 8] & 0xFF) << 8 | (regs_[kVideo + reg] & 0xFF))); };
-        raster_.move_cursor(at(0x1138), at(0x1148));
+        raster_.move_cursor(at(0x1138) - kFirstPixel, at(0x1148));
     }
     return true;
 }

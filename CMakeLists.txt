@@ -62,6 +62,7 @@ add_library(sg_emu STATIC
   src/machine/ip19/enet.cpp
   src/machine/ip19/ip19.cpp
   src/machine/ip19/s1.cpp
+  src/machine/ip19/keyboard.cpp
   src/machine/ip19/venice.cpp
   src/machine/ip19/venice_raster.cpp
   src/machine/ip22/hal2.cpp
@@ -159,6 +160,9 @@ if(SG_WITH_SDL3)
       src/app/terminal_window.cpp
     )
     target_compile_definitions(siliconghost PRIVATE SG_HAVE_SDL3=1)
+    target_sources(sg_ip19 PRIVATE src/machine/ip19/window.cpp)
+    target_compile_definitions(sg_ip19 PRIVATE SG_HAVE_SDL3=1)
+    target_link_libraries(sg_ip19 PRIVATE SDL3::SDL3)
     target_link_libraries(siliconghost PRIVATE sg_imgui SDL3::SDL3)
 
     if(APPLE)

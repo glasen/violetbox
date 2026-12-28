@@ -11,6 +11,7 @@ namespace sg::ip19 {
 namespace {
 constexpr int high(u32 v) { return static_cast<s16>(v >> 16); }
 constexpr int low(u32 v) { return static_cast<s16>(v); }
+constexpr u32 kOverlayMode = 0x28;  // the overlay's entry in the window modes
 constexpr int kW = VeniceRaster::kWidth, kH = VeniceRaster::kHeight;
 
 // The X protocol's sixteen ways to combine source and destination.
@@ -40,13 +41,13 @@ VeniceRaster::Box VeniceRaster::Box::cut(const Box& b) const {
     return {std::max(x1, b.x1), std::max(y1, b.y1), std::min(x2, b.x2), std::min(y2, b.y2)};
 }
 
-VeniceRaster::VeniceRaster() : color_(kWidth * kHeight), window_id_(kWidth * kHeight), map_(0x10000), contexts_(512), stipples_(1024) {
+VeniceRaster::VeniceRaster() : color_(kWidth * kHeight), overlay_(kWidth * kHeight), window_id_(kWidth * kHeight), map_(0x10000), contexts_(512), stipples_(1024) {
     for (u32 i = 0; i < 1024; ++i) gamma_[i] = (i >> 2) * 0x010101;
 }
 
 void VeniceRaster::put(int x, int y, u32 source) {
     if (x < limits_.x1 || x >= limits_.x2 || y < limits_.y1 || y >= limits_.y2) return;
-    u32& d = color_[static_cast<u32>(y * kW + x)];
+    u32& d = planes()[static_cast<u32>(y * kW + x)];
     d = (d & ~ctx_.plane_mask) | (combine(ctx_.function, source, d) & ctx_.plane_mask);
 }
 
@@ -61,7 +62,7 @@ void VeniceRaster::fill(Box b) {
     b = b.cut(limits_);
     if (b.x1 >= b.x2) return;
     if (ctx_.fill < 2 && ctx_.function == 3 && ctx_.plane_mask == ~0u) {
-        for (int y = b.y1; y < b.y2; ++y) std::fill_n(&color_[static_cast<u32>(y * kW + b.x1)], b.x2 - b.x1, ctx_.fg);
+        for (int y = b.y1; y < b.y2; ++y) std::fill_n(&planes()[static_cast<u32>(y * kW + b.x1)], b.x2 - b.x1, ctx_.fg);
         return;
     }
     for (int y = b.y1; y < b.y2; ++y)
@@ -96,7 +97,7 @@ void VeniceRaster::arc(int x, int y, int w, int h, bool filled) {
 void VeniceRaster::copy(int w, int h, int sx, int sy, int dx, int dy) {
     if (w <= 0 || h <= 0 || sx < 0 || sy < 0 || sx + w > kW || sy + h > kH) return;
     std::vector<u32> box(static_cast<u32>(w * h));
-    for (int y = 0; y < h; ++y) std::copy_n(&color_[static_cast<u32>((sy + y) * kW + sx)], w, &box[static_cast<u32>(y * w)]);
+    for (int y = 0; y < h; ++y) std::copy_n(&planes()[static_cast<u32>((sy + y) * kW + sx)], w, &box[static_cast<u32>(y * w)]);
     for (int y = 0; y < h; ++y)
         for (int x = 0; x < w; ++x) put(dx + x, dy + y, box[static_cast<u32>(y * w + x)]);
 }
@@ -164,13 +165,14 @@ std::vector<u32> VeniceRaster::read_back(std::span<const u32> w) const {
         for (u32 x = 0; x < width; ++x) {
             const int px = left + static_cast<int>(x), py = top + static_cast<int>(y);
             if (px < 0 || py < 0 || px >= kW || py >= kH) continue;
-            const u32 bit = x * depth, v = color_[static_cast<u32>(py * kW + px)];
+            const u32 bit = x * depth, v = planes()[static_cast<u32>(py * kW + px)];
             out[y * row + bit / 32] |= (depth == 32 ? v : v & ((1u << depth) - 1)) << (32 - depth - bit % 32);
         }
     return out;
 }
 
 void VeniceRaster::data(std::span<const u32> words) {
+    ++changes_;
     switch (sink_) {
         case Sink::ColorMap:
             for (const u32 w : words) map_[at_++ & 0xFFFF] = w;
@@ -199,6 +201,7 @@ void VeniceRaster::data(std::span<const u32> words) {
 }
 
 bool VeniceRaster::command(u32 cmd, std::span<const u32> w) {
+    ++changes_;
     const auto n = w.size();
     const auto s = [&](std::size_t i) { return static_cast<int>(w[i]); };
     switch (cmd) {
@@ -211,6 +214,7 @@ bool VeniceRaster::command(u32 cmd, std::span<const u32> w) {
             // Edges in the pipeline's coordinates, themselves outside the window; y upwards from the bottom.
             const auto f = [&](std::size_t i) { return static_cast<int>(std::bit_cast<float>(w[i])); };
             c.clip = {f(19) ? f(19) + 1 : 0, kH - f(21), f(20), f(22) ? kH - 1 - f(22) : kH};
+            c.overlay = w[17] & 0x20;
             contexts_[w[0] & 511] = c;
             return true;
         }
@@ -312,7 +316,7 @@ bool VeniceRaster::command(u32 cmd, std::span<const u32> w) {
             if (n < 6) return false;
             copy(s(0), s(1), s(2), kH - s(3) - s(1), s(4), kH - s(5) - s(1));
             return true;
-        case 0x180: return true;
+        case 0x180: case 0x190: case 0x1FF: return true;
 
         // Colour maps, window modes, cursor
         case 0x0D1: case 0x130:
@@ -328,12 +332,16 @@ bool VeniceRaster::command(u32 cmd, std::span<const u32> w) {
             if (n < 3) return false;
             modes_[w[0] & 63] = {w[1], w[2]};
             return true;
-        case 0x11F: {
-            if (n < 6 || w[0] != 1) return false;
+        case 0x11F: {  // a box in the planes named by the first word
+            if (n < 6) return false;
             const Box b = Box{s(2), s(3), s(4) + 1, s(5) + 1}.cut(Box{});
-            for (int y = b.y1; y < b.y2 && b.x1 < b.x2; ++y)
-                std::fill_n(&window_id_[static_cast<u32>(y * kW + b.x1)], b.x2 - b.x1, static_cast<u8>(w[1] & 63));
-            return true;
+            const auto fill = [&](auto& planes) {
+                for (int y = b.y1; y < b.y2 && b.x1 < b.x2; ++y)
+                    std::fill_n(&planes[static_cast<u32>(y * kW + b.x1)], b.x2 - b.x1, static_cast<std::decay_t<decltype(planes[0])>>(w[1] & 63));
+            };
+            if (w[0] == 1) fill(window_id_);
+            else if (w[0] == 0xF8) fill(overlay_);
+            return true;  // the others: clipping by window
         }
         case 0x136:
             at_ = w[0] * 2;  // in units of 8 words
@@ -350,8 +358,9 @@ void VeniceRaster::compose(std::vector<u32>& out) const {
         return (gamma_[r] >> 16 & 255) << 16 | (gamma_[g] >> 8 & 255) << 8 | (gamma_[b] & 255);
     };
     for (u32 i = 0; i < out.size(); ++i) {
-        const auto [base, depth] = modes_[window_id_[i]];
-        const u32 v = color_[i];
+        const bool over = overlay_[i] & 3;
+        const auto [base, depth] = modes_[over ? kOverlayMode : window_id_[i]];
+        const u32 v = over ? overlay_[i] : color_[i];
         if (depth == 0 || depth > 12) out[i] = shown((v & 255) * 1023 / 255, (v >> 8 & 255) * 1023 / 255, (v >> 16 & 255) * 1023 / 255);
         else {
             const u32 c = map_[(base + (v & ((1u << depth) - 1))) & 0xFFFF];

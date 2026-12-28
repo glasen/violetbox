@@ -6,6 +6,10 @@
 //           [--net]     (Ethernet behind a NAT on the host: the machine is 10.0.2.15, the host 10.0.2.2)
 //           [--forward HOSTPORT:PORT]   (a TCP port of the host leads to the machine; repeatable)
 //           [--graphics [--picture FILE]]   (a RealityEngine2 on the IO4; its picture at the end, as PPM)
+//           [--window]   (shows the picture and takes keyboard and mouse; needs --graphics)
+//           [--at SECONDS ACTION]   (repeatable, in order, by the machine's clock. Actions: "type TEXT",
+//                                    "move RIGHT DOWN", "press N", "release N", "click N" (0 left, 1 middle, 2 right),
+//                                    "picture FILE")
 //           [--stdin]   (what arrives on stdin is typed at the console)
 // The console goes to stdout; the CPU board's port (marked CC only in --trace)
 // too, as the machine uses it until the IO4 works. Front panel messages and
@@ -13,17 +17,23 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdio>
+#include <chrono>
 #include <cstring>
+#include <deque>
 #include <fstream>
 #include <iterator>
 #include <map>
 #include <memory>
+#include <sstream>
+#include <thread>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "machine/ip19/ip19.h"
+#include "machine/ip19/window.h"
 #include "net/slirp_backend.h"
 
 namespace {
@@ -44,13 +54,46 @@ std::string unescape(const char* s) {
     return out;
 }
 
+// Types a character on the machine's US keyboard.
+void type(sg::ip19::Keyboard& kb, char c) {
+    // The keys' characters, without and with Shift, and their codes
+    static constexpr char kPlain[] = "abcdefghijklmnopqrstuvwxyz1234567890-=[]\\;'`,./ \r\t\x1b\b";
+    static constexpr char kShifted[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ!@#$%^&*()_+{}|:\"~<>?";
+    static constexpr sg::u8 kCodes[] = {10, 35, 27, 17, 16, 18, 25, 26, 39, 33, 34, 41, 43, 36, 40, 47, 9,  23, 11, 24, 32, 28, 15, 20, 31, 19,
+                                        7,  13, 14, 21, 22, 29, 30, 37, 38, 45, 46, 53, 48, 55, 56, 42, 49, 54, 44, 51, 52, 82, 50, 8,  6,  60};
+    if (!c) return;
+    const char* at = std::strchr(kPlain, c);
+    const char* shifted = at ? nullptr : std::strchr(kShifted, c);
+    if (!at && !shifted) return;
+    const sg::u8 code = kCodes[at ? at - kPlain : shifted - kShifted];
+    if (shifted) kb.key(sg::ip19::Keyboard::kLeftShift, true);
+    kb.key(code, true);
+    kb.key(code, false);
+    if (shifted) kb.key(sg::ip19::Keyboard::kLeftShift, false);
+}
+
+void act(sg::ip19::Machine& machine, const std::string& action, const std::function<void(const std::string&)>& save_picture) {
+    auto& kb = machine.keyboard();
+    const std::size_t space = action.find(' ');
+    const std::string what = action.substr(0, space), rest = space == std::string::npos ? "" : action.substr(space + 1);
+    std::istringstream numbers(rest);
+    if (what == "type") for (char c : rest) type(kb, c);
+    else if (what == "picture") save_picture(rest);
+    else if (int right = 0, down = 0; what == "move" && numbers >> right >> down) kb.move(right, -down);
+    else if (unsigned n = 0; numbers >> n && n < 3 && (what == "press" || what == "release" || what == "click")) {
+        if (what != "release") kb.button(n, true);
+        if (what != "press") kb.button(n, false);
+    } else throw std::runtime_error("cannot do: " + action);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) try {
     sg::ip19::Config config;
     std::string nvram_path, picture;
     double seconds = 60;
-    bool net = false;
+    bool net = false, window_wanted = false;
+    std::deque<std::pair<double, std::string>> actions;
     std::vector<sg::net::PortForward> forwards;
     bool trace = false, watching = false, typing = false;
     sg::u64 watch = 0;  // a word of RAM: report changes, with the code's rough place
@@ -81,6 +124,11 @@ int main(int argc, char** argv) try {
         else if (a == "--net") net = true;
         else if (a == "--graphics") config.graphics = true;
         else if (a == "--picture") picture = next();
+        else if (a == "--window") window_wanted = true;
+        else if (a == "--at") {
+            const double at = std::stod(next());
+            actions.emplace_back(at, unescape(next()));
+        }
         else if (a == "--forward") {
             const std::string f = next();
             const std::size_t colon = f.find(':');
@@ -114,7 +162,7 @@ int main(int argc, char** argv) try {
     machine.on_cc_uart = out;
     machine.on_serial = [&](unsigned duart, unsigned ch, sg::u8 b) {
         if (duart == 2 && ch == 0) out(b);
-        else if (trace && !b) std::fprintf(stderr, "[%8.3f] duart %u channel %u: %02x\n", static_cast<double>(machine.cpu().cycles()) / machine.kCpuHz, duart, ch, b);
+        else if (trace) std::fprintf(stderr, "[%8.3f] duart %u channel %u: %02x\n", static_cast<double>(machine.cpu().cycles()) / machine.kCpuHz, duart, ch, b);
     };
     const auto stamp = [&] { return static_cast<double>(machine.cpu().cycles()) / machine.kCpuHz; };
     machine.on_panel = [&](const std::string& s) {
@@ -133,10 +181,35 @@ int main(int argc, char** argv) try {
             if (++counts[s] <= 2) std::fprintf(stderr, "[%8.3f] %s\n", stamp(), s);
         };
     }
+    const auto save_picture = [&](const std::string& file) {
+        std::vector<sg::u32> pixels;
+        machine.raster().compose(pixels);
+        std::ofstream f(file, std::ios::binary);
+        f << "P6\n" << sg::ip19::VeniceRaster::kWidth << ' ' << sg::ip19::VeniceRaster::kHeight << "\n255\n";
+        for (const sg::u32 p : pixels) f.put(static_cast<char>(p >> 16)).put(static_cast<char>(p >> 8)).put(static_cast<char>(p));
+    };
+#ifdef SG_HAVE_SDL3
+    const auto window = window_wanted ? sg::ip19::open_window(machine) : nullptr;
+#else
+    if (window_wanted) throw std::runtime_error("built without SDL3: no window");
+#endif
+    auto wall = std::chrono::steady_clock::now();
     sg::u32 last = 0;
     if (typing) fcntl(0, F_SETFL, fcntl(0, F_GETFL) | O_NONBLOCK);
     while (stamp() < seconds && !machine.cpu().stop_requested()) {
         machine.run(watching ? 100 : static_cast<sg::u64>(machine.kCpuHz / 100));
+        while (!actions.empty() && actions.front().first <= stamp()) {
+            act(machine, actions.front().second, save_picture);
+            actions.pop_front();
+        }
+#ifdef SG_HAVE_SDL3
+        if (window) {
+            if (!window->update()) break;
+            // No faster than the clock on the wall; after falling behind, not faster either.
+            wall = std::max(wall + std::chrono::milliseconds(10), std::chrono::steady_clock::now() - std::chrono::milliseconds(50));
+            std::this_thread::sleep_until(wall);
+        }
+#endif
         if (char typed[256]; typing) {
             for (ssize_t n = read(0, typed, sizeof typed), i = 0; i < n; ++i) machine.serial_input(static_cast<sg::u8>(typed[i]));
             std::fflush(stdout);
@@ -161,13 +234,7 @@ int main(int argc, char** argv) try {
         std::ofstream f(nvram_path, std::ios::binary);
         f.write(reinterpret_cast<const char*>(machine.nvram().data()), static_cast<std::streamsize>(machine.nvram().size()));
     }
-    if (!picture.empty()) {
-        std::vector<sg::u32> pixels;
-        machine.raster().compose(pixels);
-        std::ofstream f(picture, std::ios::binary);
-        f << "P6\n" << sg::ip19::VeniceRaster::kWidth << ' ' << sg::ip19::VeniceRaster::kHeight << "\n255\n";
-        for (const sg::u32 p : pixels) f.put(static_cast<char>(p >> 16)).put(static_cast<char>(p >> 8)).put(static_cast<char>(p));
-    }
+    if (!picture.empty()) save_picture(picture);
     return step == script.size() ? 0 : 1;
 } catch (const std::exception& e) {
     std::fprintf(stderr, "sg_ip19: %s\n", e.what());

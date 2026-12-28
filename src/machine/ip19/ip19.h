@@ -2,7 +2,7 @@
 // Minimal Everest machine: one IP19 board with one R4400, one MC3 memory
 // board and one IO4 board with its EPC (serial ports, clock, NVRAM, flash,
 // Ethernet) and S1 (SCSI).
-// Serial console, SCSI disks and network; there is no graphics.
+// Serial console, SCSI disks and network; optionally RealityEngine2 with keyboard and mouse.
 #pragma once
 
 #include <array>
@@ -18,6 +18,7 @@
 #include "devices/scsi_disk.h"
 #include "devices/z85230.h"
 #include "machine/ip19/enet.h"
+#include "machine/ip19/keyboard.h"
 #include "machine/ip19/s1.h"
 #include "machine/ip19/venice.h"
 #include "mem/bus.h"
@@ -54,6 +55,7 @@ public:
     const std::vector<u8>& nvram() const { return nvram_; }
     u32 ram_word(u32 at) const { return u32{ram_[at]} << 24 | u32{ram_[at + 1]} << 16 | u32{ram_[at + 2]} << 8 | ram_[at + 3]; }
 
+    Keyboard& keyboard() { return keyboard_; }
     const VeniceRaster& raster() const { return venice_.raster(); }
 
     unsigned prom_fixes = 0;  // functions changed in the PROM's copy, see fix_large_window_code()
@@ -70,6 +72,7 @@ private:
     static constexpr unsigned kCpuSlot = 1, kMemSlot = 2, kIo4Slot = 3;
     static constexpr unsigned kEpcAdapter = 1, kS1Adapter = 4, kGraphicsAdapter = 5;
     static constexpr unsigned kConsoleDuart = 2, kConsoleChannel = 0;
+    static constexpr unsigned kKeyboardDuart = 0, kKeyboardChannel = 0, kMouseChannel = 1;
 
     struct Region final : Device {
         using Read = bool (Machine::*)(u32, unsigned, u64&);
@@ -99,6 +102,7 @@ private:
     bool epc_write(u32 off, u64 v);
     u8 rtc_read(unsigned reg);
     void bad_adapter();
+    bool to_input_port(unsigned channel, u8 b);
     void fix_large_window_code();
     void skip_cache_fills();
 
@@ -142,6 +146,7 @@ private:
     S1 s1_;
     Enet enet_;
     Venice venice_;
+    Keyboard keyboard_;
     std::vector<std::unique_ptr<ScsiDisk>> disks_;
     std::map<u32, u64> epc_regs_;
     u32 epc_status_ = 0, epc_mask_ = 0, epc_reset_ = 0;

@@ -86,7 +86,8 @@ Machine::Machine(const Config& config)
               Z85230(scheduler_, kCharCycles, kCpuHz / 3.672e6)},
       s1_(scheduler_, kCpuHz / 1e6, bus_, [this](u32 vector) { send_interrupt(vector); }),
       enet_(scheduler_, kCpuHz, bus_, [this](bool level) { set_epc_source(4, level); }),
-      venice_(scheduler_, kCpuHz, bus_, map_ram_, [this](u32 vector) { send_interrupt(vector); }) {
+      venice_(scheduler_, kCpuHz, bus_, map_ram_, [this](u32 vector) { send_interrupt(vector); }),
+      keyboard_(scheduler_, kCpuHz, [this](u8 b) { return to_input_port(kKeyboardChannel, b); }, [this](u8 b) { return to_input_port(kMouseChannel, b); }) {
     if (config_.cpu_prom.size() != 0x20000) throw std::invalid_argument("the IP19 PROM must be 128 KiB");
     nvram_.resize(4096);
     fix_large_window_code();
@@ -145,6 +146,7 @@ Machine::Machine(const Config& config)
     enet_.connect(config_.network);
     for (unsigned i = 0; i < 3; ++i) {
         duarts_[i].set_tx_sink([this, i](unsigned ch, u8 b) {
+            if (i == kKeyboardDuart && ch == kKeyboardChannel) keyboard_.control(b);
             if (on_serial) on_serial(i, ch, b);
         });
         duarts_[i].set_irq_callback([this, i](bool) {
@@ -195,6 +197,13 @@ void Machine::skip_cache_fills() {
         put_be(prom, r.at + 4, 4, 0x00001025);  // move $2, $zero
     }
     prom_cache_fills_skipped = true;
+}
+
+bool Machine::to_input_port(unsigned channel, u8 b) {
+    Z85230& d = duarts_[kKeyboardDuart];
+    if (!d.rx_enabled(channel)) return false;
+    d.receive(channel, b);
+    return true;
 }
 
 void Machine::run(u64 cycles) {

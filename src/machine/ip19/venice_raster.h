@@ -22,7 +22,9 @@ public:
     // Data for the last command that wants some: through command 1C0, or by DMA.
     void data(std::span<const u32> words);
     // The cursor's position on the screen (of its hot spot's glyph origin).
-    void move_cursor(int x, int y) { cursor_x_ = x; cursor_y_ = y; }
+    void move_cursor(int x, int y) { cursor_x_ = x; cursor_y_ = y; ++changes_; }
+    // Goes up whenever the picture may have changed.
+    u64 changes() const { return changes_; }
     // The picture as a monitor would show it, 0xRRGGBB.
     void compose(std::vector<u32>& out) const;
     // The contents of a box, for reading back: rows from the top, packed as images are.
@@ -37,6 +39,7 @@ private:
         u32 plane_mask = ~0u, fg = 0, bg = 0, function = 3, line_width = 0, fill = 0;
         int x = 0, y = 0;  // the window
         Box clip;
+        bool overlay = false;  // draws in the overlay planes
     };
     enum class Sink { None, ColorMap, Gamma, Cursor, Stipple, Text, Glyph, Bitmap, Image };
 
@@ -52,7 +55,10 @@ private:
     void image(std::span<const u32> words);
     void clip_changed() { limits_ = ctx_.clip.cut(extra_clip_).cut(Box{}); }
 
-    std::vector<u32> color_;
+    std::vector<u32>& planes() { return ctx_.overlay ? overlay_ : color_; }
+    const std::vector<u32>& planes() const { return ctx_.overlay ? overlay_ : color_; }
+
+    std::vector<u32> color_, overlay_;  // where the overlay is 0, the other planes show
     std::vector<u8> window_id_;
     std::vector<u32> map_;                    // colour maps, 10 bits each of red, green, blue
     std::array<u32, 1024> gamma_{};
@@ -77,6 +83,7 @@ private:
     std::vector<u32> waiting_;
     u32 arc_size_ = 0, arc_filled_ = 0;
 
+    u64 changes_ = 0;
     int cursor_x_ = -64, cursor_y_ = -64;
     std::array<u8, 32> glyph_rows_{};
     u32 glyph_ = 0;  // the cursor shown
