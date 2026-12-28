@@ -937,10 +937,10 @@ std::vector<u32> random_fp_program(u32 seed, unsigned length, u64 base, bool mip
 
 // The x86-64 recompiler checks FPU results with FMA where the host has it,
 // else with the host's exception flags: both are run.
-static void check_random_fpu_programs(bool mips4 = false) {
+static void check_random_fpu_programs(u32 first, bool mips4 = false) {  // a third of the 300 seeds, so that these can run side by side
     constexpr u64 kData = 0x10000, kBase = 0x1000;
     constexpr unsigned kLength = 400;
-    for (u32 seed = 1; seed <= 300; ++seed) {
+    for (u32 seed = first; seed < first + 100; ++seed) {
         const std::vector<u32> prog = random_fp_program(seed, kLength, kBase, mips4);
         auto run = [&](Engine engine) {
             Rig t(mips4 ? r5000_options() : R4000::Options{});
@@ -1223,19 +1223,19 @@ TEST(cpu_jit_fpu_rounding_and_conversions_match_interpreter) {
     }
 }
 
-TEST(cpu_block_cache_and_jit_match_interpreter_on_random_fpu_programs) {
-    check_random_fpu_programs();
+static void check_random_fpu_programs_both_ways(u32 first, bool mips4) {
+    check_random_fpu_programs(first, mips4);
     R4000::set_jit_fma(false);
-    check_random_fpu_programs();
+    check_random_fpu_programs(first, mips4);
     R4000::set_jit_fma(true);
 }
 
-TEST(cpu_block_cache_and_jit_match_interpreter_on_random_mips4_fpu_programs) {
-    check_random_fpu_programs(true);
-    R4000::set_jit_fma(false);
-    check_random_fpu_programs(true);
-    R4000::set_jit_fma(true);
-}
+TEST(cpu_block_cache_and_jit_match_interpreter_on_random_fpu_programs_1) { check_random_fpu_programs_both_ways(1, false); }
+TEST(cpu_block_cache_and_jit_match_interpreter_on_random_fpu_programs_2) { check_random_fpu_programs_both_ways(101, false); }
+TEST(cpu_block_cache_and_jit_match_interpreter_on_random_fpu_programs_3) { check_random_fpu_programs_both_ways(201, false); }
+TEST(cpu_block_cache_and_jit_match_interpreter_on_random_mips4_fpu_programs_1) { check_random_fpu_programs_both_ways(1, true); }
+TEST(cpu_block_cache_and_jit_match_interpreter_on_random_mips4_fpu_programs_2) { check_random_fpu_programs_both_ways(101, true); }
+TEST(cpu_block_cache_and_jit_match_interpreter_on_random_mips4_fpu_programs_3) { check_random_fpu_programs_both_ways(201, true); }
 
 // Each MIPS IV instruction the recompiler translates, both ways where it has
 // two outcomes, in a hot loop that stores what it did: the same in every
