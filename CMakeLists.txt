@@ -63,6 +63,7 @@ add_library(sg_emu STATIC
   src/machine/ip19/ip19.cpp
   src/machine/ip19/s1.cpp
   src/machine/ip19/keyboard.cpp
+  src/machine/ip19/roms.cpp
   src/machine/ip19/venice.cpp
   src/machine/ip19/venice_gl.cpp
   src/machine/ip19/venice_modes.cpp
@@ -131,7 +132,7 @@ if(WIN32)
   target_link_libraries(sg_app PRIVATE shell32 ole32)  # the Documents folder
 endif()
 
-# Boot test for the Everest IP19 board (Challenge, Onyx): serial console only.
+# The Everest IP19 machine (Challenge, Onyx)
 add_executable(sg_ip19 src/machine/ip19/main.cpp)
 target_link_libraries(sg_ip19 PRIVATE sg_emu sg_warnings)
 

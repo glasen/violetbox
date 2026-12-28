@@ -1,17 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// sg_ip19: boot test for the Everest IP19 board.
-//   sg_ip19 --prom FILE --flash FILE [--nvram FILE] [--seconds N] [--dip HEX]
-//           [--expect TEXT --send TEXT]... [--trace] [--no-jit]
-//           [--disk FILE] [--cdrom FILE]   (repeatable; ids 1, 2, ... on channel 0)
-//           [--net]     (Ethernet behind a NAT on the host: the machine is 10.0.2.15, the host 10.0.2.2)
-//           [--forward HOSTPORT:PORT]   (a TCP port of the host leads to the machine; repeatable)
-//           [--graphics [--picture FILE]]   (a RealityEngine2 on the IO4; its picture at the end, as PPM)
-//           [--board-rom FILE]   (the graphics board's own ROM, GE10prom.u; the IO4 PROM of IRIX 5.3 needs it)
-//           [--window]   (shows the picture and takes keyboard and mouse; needs --graphics)
-//           [--at SECONDS ACTION]   (repeatable, in order, by the machine's clock. Actions: "type TEXT",
-//                                    "move RIGHT DOWN", "press N", "release N", "click N" (0 left, 1 middle, 2 right),
-//                                    "picture FILE", "memory FILE")
-//           [--stdin]   (what arrives on stdin is typed at the console)
+// sg_ip19: the Everest IP19 machine (Challenge, Onyx) as a program of its own; usage() has the options.
 // The console goes to stdout; the CPU board's port (marked CC only in --trace)
 // too, as the machine uses it until the IO4 works. Front panel messages and
 // traces go to stderr.
@@ -34,6 +22,7 @@
 #include <vector>
 
 #include "machine/ip19/ip19.h"
+#include "machine/ip19/roms.h"
 #include "machine/ip19/window.h"
 #include "net/slirp_backend.h"
 
@@ -43,6 +32,12 @@ std::vector<sg::u8> load(const std::string& path) {
     std::ifstream f(path, std::ios::binary);
     if (!f) throw std::runtime_error("cannot read " + path);
     return {std::istreambuf_iterator<char>(f), {}};
+}
+
+// An option that is one thing or "none".
+bool choice(const std::string& option, const std::string& value, const std::string& wanted) {
+    if (value != wanted && value != "none") throw std::runtime_error(option + " is " + wanted + " or none, not " + value);
+    return value == wanted;
 }
 
 std::string unescape(const char* s) {
@@ -91,13 +86,35 @@ void act(sg::ip19::Machine& machine, const std::string& action, const std::funct
     } else throw std::runtime_error("cannot do: " + action);
 }
 
+constexpr char kUsage[] =
+    "sg_ip19: an SGI Onyx with one R4400 at 150 MHz and 128 MB\n"
+    "  --roms DIR          folder with all ROM files, under any names (default: roms). Needed: the IP19 PROM,\n"
+    "                      an IO4 PROM (io4prom.bin) and, for the one of IRIX 5.3, the graphics' GE10prom.u\n"
+    "  --io4-prom VERSION  which IO4 PROM, if there are several: 3.14 (IRIX 5.3), 4.21 (6.5.22); default: the newest\n"
+    "  --nvram FILE        the machine's settings memory, kept in this file\n"
+    "  --graphics BOARD    re2 (RealityEngine2, in a window) or none (the default: serial console here)\n"
+    "  --disk FILE         hard disk image; may be repeated\n"
+    "  --cdrom FILE        CD image; may be repeated (drives get the SCSI ids 1, 2, ... in this order)\n"
+    "  --net MODE          user (NAT: the machine is 10.0.2.15, this computer 10.0.2.2) or none (default)\n"
+    "  --forward [udp:]HOSTPORT:PORT   lead a port of this computer to the machine; may be repeated\n"
+    "  --headless          no window\n"
+    "  --screenshot FILE   save the screen as a PPM picture at the end\n"
+    "  --stdin             type what arrives on stdin at the serial console\n"
+    "For tests:\n"
+    "  --seconds N         stop after N seconds of the machine's time (default: 60, with a window never)\n"
+    "  --expect TEXT --send TEXT       wait for TEXT on the console, then type; may be repeated\n"
+    "  --at SECONDS ACTION             \"type TEXT\", \"move RIGHT DOWN\", \"press N\", \"release N\", \"click N\" (0 left,\n"
+    "                      1 middle, 2 right), \"picture FILE\", \"memory FILE\"; may be repeated, in order\n"
+    "  --debug LIST        trace, no-jit, dip=HEX (switches), watch=HEX (report changes of a word of RAM)\n";
+
 }  // namespace
 
 int main(int argc, char** argv) try {
     sg::ip19::Config config;
     std::string nvram_path, picture;
-    double seconds = 60;
-    bool net = false, window_wanted = false;
+    std::string rom_folder = "roms", io4_version;
+    double seconds = 0;
+    bool net = false, headless = false;
     std::deque<std::pair<double, std::string>> actions;
     std::vector<sg::net::PortForward> forwards;
     bool trace = false, watching = false, typing = false;
@@ -109,8 +126,12 @@ int main(int argc, char** argv) try {
             if (i + 1 >= argc) throw std::runtime_error(a + " needs a value");
             return argv[++i];
         };
-        if (a == "--prom") config.cpu_prom = load(next());
-        else if (a == "--flash") config.io4_flash = load(next());
+        if (a == "--help" || a == "-h") {
+            std::fputs(kUsage, stdout);
+            return 0;
+        }
+        if (a == "--roms") rom_folder = next();
+        else if (a == "--io4-prom") io4_version = next();
         else if (a == "--nvram") {
             nvram_path = next();
             if (std::ifstream(nvram_path)) config.nvram = load(nvram_path);
@@ -118,33 +139,49 @@ int main(int argc, char** argv) try {
         else if (a == "--disk" || a == "--cdrom")
             config.drives.push_back({0, static_cast<unsigned>(config.drives.size()) + 1,
                                      a == "--disk" ? sg::ScsiDisk::Kind::Disk : sg::ScsiDisk::Kind::CdRom, next()});
-        else if (a == "--dip") config.dip_switches = static_cast<sg::u16>(std::stoul(next(), nullptr, 16));
         else if (a == "--expect") script.emplace_back(next(), "");
         else if (a == "--send") {
             if (script.empty()) throw std::runtime_error("--send comes after --expect");
             script.back().second = unescape(next());
-        } else if (a == "--trace") trace = true;
-        else if (a == "--watch") watch = std::stoul(next(), nullptr, 16), watching = true;
+        } else if (a == "--debug") {
+            std::istringstream list(next());
+            for (std::string item; std::getline(list, item, ',');) {
+                if (item == "trace") trace = true;
+                else if (item == "no-jit") config.jit = false;
+                else if (item.starts_with("dip=")) config.dip_switches = static_cast<sg::u16>(std::stoul(item.substr(4), nullptr, 16));
+                else if (item.starts_with("watch=")) watch = std::stoul(item.substr(6), nullptr, 16), watching = true;
+                else throw std::runtime_error("--debug does not know " + item);
+            }
+        }
         else if (a == "--stdin") typing = true;
-        else if (a == "--net") net = true;
-        else if (a == "--graphics") config.graphics = true;
-        else if (a == "--board-rom") config.board_rom = load(next());
-        else if (a == "--picture") picture = next();
-        else if (a == "--window") window_wanted = true;
+        else if (a == "--net") net = choice(a, next(), "user");
+        else if (a == "--graphics") config.graphics = choice(a, next(), "re2");
+        else if (a == "--screenshot") picture = next();
+        else if (a == "--headless") headless = true;
         else if (a == "--at") {
             const double at = std::stod(next());
             actions.emplace_back(at, unescape(next()));
         }
         else if (a == "--forward") {
-            const std::string f = next();
+            std::string f = next();
+            const bool udp = f.starts_with("udp:");
+            if (udp || f.starts_with("tcp:")) f.erase(0, 4);
             const std::size_t colon = f.find(':');
-            if (colon == std::string::npos) throw std::runtime_error("--forward needs HOSTPORT:PORT");
-            forwards.push_back({false, static_cast<sg::u16>(std::stoul(f)), static_cast<sg::u16>(std::stoul(f.substr(colon + 1)))});
+            if (colon == std::string::npos) throw std::runtime_error("--forward needs [udp:]HOSTPORT:PORT");
+            forwards.push_back({udp, static_cast<sg::u16>(std::stoul(f)), static_cast<sg::u16>(std::stoul(f.substr(colon + 1)))});
             net = true;
         }
-        else if (a == "--no-jit") config.jit = false;
-        else throw std::runtime_error("unknown option " + a);
+        else throw std::runtime_error("unknown option " + a + " (--help lists the options)");
     }
+    sg::ip19::Roms roms = sg::ip19::find_roms(rom_folder, io4_version, config.graphics);
+    config.cpu_prom = std::move(roms.cpu_prom), config.io4_flash = std::move(roms.io4_flash), config.board_rom = std::move(roms.board_rom);
+#ifdef SG_HAVE_SDL3
+    const bool window_wanted = config.graphics && !headless;
+#else
+    const bool window_wanted = false;
+    if (config.graphics && !headless) std::fprintf(stderr, "built without SDL3: no window\n");
+#endif
+    if (seconds <= 0) seconds = window_wanted ? 1e9 : 60;
     std::unique_ptr<sg::net::NetBackend> network;
     if (std::string error; net) {
         network = sg::net::make_slirp_backend(forwards, error);
@@ -196,8 +233,6 @@ int main(int argc, char** argv) try {
     };
 #ifdef SG_HAVE_SDL3
     const auto window = window_wanted ? sg::ip19::open_window(machine) : nullptr;
-#else
-    if (window_wanted) throw std::runtime_error("built without SDL3: no window");
 #endif
     auto wall = std::chrono::steady_clock::now();
     sg::u32 last = 0;

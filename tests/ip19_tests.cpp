@@ -3,11 +3,14 @@
 #include <algorithm>
 #include <bit>
 #include <initializer_list>
+#include <filesystem>
+#include <fstream>
 #include <vector>
 
 #include "core/scheduler.h"
 #include "machine/ip19/enet.h"
 #include "machine/ip19/keyboard.h"
+#include "machine/ip19/roms.h"
 #include "machine/ip19/venice.h"
 #include "mem/bus.h"
 #include "net/net_backend.h"
@@ -819,4 +822,53 @@ TEST(ip19_venice_gl_texture) {
     b.send(0x07E, {0, Board::f(1), 0});
     quad(1);
     CHECK_EQ(b.pixel(5, 5), 0x00FF00u);
+}
+
+// The folder with all ROMs: each file is known by its contents, the newest IO4 PROM wins, and what is missing is named.
+TEST(ip19_roms_are_found_by_contents) {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "sg_ip19_roms_test";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const auto save = [&](const char* name, const std::vector<u8>& d) {
+        std::ofstream(dir / name, std::ios::binary).write(reinterpret_cast<const char*>(d.data()), static_cast<std::streamsize>(d.size()));
+    };
+    const auto put = [](std::vector<u8>& d, std::size_t at, u32 v) { for (unsigned i = 0; i < 4; ++i) d[at + i] = static_cast<u8>(v >> (24 - 8 * i)); };
+    const auto text = [](std::vector<u8>& d, std::size_t at, const std::string& t) { std::copy(t.begin(), t.end(), d.begin() + static_cast<std::ptrdiff_t>(at)); };
+    const auto io4 = [&](u32 version) {  // as in SGI's file: one segment of three bytes
+        std::vector<u8> d(0x18 + 0x308 + 3);
+        text(d, 0, "JKSW"), put(d, 0x14, version), text(d, 0x18, "SEG2"), put(d, 0x1C, 1);
+        put(d, 0x24, 0x1000), put(d, 0x38, 3), put(d, 0x3C, 0x0102 + 0x0300);
+        d[0x320] = 1, d[0x321] = 2, d[0x322] = 3;
+        return d;
+    };
+    const auto error = [&](const std::string& version, bool graphics) -> std::string {
+        try { ip19::find_roms(dir.string(), version, graphics); } catch (const std::runtime_error& e) { return e.what(); }
+        return "";
+    };
+    CHECK(error("", false).find("IP19 processor board") != std::string::npos);
+    std::vector<u8> cpu(0x20000);
+    text(cpu, 0x500, "IP19 PROM (");
+    save("a", cpu);
+    CHECK(error("", false).find("IO4") != std::string::npos);
+    save("b", io4(314)), save("c", io4(421)), save("notes", std::vector<u8>(100, 'x'));
+    ip19::Roms r = ip19::find_roms(dir.string(), "", true);
+    CHECK_EQ(r.io4_version, 421u);
+    CHECK(r.cpu_prom == cpu && r.board_rom.empty());
+    CHECK(r.io4_flash[0] == 'J' && r.io4_flash[1] == 'F' && r.io4_flash[0x100] == 'S' && r.io4_flash[0x1002] == 3);
+    CHECK_EQ(r.io4_flash.size(), 0x1003u);
+    CHECK_EQ(ip19::find_roms(dir.string(), "3.14", false).io4_version, 314u);
+    CHECK(error("3.14", true).find("GE10prom.u") != std::string::npos);
+    CHECK(error("5.00", false).find("3.14, 4.21") != std::string::npos);
+    std::vector<u8> board(0x20);
+    put(board, 0, 0x11EE), put(board, 12, 0x3000D);
+    save("d", board);
+    CHECK(ip19::find_roms(dir.string(), "3.14", true).board_rom == board);
+    // A damaged one is left out, and said to be.
+    std::vector<u8> bad = io4(421);
+    bad.back() ^= 1;
+    save("c", bad);
+    CHECK_EQ(ip19::find_roms(dir.string(), "", false).io4_version, 314u);
+    CHECK(error("4.21", false).find("c is damaged") != std::string::npos);
+    fs::remove_all(dir);
 }
