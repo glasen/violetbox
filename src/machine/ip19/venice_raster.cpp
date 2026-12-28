@@ -102,7 +102,7 @@ void VeniceRaster::copy(int w, int h, int sx, int sy, int dx, int dy) {
     if (w <= 0 || h <= 0 || sx < 0 || sy < 0 || sx + w > kW || sy + h > kH) return;
     std::vector<u32> box(static_cast<u32>(w * h));
     host(sy, sy + h, false);
-    for (int y = 0; y < h; ++y) std::copy_n(&source()[static_cast<u32>((sy + y) * kW + sx)], w, &box[static_cast<u32>(y * w)]);
+    for (int y = 0; y < h; ++y) std::copy_n(&planes()[static_cast<u32>((sy + y) * kW + sx)], w, &box[static_cast<u32>(y * w)]);
     for (int y = 0; y < h; ++y)
         for (int x = 0; x < w; ++x) put(dx + x, dy + y, box[static_cast<u32>(y * w + x)]);
 }
@@ -171,7 +171,7 @@ std::vector<u32> VeniceRaster::read_back(std::span<const u32> w) const {
         for (u32 x = 0; x < width; ++x) {
             const int px = left + static_cast<int>(x), py = top + static_cast<int>(y);
             if (px < 0 || py < 0 || px >= kW || py >= kH) continue;
-            const u32 bit = x * depth, v = source()[static_cast<u32>(py * kW + px)];
+            const u32 bit = x * depth, v = planes()[static_cast<u32>(py * kW + px)];
             out[y * row + bit / 32] |= (depth == 32 ? v : v & ((1u << depth) - 1)) << (32 - depth - bit % 32);
         }
     return out;
@@ -249,7 +249,7 @@ bool VeniceRaster::text_screen_command(u32 cmd, std::span<const u32> w) {
             text_screen_ = true;
             ctx_ = {};
             extra_clip_ = {};
-            draw_buffer_ = read_buffer_ = 0;
+            buffer_ = 0;
             clip_changed();
             for (auto& o : overlays_) std::fill(o.begin(), o.end(), 0u);
             std::fill(overlay_window_.begin(), overlay_window_.end(), u8{0});
@@ -323,8 +323,8 @@ bool VeniceRaster::command(u32 cmd, std::span<const u32> w) {
         case 0x151: stipple_ = w[0] & 1023; return true;
         case 0x095:
             if (n == 2 && w[0] == 5) pattern_x_ = high(w[1]), pattern_y_ = low(w[1]);
-            // Windows with two buffers: a move copies, a new clip clears, one after the other.
-            if (n == 2 && w[0] == 7) draw_buffer_ = w[1] >> 12 & 1, read_buffer_ = w[1] >> 14 & 1;
+            // Windows with two buffers: a move copies, a new clip clears, one after the other. (6.5 also sets bit 14 to copy, 5.3 does not.)
+            if (n == 2 && w[0] == 7) buffer_ = w[1] >> 12 & 1;
             return true;
 
         // Boxes, spans, points, lines, arcs
