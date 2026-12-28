@@ -1006,7 +1006,12 @@ bool VeniceGl::command(u32 cmd, std::span<const u32> w) {
             answer_(out);
             break;
         }
-        case 0x053: case 0x04B: case 0x12B: case 0x1FE: case 0x132: break;  // settings that change nothing here
+        case 0x12B:  // the start of a program: about its visual
+            s_.draw_buffer = at(3) ? 0x405 : 0x404;  // double buffered?
+            break;
+        case 0x0B3: if (error_ == 0) error_ = at(0); break;  // an error that the library found
+        case 0x0B6: if (at(0)) answer_({}); break;  // wait until all is drawn
+        case 0x053: case 0x04B: case 0x1FE: case 0x132: break;  // settings that change nothing here
         default: return false;
     }
     return true;

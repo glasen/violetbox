@@ -196,7 +196,7 @@ void Venice::command(u32 cmd, const std::vector<u32>& words) {
             mailbox_ = words[1];
             mail_vector_ = words[4];
             mail_target_ = words[3];
-            mail_.push_back({mail_target_, {0, 0, 0, 0}});  // the geometry engines are ready (and have no memory to give away)
+            mail_.push_back({mail_target_, {0, 256, 8, 12}});  // the geometry engines are ready: pages of memory to give away, kinds of it, engines
             notify();
             break;
         case 0x340:
@@ -242,6 +242,11 @@ void Venice::command(u32 cmd, const std::vector<u32>& words) {
                                              static_cast<int>(words[2] & 0xFFFF), words[0] >> 16);
                 break;
             }
+            break;
+        case 0x348:  // the buffer that a window shows
+            if (words.size() < 2) break;
+            raster_.planes_gl.shown[words[0] & 0xFF] = words[1] >> 3 & 1;
+            ++raster_.planes_gl.changes;
             break;
         case 0x308: regs_[kOdmaCount] = words[0]; break;
         case 0x3D2: sequence_ = words[0]; break;

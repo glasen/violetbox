@@ -512,3 +512,21 @@ TEST(ip19_venice_gl_index_and_bitmap) {
     b.send(0x1F3, {0xBABEFEED});
     CHECK_EQ(b.word(0x62008 + 0x54), Board::f(9));
 }
+
+TEST(ip19_venice_gl_double_buffer) {
+    Board b;
+    b.program();
+    b.send(0x12B, {1, 1, 0x10, 1, 0, 0, 8, 0x20, 0, 0, 1, 1, 0, 0, 8, 0x20, 0, 0});
+    b.send(0x01E, {0x4000, Board::f(1), 0, 0, 0});
+    b.send(0x131, {0x4000});
+    CHECK_EQ(b.pixel(1, 1), 0u);
+    b.send(0x0B6, {1});  // finish: the program waits for the answer
+    CHECK_EQ(b.word(0x62000), 1u);
+    b.send(0x348, {12, 8, 0, 1});
+    CHECK_EQ(b.pixel(1, 1), 0xFF0000u);
+    b.send(0x01E, {0x4000, 0, Board::f(1), 0, 0});
+    b.send(0x131, {0x4000});
+    CHECK_EQ(b.pixel(1, 1), 0xFF0000u);
+    b.send(0x348, {12, 0, 0, 1});
+    CHECK_EQ(b.pixel(1, 1), 0x00FF00u);
+}
