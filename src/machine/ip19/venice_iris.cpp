@@ -255,7 +255,7 @@ bool VeniceGl::iris_command(u32 cmd, std::span<const u32> w) {
             if (held_ == 2) std::swap(order_[0], order_[1]);
             ++count_;
             break;
-        case 0x0CA: break;
+        case 0x0CA: end(); break;  // a polygon of four corners (others end with 007)
 
         case 0x087: vertex(high(w[0]), low(w[0]), 0, 1); break;
         case 0x0C1: vertex(high(w[0]), low(w[0]), high(w[1]), 1); break;

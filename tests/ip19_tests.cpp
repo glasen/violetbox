@@ -1051,6 +1051,17 @@ TEST(ip19_venice_iris_gl_concave_polygon) {
     CHECK_EQ(b.pixel(20, 20), 0u);
 }
 
+TEST(ip19_venice_iris_gl_rectangle_as_a_polygon) {
+    IrisBoard b;
+    b.send(0x0C7, {0xFF00FF00});
+    b.send(0x1CA, {0});
+    for (const auto& [x, y] : {std::pair{5u, 5u}, {30u, 5u}, {30u, 20u}, {5u, 20u}}) b.send(0x041, {x, y});
+    b.send(0x0CA, {0});  // the end after four corners
+    CHECK_EQ(b.pixel(6, 6), 0x00FF00u);
+    CHECK_EQ(b.pixel(28, 18), 0x00FF00u);
+    CHECK_EQ(b.pixel(32, 10), 0u);
+}
+
 TEST(ip19_venice_iris_gl_picking) {
     IrisBoard b;
     b.send(0x358, {0, 0x70000, 0x100});
