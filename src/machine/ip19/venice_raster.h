@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// The drawing side of RealityEngine2 as the X server uses it: 2D commands on
+// the raster memory, colour maps, window modes and the cursor, all in software.
+#pragma once
+
+#include <array>
+#include <span>
+#include <vector>
+
+#include "core/types.h"
+
+namespace sg::ip19 {
+
+class VeniceRaster {
+public:
+    static constexpr u32 kWidth = 1280, kHeight = 1024;
+
+    VeniceRaster();
+
+    // Carries out a command; false if it means nothing here.
+    bool command(u32 cmd, std::span<const u32> words);
+    // Data for the last command that wants some: through command 1C0, or by DMA.
+    void data(std::span<const u32> words);
+    // The cursor's position on the screen (of its hot spot's glyph origin).
+    void move_cursor(int x, int y) { cursor_x_ = x; cursor_y_ = y; }
+    // The picture as a monitor would show it, 0xRRGGBB.
+    void compose(std::vector<u32>& out) const;
+    // The contents of a box, for reading back: rows from the top, packed as images are.
+    std::vector<u32> read_back(std::span<const u32> words) const;
+
+private:
+    struct Box {
+        int x1 = 0, y1 = 0, x2 = kWidth, y2 = kHeight;  // x2 and y2 exclusive
+        Box cut(const Box& b) const;
+    };
+    struct Context {
+        u32 plane_mask = ~0u, fg = 0, bg = 0, function = 3, line_width = 0, fill = 0;
+        int x = 0, y = 0;  // the window
+        Box clip;
+    };
+    enum class Sink { None, ColorMap, Gamma, Cursor, Stipple, Text, Glyph, Bitmap, Image };
+
+    void put(int x, int y, u32 source);
+    void paint(int x, int y);  // with the context's colour and fill style
+    void fill(Box b);
+    void line(int x1, int y1, int x2, int y2);
+    void arc(int x, int y, int w, int h, bool filled);
+    void copy(int w, int h, int sx, int sy, int dx, int dy);
+    void text(std::span<const u32> words);
+    void glyph(std::span<const u32> words);
+    void bitmap(std::span<const u32> words);
+    void image(std::span<const u32> words);
+    void clip_changed() { limits_ = ctx_.clip.cut(extra_clip_).cut(Box{}); }
+
+    std::vector<u32> color_;
+    std::vector<u8> window_id_;
+    std::vector<u32> map_;                    // colour maps, 10 bits each of red, green, blue
+    std::array<u32, 1024> gamma_{};
+    std::array<std::array<u32, 2>, 64> modes_{};  // per window ID: colour map base, depth
+    std::array<std::array<u32, 4>, 1024> cursor_bits_{};  // 64 pixels a row, two bits each
+    std::vector<Context> contexts_;
+    std::vector<std::array<u32, 32>> stipples_;
+    Context ctx_;
+    Box extra_clip_, limits_;
+    u32 stipple_ = 0;
+    int pattern_x_ = 0, pattern_y_ = 0;
+    std::array<u32, 256> transfer_{};  // settings of command 114
+
+    // Where data goes, and how it is laid out
+    Sink sink_ = Sink::None;
+    u32 at_ = 0;
+    struct Layout {
+        int x = 0, y = 0, cell = 0, height = 0, count = 0, per_word = 1;
+        u32 words = 0;
+        bool opaque = false;
+    } layout_;
+    std::vector<u32> waiting_;
+    u32 arc_size_ = 0, arc_filled_ = 0;
+
+    int cursor_x_ = -64, cursor_y_ = -64;
+    std::array<u8, 32> glyph_rows_{};
+    u32 glyph_ = 0;  // the cursor shown
+};
+
+}  // namespace sg::ip19

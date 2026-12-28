@@ -5,6 +5,7 @@
 //           [--disk FILE] [--cdrom FILE]   (repeatable; ids 1, 2, ... on channel 0)
 //           [--net]     (Ethernet behind a NAT on the host: the machine is 10.0.2.15, the host 10.0.2.2)
 //           [--forward HOSTPORT:PORT]   (a TCP port of the host leads to the machine; repeatable)
+//           [--graphics [--picture FILE]]   (a RealityEngine2 on the IO4; its picture at the end, as PPM)
 //           [--stdin]   (what arrives on stdin is typed at the console)
 // The console goes to stdout; the CPU board's port (marked CC only in --trace)
 // too, as the machine uses it until the IO4 works. Front panel messages and
@@ -47,7 +48,7 @@ std::string unescape(const char* s) {
 
 int main(int argc, char** argv) try {
     sg::ip19::Config config;
-    std::string nvram_path;
+    std::string nvram_path, picture;
     double seconds = 60;
     bool net = false;
     std::vector<sg::net::PortForward> forwards;
@@ -78,6 +79,8 @@ int main(int argc, char** argv) try {
         else if (a == "--watch") watch = std::stoul(next(), nullptr, 16), watching = true;
         else if (a == "--stdin") typing = true;
         else if (a == "--net") net = true;
+        else if (a == "--graphics") config.graphics = true;
+        else if (a == "--picture") picture = next();
         else if (a == "--forward") {
             const std::string f = next();
             const std::size_t colon = f.find(':');
@@ -121,7 +124,7 @@ int main(int argc, char** argv) try {
     std::map<std::string, unsigned> counts;
     if (trace) {
         machine.on_trace = [&](const std::string& s) {
-            if (++counts[s] <= 2) std::fprintf(stderr, "[%8.3f] %s\n", stamp(), s.c_str());
+            if (s.starts_with("venice") || ++counts[s] <= 2) std::fprintf(stderr, "[%8.3f] %s\n", stamp(), s.c_str());
         };
         machine.cpu().exception_hook = [&](unsigned code, sg::u64 pc, sg::u64 status) {
             char s[96];
@@ -157,6 +160,13 @@ int main(int argc, char** argv) try {
     if (!nvram_path.empty()) {
         std::ofstream f(nvram_path, std::ios::binary);
         f.write(reinterpret_cast<const char*>(machine.nvram().data()), static_cast<std::streamsize>(machine.nvram().size()));
+    }
+    if (!picture.empty()) {
+        std::vector<sg::u32> pixels;
+        machine.raster().compose(pixels);
+        std::ofstream f(picture, std::ios::binary);
+        f << "P6\n" << sg::ip19::VeniceRaster::kWidth << ' ' << sg::ip19::VeniceRaster::kHeight << "\n255\n";
+        for (const sg::u32 p : pixels) f.put(static_cast<char>(p >> 16)).put(static_cast<char>(p >> 8)).put(static_cast<char>(p));
     }
     return step == script.size() ? 0 : 1;
 } catch (const std::exception& e) {

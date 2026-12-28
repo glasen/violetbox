@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// RealityEngine2 on an Everest IO4 board: the F chip (the IO4's flat cable
+// interface) and the graphics board's FCG, which holds the command FIFO.
+#pragma once
+
+#include <array>
+#include <deque>
+#include <functional>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "core/scheduler.h"
+#include "core/types.h"
+#include "machine/ip19/venice_raster.h"
+#include "mem/bus.h"
+
+namespace sg::ip19 {
+
+class Venice {
+public:
+    Venice(Scheduler& scheduler, double cpu_hz, Bus& bus, const std::vector<u8>& map_ram, std::function<void(u32)> interrupt);
+    void power_on() { retrace_timer_.schedule_in(frame_); }
+
+    // A word for the command FIFO. `at`: the offset in the FIFO's window, which names the command.
+    void fifo_write(u32 at, u32 v);
+
+    // The small window (64 KiB): the F chip's doublewords, the FIFO, the FCG's registers.
+    bool read(u32 off, unsigned size, u64& v);
+    bool write(u32 off, unsigned size, u64 v);
+    // The first 16 MiB of the large window: the same, with the video board's bus and the PROMs behind it.
+    bool window_read(u32 off, unsigned size, u64& v);
+    bool window_write(u32 off, unsigned size, u64 v);
+
+    const VeniceRaster& raster() const { return raster_; }
+
+    std::function<void(const std::string&)> on_trace;
+
+private:
+    void trace(const char* what, u32 off, unsigned size, u64 v);
+    void retrace();
+    void command(u32 cmd, const std::vector<u32>& words);
+
+    bool translate(u32 dma, u64& paddr);  // through the IO4's map
+    std::vector<u32> fetch(u32 dma, u32 count);
+    void store(u32 dma, const std::vector<u32>& data);
+    void notify();
+
+    Bus& bus_;
+    const std::vector<u8>& map_ram_;
+    std::function<void(u32)> interrupt_;
+    u64 frame_;  // CPU cycles between two retraces
+    Timer retrace_timer_;
+    VeniceRaster raster_;
+    u32 return_area_ = 0;  // answers go here: a word that says they are there, then the data
+    std::map<u32, u64> regs_;
+    u32 cmd_ = 0, left_ = 0;  // the command being received, and the words it still lacks if it has a count
+    std::vector<u32> words_;
+    // The geometry engines' messages to the driver: one at a time in a buffer in memory, each with an interrupt.
+    u32 mailbox_ = 0, mail_vector_ = 0;
+    std::deque<std::array<u32, 3>> mail_;
+    bool mail_out_ = false;
+    std::array<u32, 0x400> params_{};  // the last first word of each command
+    u32 scanned_ = 0, scan_data_ = 0;  // the test port: bits shifted in this scan, the last ones out
+    u32 sequence_ = 0;  // becomes visible at the next retrace
+};
+
+}  // namespace sg::ip19

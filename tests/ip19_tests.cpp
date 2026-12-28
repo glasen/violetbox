@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Tests for the Everest IO4 board's devices.
+// Tests for the Everest IO4 board's devices and RealityEngine2.
 #include <algorithm>
+#include <bit>
+#include <initializer_list>
 #include <vector>
 
 #include "core/scheduler.h"
 #include "machine/ip19/enet.h"
+#include "machine/ip19/venice.h"
 #include "mem/bus.h"
 #include "net/net_backend.h"
 #include "test.h"
@@ -148,4 +151,170 @@ TEST(ip19_enet_interrupts_once_each_time_it_is_armed) {
     r.arm();  // what came while it was not armed counts now
     r.pass(5e-3);
     CHECK_EQ(r.interrupts, 2u);
+}
+
+namespace {
+
+// RealityEngine2 with the first 2 MiB of DMA addresses leading to the same memory addresses.
+struct Board {
+    static constexpr u32 kMail = 0x40000, kReturn = 0x50000;
+    u64 now = 0;
+    Scheduler sched;
+    std::vector<u8> ram = std::vector<u8>(4u << 20), map_ram = std::vector<u8>(0x10000);
+    Bus bus;
+    std::vector<u32> interrupts;
+    ip19::Venice venice{sched, 60e6, bus, map_ram, [this](u32 v) { interrupts.push_back(v); }};
+
+    Board() {
+        sched.set_clock([this] { return now; });
+        bus.map_ram(0, ram.size(), ram.data());
+        constexpr u32 kTable = 0x100000, kEntry = 0xC0000000 | kTable >> 11;
+        for (u32 i = 0; i < 4; ++i) map_ram[4 + i] = static_cast<u8>(kEntry >> (24 - 8 * i));
+        for (u32 i = 0; i < 512; ++i) bus.write(u64{kTable + 4 * i}, i);
+        send(0x320, {0, kMail, 0x400, 4, 0x3F, 0, 1});
+        send(0x382, {0, kReturn, 0x1000});
+    }
+    void send(u32 cmd, std::initializer_list<u32> words) {
+        u32 at = cmd << 5;
+        for (const u32 w : words) venice.fifo_write(at, w), at = 0;
+        venice.fifo_write(0xFF << 5, 0);
+    }
+    void data(std::initializer_list<u32> words) {
+        venice.fifo_write(0x1C0 << 5, static_cast<u32>(words.size()));
+        for (const u32 w : words) venice.fifo_write(0, w);
+        venice.fifo_write(0xFF << 5, 0);
+    }
+    u32 word(u32 at) {
+        u32 v = 0;
+        bus.read(u64{at}, v);
+        return v;
+    }
+    u32 reg(u32 at) {
+        u64 v = 0;
+        venice.read(at, 4, v);
+        return static_cast<u32>(v);
+    }
+    // Context 1: colours 5 on 9, the window at 100, 200, 50 wide and 40 high.
+    void context(u32 function, u32 fill) {
+        const auto f = [](float v) { return std::bit_cast<u32>(v); };
+        send(0x12D, {1, ~0u, 5, 9, function, 0, 0, 100, 200, 0, 0, fill, 0, 0, 0, 0, 0, 0, 0,
+                     f(99), f(150), f(1024 - 200), f(1023 - 240), 0, 0, 0, 0});
+        send(0x111, {1});
+    }
+    // Pixels as the driver reads them back, eight bits each.
+    std::vector<u32> row(u32 x, u32 y, u32 count) {
+        send(0x114, {5, 8});
+        send(0x086, {count, 1, x, 1023 - y, 0, count - 1});
+        std::vector<u32> out;
+        for (u32 i = 0; i < count; ++i) out.push_back(ram[kReturn + 4 + i]);
+        return out;
+    }
+};
+using Pixels = std::vector<u32>;
+
+}  // namespace
+
+TEST(ip19_venice_messages) {
+    Board b;
+    b.send(0x342, {4, 6, 1});
+    b.send(0x342, {4, 10, 77});
+    CHECK_EQ(b.interrupts.size(), 1u);
+    CHECK_EQ(b.interrupts.at(0), 0x3F04u);
+    CHECK_EQ(b.word(Board::kMail), 6u);
+    CHECK_EQ(b.word(Board::kMail + 4), 1u);
+    b.venice.write(0x9900, 4, 0);  // taken: the next one comes
+    CHECK_EQ(b.interrupts.size(), 2u);
+    CHECK_EQ(b.word(Board::kMail), 10u);
+    CHECK_EQ(b.word(Board::kMail + 4), 77u);
+}
+
+TEST(ip19_venice_retrace) {
+    Board b;
+    b.venice.power_on();
+    b.venice.write(0x9800, 4, 2);
+    b.venice.write(0x98A0, 4, 0xBD);
+    b.send(0x3D2, {7});
+    CHECK_EQ(b.reg(0x8010), 0u);
+    b.now = 1'100'000;  // a sixtieth of a second is a million cycles
+    b.sched.run_due(b.now);
+    CHECK_EQ(b.reg(0x8010), 7u);
+    CHECK_EQ(b.interrupts.size(), 1u);
+    CHECK_EQ(b.interrupts.at(0), 0x3D02u);
+}
+
+TEST(ip19_venice_chip_number) {
+    Board b;
+    b.venice.write(0xA800, 4, 0x14);  // chain 4, single bits
+    b.venice.write(0xA810, 4, 0x12);
+    u32 id = 0;
+    for (unsigned i = 0; i < 32; ++i) {
+        b.venice.write(0xA808, 4, 0);
+        id |= (b.reg(0xA808) >> 7 & 1) << i;
+    }
+    CHECK_EQ(id, 0x01808057u);
+}
+
+TEST(ip19_venice_boxes_and_clipping) {
+    Board b;
+    b.context(3, 0);
+    b.send(0x19D, {90, 200, 103, 201});  // starts left of the window
+    CHECK(b.row(98, 200, 6) == Pixels({0, 0, 5, 5, 5, 0}));
+    b.send(0x096, {47u << 16 | 39, 10u << 16 | 10});  // relative to the window, over its corner
+    CHECK(b.row(146, 239, 6) == Pixels({0, 5, 5, 5, 0, 0}));
+    CHECK(b.row(146, 240, 6) == Pixels({0, 0, 0, 0, 0, 0}));
+    CHECK_EQ(b.word(Board::kReturn), 1u);  // says that the pixels are there
+    b.send(0x15D, {120, 210, 122, 211});
+    b.send(0x0D5, {118u << 16 | 210, 9});
+    CHECK(b.row(118, 210, 6) == Pixels({0, 0, 5, 5, 0, 0}));
+    b.send(0x15D, {0xFFFFFF, 0, 0, 0});
+    b.context(6, 0);  // exclusive or
+    b.send(0x0D5, {119u << 16 | 210, 1});
+    CHECK(b.row(118, 210, 6) == Pixels({0, 5, 0, 5, 0, 0}));
+}
+
+TEST(ip19_venice_copies_and_images) {
+    Board b;
+    b.context(3, 0);
+    b.send(0x114, {5, 8});
+    b.send(0x028, {5, 2, 110, 1024 - 212, 4, 0, 0, 0, 8, 0, 0, 0, 4, 0, 0, 0});
+    b.data({0x01020304, 0x05000000, 0x11121314, 0x15000000});
+    CHECK(b.row(109, 210, 7) == Pixels({0, 1, 2, 3, 4, 5, 0}));
+    CHECK(b.row(109, 211, 7) == Pixels({0, 0x11, 0x12, 0x13, 0x14, 0x15, 0}));
+    b.send(0x122, {5, 2, 110, 1024 - 212, 111, 1024 - 213, 1, 4});  // overlaps itself
+    CHECK(b.row(109, 210, 7) == Pixels({0, 1, 2, 3, 4, 5, 0}));
+    CHECK(b.row(109, 211, 7) == Pixels({0, 0x11, 1, 2, 3, 4, 5}));
+    CHECK(b.row(109, 212, 7) == Pixels({0, 0, 0x11, 0x12, 0x13, 0x14, 0x15}));
+}
+
+TEST(ip19_venice_text) {
+    Board b;
+    b.context(3, 0);
+    b.send(0x050, {0x02461111});
+    b.send(0x1E0, {4, 2, 3, 3, 1, 2, 2});  // two rows in a word
+    b.data({0xA0004000, 0xE0000000});
+    CHECK(b.row(103, 202, 5) == Pixels({0, 5, 0, 5, 0}));
+    CHECK(b.row(103, 203, 5) == Pixels({0, 0, 5, 0, 0}));
+    CHECK(b.row(103, 204, 5) == Pixels({0, 5, 5, 5, 0}));
+    b.send(0x13A, {0x02461111});
+    b.send(0x1A4, {0, 10, 12, 1, 0, 2, 2, 0, 1});  // three cells of 12, two of them in the first word
+    b.data({0x80080000, 0xC0000000});
+    const auto line = b.row(100, 210, 37);
+    for (u32 x = 0; x < 36; ++x) CHECK_EQ(line[x], x == 0 || x == 12 || x == 24 || x == 25 ? 5u : 9u);
+    CHECK_EQ(line[36], 0u);
+}
+
+TEST(ip19_venice_picture) {
+    Board b;
+    b.context(3, 0);
+    b.send(0x19D, {100, 200, 101, 201});
+    b.send(0x05B, {3, 0x500, 8});
+    b.send(0x11F, {1, 3, 100, 200, 100, 200});
+    b.send(0x0D1, {0x500});
+    b.send(0x130, {0x505});
+    b.data({0xFFu << 22 | 0x80u << 12 | 0x40u << 2});
+    b.send(0x1D1, {0});
+    std::vector<u32> picture;
+    b.venice.raster().compose(picture);
+    CHECK_EQ(picture.at(200 * 1280 + 100), 0xFF8040u);
+    CHECK_EQ(picture.at(200 * 1280 + 101), 0u);
 }

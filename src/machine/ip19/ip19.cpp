@@ -85,7 +85,8 @@ Machine::Machine(const Config& config)
       duarts_{Z85230(scheduler_, kCharCycles, kCpuHz / 3.672e6), Z85230(scheduler_, kCharCycles, kCpuHz / 3.672e6),
               Z85230(scheduler_, kCharCycles, kCpuHz / 3.672e6)},
       s1_(scheduler_, kCpuHz / 1e6, bus_, [this](u32 vector) { send_interrupt(vector); }),
-      enet_(scheduler_, kCpuHz, bus_, [this](bool level) { set_epc_source(4, level); }) {
+      enet_(scheduler_, kCpuHz, bus_, [this](bool level) { set_epc_source(4, level); }),
+      venice_(scheduler_, kCpuHz, bus_, map_ram_, [this](u32 vector) { send_interrupt(vector); }) {
     if (config_.cpu_prom.size() != 0x20000) throw std::invalid_argument("the IP19 PROM must be 128 KiB");
     nvram_.resize(4096);
     fix_large_window_code();
@@ -126,6 +127,10 @@ Machine::Machine(const Config& config)
     // IO4: the adapter types, one byte each.
     cfg_[kIo4Slot][0x05] = 0x0Eu << (8 * kEpcAdapter);
     cfg_[kIo4Slot][0x06] = 0x0Du << (8 * (kS1Adapter - 4));
+    if (config_.graphics) cfg_[kIo4Slot][0x06] |= 0x0Fu << (8 * (kGraphicsAdapter - 4));
+    venice_.on_trace = [this](const std::string& s) {
+        if (on_trace) on_trace(s);
+    };
     s1_.set_trace([this](const std::string& s) {
         if (on_trace) on_trace(s);
     });
@@ -151,6 +156,7 @@ Machine::Machine(const Config& config)
     cpu_.set_jit(config_.jit);
     controller_timer_.schedule_in(static_cast<u64>(kCpuHz / 10));
     serial_timer_.schedule_in(static_cast<u64>(kCpuHz / 1000));
+    if (config_.graphics) venice_.power_on();
 }
 
 // The PROM's four functions for the large I/O windows form a 64-bit address
@@ -241,6 +247,11 @@ bool Machine::local_write(u32 off, unsigned size, u64 v) {
     else if (off >= 0x1004000 && off < 0x1005000) {}  // LEDs
     else if (off == 0x2000100) {}                     // clock synchronisation: one CPU has nothing to do
     else if (off >= 0x20000 && off < 0x30000) {}
+    else if (off >= 0x300000 && off < 0x310000 && config_.graphics) {
+        // The write gatherer collects words into blocks for the graphics board; here each goes straight on.
+        if (size == 8) venice_.fifo_write(off & 0xFFFF, static_cast<u32>(v >> 32));
+        venice_.fifo_write(off & 0xFFFF, static_cast<u32>(v));
+    }
     else trace("local", kLocal + u64{off}, size, v, true);
     return true;
 }
@@ -404,6 +415,7 @@ void Machine::bad_adapter() {
 bool Machine::small_read(u32 off, unsigned size, u64& v) {
     const unsigned window = off >> 19 & 0xFF, adapter = off >> 16 & 7;
     const bool io4 = window && window == (cfg_[kIo4Slot][0x01] & 0xFF);
+    if (io4 && config_.graphics && adapter == kGraphicsAdapter) return venice_.read(off & 0xFFFF, size, v);
     const bool present = io4 && (adapter == kEpcAdapter || adapter == kS1Adapter);
     if (present && (adapter == kEpcAdapter ? epc_read(off & 0xFFF8, v) : s1_.read(off & 0xFFF8, v))) {
         if (size < 8) v = v >> (8 * (8 - size - (off & 7))) & ((u64{1} << (8 * size)) - 1);
@@ -418,6 +430,7 @@ bool Machine::small_read(u32 off, unsigned size, u64& v) {
 bool Machine::small_write(u32 off, unsigned size, u64 v) {
     const unsigned window = off >> 19 & 0xFF, adapter = off >> 16 & 7;
     const bool io4 = window && window == (cfg_[kIo4Slot][0x01] & 0xFF);
+    if (io4 && config_.graphics && adapter == kGraphicsAdapter) return venice_.write(off & 0xFFFF, size, v);
     const bool present = io4 && (adapter == kEpcAdapter || adapter == kS1Adapter);
     if (present && (adapter == kEpcAdapter ? epc_write(off & 0xFFF8, v) : s1_.write(off & 0xFFF8, v))) return true;
     if (io4 && !present) bad_adapter();
@@ -433,6 +446,7 @@ bool Machine::large_read(u32 off, unsigned size, u64& v) {
             v = get_be(map_ram_, at, size);
             return true;
         }
+        if (config_.graphics && adapter == kGraphicsAdapter && at < 0x1000000) return venice_.window_read(at, size, v);
         // The flash is two chips' worth of 512 KiB, 1 MiB apart.
         if (adapter == kEpcAdapter && at < 0x200000) {
             v = at & 0x80000 ? ~u64{0} >> (64 - 8 * size)
@@ -449,6 +463,9 @@ bool Machine::large_write(u32 off, unsigned size, u64 v) {
         put_be(map_ram_, off & 0x7FFFFFF, size, v);
         return true;
     }
+    if (config_.graphics && (off >> 30) + 1 == (cfg_[kIo4Slot][0x00] & 0x3FF) && (off >> 27 & 7) == kGraphicsAdapter &&
+        (off & 0x7FFFFFF) < 0x1000000)
+        return venice_.window_write(off & 0x7FFFFFF, size, v);
     trace("large window", kLargeWindows + off, size, v, true);
     return true;
 }

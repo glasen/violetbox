@@ -19,6 +19,7 @@
 #include "devices/z85230.h"
 #include "machine/ip19/enet.h"
 #include "machine/ip19/s1.h"
+#include "machine/ip19/venice.h"
 #include "mem/bus.h"
 
 namespace sg::ip19 {
@@ -35,6 +36,7 @@ struct Config {
         std::string path;
     };
     std::vector<Drive> drives;
+    bool graphics = false;      // a RealityEngine2 on the IO4
     net::NetBackend* network = nullptr;  // null: no cable
 };
 
@@ -52,6 +54,8 @@ public:
     const std::vector<u8>& nvram() const { return nvram_; }
     u32 ram_word(u32 at) const { return u32{ram_[at]} << 24 | u32{ram_[at + 1]} << 16 | u32{ram_[at + 2]} << 8 | ram_[at + 3]; }
 
+    const VeniceRaster& raster() const { return venice_.raster(); }
+
     unsigned prom_fixes = 0;  // functions changed in the PROM's copy, see fix_large_window_code()
     bool prom_cache_fills_skipped = false;  // see skip_cache_fills()
 
@@ -64,7 +68,7 @@ public:
 
 private:
     static constexpr unsigned kCpuSlot = 1, kMemSlot = 2, kIo4Slot = 3;
-    static constexpr unsigned kEpcAdapter = 1, kS1Adapter = 4;
+    static constexpr unsigned kEpcAdapter = 1, kS1Adapter = 4, kGraphicsAdapter = 5;
     static constexpr unsigned kConsoleDuart = 2, kConsoleChannel = 0;
 
     struct Region final : Device {
@@ -137,6 +141,7 @@ private:
     std::array<Z85230, 3> duarts_;
     S1 s1_;
     Enet enet_;
+    Venice venice_;
     std::vector<std::unique_ptr<ScsiDisk>> disks_;
     std::map<u32, u64> epc_regs_;
     u32 epc_status_ = 0, epc_mask_ = 0, epc_reset_ = 0;
