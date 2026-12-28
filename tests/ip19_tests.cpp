@@ -623,6 +623,78 @@ TEST(ip19_venice_gl_pixels) {
     CHECK_EQ(b.word(0x70010), 0u);
 }
 
+TEST(ip19_venice_gl_modes) {
+    Board b;
+    b.program();
+    b.send(0x382, {0, 0x62000, 0x1000});
+    // Selection: a name, what is in view, and what is not
+    b.send(0x0B0, {0x1C02});
+    b.send(0x358, {0, 0x70000, 16});
+    b.send(0x1CF, {5});
+    b.send(0x04F, {7});
+    b.quad(-1, -1, 0, 0, 0);
+    b.send(0x0F6, {8});
+    b.quad(3, 3, 4, 4, 0);
+    b.send(0x0F6, {9});
+    b.quad(-1, -1, 0, 0, 1);
+    b.send(0x0B0, {0x1C00});
+    CHECK_EQ(b.word(0x70004), 1u);
+    CHECK_EQ(b.word(0x70008) >> 24, 0x7Fu);
+    CHECK_EQ(b.word(0x70010), 7u);
+    CHECK_EQ(b.word(0x70018), 1u);
+    CHECK_EQ(b.word(0x7001C), ~0u);
+    CHECK_EQ(b.word(0x70024), 9u);
+    CHECK_EQ(b.word(0x70028), 0u);
+    CHECK_EQ(b.pixel(5, 5), 0u);  // nothing was drawn
+    // Feedback of a point's position
+    b.send(0x1B9, {0x600});
+    b.send(0x0B0, {0x1C01});
+    b.send(0x358, {0, 0x71000, 16});
+    b.send(0x00A, {0});
+    b.send(0x001, {0, 0});
+    b.send(0x007, {0});
+    b.send(0x0B0, {0x1C00});
+    CHECK_EQ(b.word(0x71000), Board::f(0x701));
+    CHECK_EQ(b.word(0x71004), Board::f(32));
+    CHECK_EQ(b.word(0x71008), Board::f(16));
+    b.send(0x358, {0, 0, 0});
+    // Accumulation: half of red and half of what is blue give both
+    b.send(0x01E, {0x200, 0, 0, 0, 0});
+    b.send(0x131, {0x200});
+    for (const u32 red : {1u, 0u}) {
+        b.send(0x01E, {0x4000, Board::f(static_cast<float>(red)), 0, Board::f(static_cast<float>(1 - red)), 0});
+        b.send(0x131, {0x4000});
+        b.send(0x1FB, {0x100, Board::f(0.4f)});
+    }
+    b.send(0x1FB, {0x102, Board::f(2)});
+    CHECK_EQ(b.pixel(5, 5), 0xCC00CCu);
+    // A curve of the first order, evaluated as a line across the window
+    b.send(0x01E, {0x4000, 0, 0, 0, 0});
+    b.send(0x131, {0x4000});
+    b.send(0x1F7, {0, 3, 2, 0, Board::f(2)});
+    b.send(0x1DA, {Board::f(-1), Board::f(0.03f), 0});
+    b.send(0x1DA, {Board::f(1), Board::f(0.03f), 0});
+    b.send(0x00B, {0});
+    b.send(0x083, {0});
+    b.send(0x083, {Board::f(1)});  // half way
+    b.send(0x007, {0});
+    CHECK_EQ(b.pixel(5, 16), 0xFFFFFFu);
+    CHECK_EQ(b.pixel(40, 16), 0u);
+    // A smooth line between two rows of pixels gives half to each
+    b.send(0x01E, {0x4000, 0, 0, 0, 0});
+    b.send(0x131, {0x4000});
+    b.send(0x071, {0xB20});
+    b.send(0x071, {0xBE2});
+    b.send(0x172, {0x302, 0x303});
+    b.send(0x00B, {0});
+    b.send(0x001, {Board::f(-1), 0});
+    b.send(0x001, {Board::f(1), 0});
+    b.send(0x007, {0});
+    CHECK_EQ(b.pixel(30, 15), 0x808080u);
+    CHECK_EQ(b.pixel(30, 16), 0x808080u);
+    CHECK_EQ(b.pixel(30, 17), 0u);
+}
+
 TEST(ip19_venice_gl_texture) {
     Board b;
     b.program();

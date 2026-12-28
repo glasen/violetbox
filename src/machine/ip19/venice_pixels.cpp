@@ -194,6 +194,7 @@ VeniceGl::Vec VeniceGl::from_index(float index) const {
 }
 
 void VeniceGl::draw_pixels() {
+    if (mode_ != 0x1C00) return report_raster(0x705);
     if (!s_.raster_valid) return;
     target_changed();
     const std::size_t row = image_.row(waiting_words_);
@@ -257,6 +258,7 @@ std::vector<u32> VeniceGl::read_pixels(u32 width, u32 height, int x, int y) cons
 }
 
 void VeniceGl::copy_pixels(int width, int height, int x, int y) {
+    if (mode_ != 0x1C00) return report_raster(0x706);
     if (!s_.raster_valid || width <= 0 || height <= 0 || width > 4096 || height > 4096) return;
     target_changed();
     const u32 format = settings_[kDrawFormat] == kStencil || settings_[kDrawFormat] == kDepth ? settings_[kDrawFormat] : indexed() ? kIndex : kRgba;
@@ -430,7 +432,7 @@ void VeniceGl::load_texture() {
             image->texels[std::size_t{y0 + j} * static_cast<u32>(image->width) + x0 + i] = pack_color(c.data());
         }
     // The driver can ask for the texture in the board's form, also without keeping it here.
-    if (on_texels) on_texels(texels_out(*image, load_[9]));
+    if (to_program) to_program(texels_out(*image, load_[9]));
     if (!(load_[9] & 0x100)) planes_.textures[address] = std::move(image);
 }
 

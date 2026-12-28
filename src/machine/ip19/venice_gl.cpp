@@ -146,7 +146,10 @@ void VeniceGl::multiply(const Matrix& m) {
 
 void VeniceGl::enable(u32 what, bool on) {
     switch (what) {
-        case 0x0B20: break;  // line smoothing
+        case 0x0B10: s_.smooth_points = on; break;
+        case 0x0B20: s_.smooth_lines = on; break;
+        case 0x0B41: s_.smooth_polygons = on; break;
+        case 0x0D80: s_.auto_normal = on; break;
         case 0x0B24: s_.stipple_lines = on; break;
         case 0x0B42: s_.stipple_polygons = on; break;
         case 0x0B44: s_.cull = on; break;
@@ -178,6 +181,10 @@ void VeniceGl::enable(u32 what, bool on) {
 
 bool VeniceGl::enabled(u32 what) const {
     switch (what) {
+        case 0x0B10: return s_.smooth_points;
+        case 0x0B20: return s_.smooth_lines;
+        case 0x0B41: return s_.smooth_polygons;
+        case 0x0D80: return s_.auto_normal;
         case 0x0B24: return s_.stipple_lines;
         case 0x0B42: return s_.stipple_polygons;
         case 0x0B44: return s_.cull;
@@ -269,6 +276,8 @@ void VeniceGl::get(u32 what) {
             for (unsigned i = 0; i < 4; ++i) out[1 + i] = static_cast<u32>(s_.scissor[i]);
             break;
         case 0x0C22: floats(s_.clear_color); break;
+        case 0x0B80: floats(s_.clear_accumulation); break;
+        case 0x0C40: ints({mode_}); break;
         case 0x0C23:
             for (unsigned i = 0; i < 4; ++i) out[1 + i] = s_.color_mask >> 8 * i & 1;
             break;
@@ -285,15 +294,17 @@ void VeniceGl::restore(u32 groups, const State& old) {
     const auto copy = [&](auto... member) { ((s_.*member = old.*member), ...); };
     using S = State;
     if (groups & 0x1) copy(&S::index, &S::raster_index, &S::color, &S::normal, &S::tex, &S::raster, &S::raster_color, &S::raster_valid);
-    if (groups & 0x2) copy(&S::point_size);
-    if (groups & 0x4) copy(&S::line_width, &S::stipple_lines, &S::line_factor, &S::line_pattern);
-    if (groups & 0x8) copy(&S::cull, &S::cull_face, &S::front_face, &S::polygon_mode, &S::stipple_polygons, &S::offset_on, &S::offset_factor, &S::offset_bias);
+    if (groups & 0x2) copy(&S::point_size, &S::smooth_points);
+    if (groups & 0x4) copy(&S::line_width, &S::smooth_lines, &S::stipple_lines, &S::line_factor, &S::line_pattern);
+    if (groups & 0x8) copy(&S::smooth_polygons, &S::cull, &S::cull_face, &S::front_face, &S::polygon_mode, &S::stipple_polygons, &S::offset_on, &S::offset_factor, &S::offset_bias);
     if (groups & 0x10) copy(&S::polygon_pattern);
     if (groups & 0x40)
         copy(&S::lights, &S::materials, &S::scene_ambient, &S::local_viewer, &S::two_sided, &S::lighting, &S::color_material,
              &S::color_material_face, &S::color_material_mode, &S::smooth);
     if (groups & 0x80) copy(&S::fog, &S::fog_mode, &S::fog_density, &S::fog_start, &S::fog_end, &S::fog_color);
     if (groups & 0x100) copy(&S::depth_test, &S::depth_func, &S::depth_write, &S::clear_depth);
+    if (groups & 0x200) copy(&S::clear_accumulation);
+    if (groups & 0x10000) copy(&S::auto_normal);
     if (groups & 0x400)
         copy(&S::stencil_test, &S::stencil_func, &S::stencil_ref, &S::stencil_mask, &S::stencil_write, &S::stencil_ops, &S::clear_stencil);
     if (groups & 0x800) copy(&S::viewport, &S::near, &S::far);
@@ -308,7 +319,8 @@ void VeniceGl::restore(u32 groups, const State& old) {
         std::array<bool, 8> lit;
         for (unsigned i = 0; i < 8; ++i) lit[i] = old.lights[i].on;
         copy(&S::alpha_test, &S::blend, &S::clip_enabled, &S::color_material, &S::cull, &S::depth_test, &S::dither, &S::fog, &S::lighting,
-             &S::stipple_lines, &S::logic, &S::normalize, &S::stipple_polygons, &S::scissor_on, &S::stencil_test, &S::offset_on);
+             &S::stipple_lines, &S::logic, &S::normalize, &S::stipple_polygons, &S::scissor_on, &S::stencil_test, &S::offset_on,
+             &S::smooth_points, &S::smooth_lines, &S::smooth_polygons, &S::auto_normal);
         for (unsigned i = 0; i < 8; ++i) s_.lights[i].on = lit[i];
     }
     limits_changed();
@@ -710,6 +722,8 @@ void VeniceGl::polygon(const Vertex* v, unsigned n, u32 edges, const Vertex& fla
         }
         offset += s_.offset_bias;
     }
+    if (mode_ != 0x1C00) return report(0x703, in);
+    if (s_.smooth_polygons) return smooth_polygon(in, offset);
     for (std::size_t i = 2; i < in.size(); ++i) triangle(in[0], in[i - 1], in[i], offset);
 }
 
@@ -729,15 +743,18 @@ void VeniceGl::line(Vertex a, Vertex b) {
 }
 
 void VeniceGl::point(const Vertex& v) {
+    if (mode_ != 0x1C00) return report(0x701, {&v, 1});
     target_changed();
     const int size = std::max(1, static_cast<int>(s_.point_size + 0.5f));
     const int x = static_cast<int>(std::floor(v.x - (size - 1) * 0.5f)), y = static_cast<int>(std::floor(v.y - (size - 1) * 0.5f));
     Vec color = v.color;
     if (textured()) texture({v.tex[0] / v.tex[3], v.tex[1] / v.tex[3], v.tex[2] / v.tex[3]}, 0, color.data());
+    if (s_.smooth_points) return smooth_point(v, color);
     for (int j = 0; j < size; ++j) for (int i = 0; i < size; ++i) fragment(x + i, y + j, v.z, color.data(), std::abs(v.eye[2]));
 }
 
 void VeniceGl::segment(const Vertex& a, const Vertex& b) {
+    if (mode_ != 0x1C00) return report(stipple_at_++ ? 0x702 : 0x707, std::array{a, b});
     target_changed();
     const float dx = b.x - a.x, dy = b.y - a.y;
     const bool steep = std::abs(dy) > std::abs(dx);
@@ -756,6 +773,12 @@ void VeniceGl::segment(const Vertex& a, const Vertex& b) {
         return std::array<float, 3>{v[0] / v[3], v[1] / v[3], v[2] / v[3]};
     };
     if (with_texture) before = texture_at(length > 0 ? std::clamp((std::abs(static_cast<float>(first) + 0.5f - from) - 1) / length, 0.0f, 1.0f) : 0);
+    if (s_.smooth_lines) {
+        return smooth_segment(a, b, [&](float t, float* c) {
+            for (unsigned i = 0; i < 4; ++i) c[i] = a.color[i] + (b.color[i] - a.color[i]) * t;
+            if (with_texture) texture(texture_at(t), 0, c);
+        });
+    }
     for (int at = first; at != last; at += step, ++stipple_at_) {
         if (s_.stipple_lines && !(s_.line_pattern >> (stipple_at_ / std::max(1u, s_.line_factor) & 15) & 1)) continue;
         const float t = length > 0 ? std::clamp(std::abs(static_cast<float>(at) + 0.5f - from) / length, 0.0f, 1.0f) : 0;
@@ -912,6 +935,9 @@ void VeniceGl::fragment(int x, int y, float z, const float* given, float distanc
 }
 
 void VeniceGl::clear(u32 mask) {
+    if (mode_ != 0x1C00) return;
+    if (mask & 0x200) accumulate(0, 0);
+    if (!(mask & 0x4500)) return;
     target_changed();
     const u32 color = indexed() ? static_cast<u32>(static_cast<s32>(s_.clear_index)) & 0xFFF : pack(s_.clear_color.data());
     const u32 writable = indexed() ? s_.index_mask : s_.color_mask;
@@ -939,10 +965,11 @@ void VeniceGl::raster_position(const Vec& object) {
     s_.raster_color = s_.color;
     s_.raster_index = s_.index;
     if (!indexed()) s_.raster_color = v.color;
+    if (mode_ == 0x1C02 && s_.raster_valid) report(0, {&v, 1});
 }
 
 void VeniceGl::bitmap(std::span<const u32> rows) {
-    if (!s_.raster_valid) return;
+    if (!s_.raster_valid || mode_ != 0x1C00) return;
     target_changed();
     const Vec color = indexed() ? Vec{s_.raster_index, 0, 0, 1} : s_.raster_color;
     const int x = static_cast<int>(std::floor(s_.raster[0] + tile_[2])), y = static_cast<int>(std::floor(s_.raster[1] + tile_[3]));
@@ -1128,6 +1155,7 @@ bool VeniceGl::command(u32 cmd, std::span<const u32> w) {
         case 0x0F0: s_.draw_buffer = at(0); break;
         case 0x01E: if (at(0) == 0x4000) s_.clear_color = {real(1), real(2), real(3), real(4)};
             if (at(0) == 0x10000000) s_.clear_index = real(1);
+            if (at(0) == 0x200) s_.clear_accumulation = {real(1), real(2), real(3), real(4)};
             break;
         case 0x192: s_.index_mask = at(0); break;
         case 0x131: clear(at(0)); break;
@@ -1202,7 +1230,7 @@ bool VeniceGl::command(u32 cmd, std::span<const u32> w) {
             break;
         }
 
-        case 0x1F9: break;  // a bitmap begins; its pieces follow
+        case 0x1F9: report_raster(0x704); break;  // a bitmap begins; its pieces follow
         case 0x1BD: case 0x1A5:
             tile_ = {integer(at(0)), integer(at(1)), real(2), real(3)};
             row_words_ = at(6) == 0x38 ? 2 : 1;  // two when the first pixel is not at a byte's start
@@ -1235,7 +1263,7 @@ bool VeniceGl::command(u32 cmd, std::span<const u32> w) {
         case 0x0B3: if (error_ == 0) error_ = at(0); break;  // an error that the library found
         case 0x0B6: if (at(0)) answer_({}); break;  // wait until all is drawn
         case 0x053: case 0x04B: case 0x1FE: case 0x132: break;  // settings that change nothing here
-        default: return window_w_ > 0 && pixel_command(cmd, w);  // (the X server has its own ways with images)
+        default: return window_w_ > 0 && (pixel_command(cmd, w) || mode_command(cmd, w));  // (the X server has its own ways with images)
     }
     return true;
 }

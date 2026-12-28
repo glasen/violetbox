@@ -24,16 +24,18 @@ static u32 words_wanted(u32 cmd) {
     switch (cmd) {
         case 0x003: case 0x043: case 0x007: case 0x0F3: case 0x04A: case 0x0F0: case 0x1C3: case 0x092: case 0x1D3: case 0x10D: case 0x071:
         case 0x0B1: case 0x109: case 0x1F0: case 0x070: case 0x14C: case 0x18C: case 0x0F1: case 0x031: case 0x009: case 0x1D2: case 0x1B1:
-        case 0x171: case 0x1C9: case 0x133: case 0x1F6: case 0x131: case 0x0B6: case 0x0B3: case 0x192: case 0x1F9: case 0x0CC: return 1;
+        case 0x171: case 0x1C9: case 0x133: case 0x1F6: case 0x131: case 0x0B6: case 0x0B3: case 0x192: case 0x1F9: case 0x0CC: case 0x0B0:
+        case 0x1B9: case 0x179: case 0x1CF: case 0x04F: case 0x0F6: case 0x08F: case 0x183: case 0x083: return 1;
         case 0x001: case 0x041: case 0x005: case 0x045: case 0x1B2: case 0x1F2: case 0x0B2: case 0x172: case 0x057: case 0x072:
-        case 0x0D7: case 0x156: case 0x097: case 0x032: case 0x015: case 0x114: case 0x1D4: case 0x094: return 2;
+        case 0x0D7: case 0x156: case 0x097: case 0x032: case 0x015: case 0x114: case 0x1D4: case 0x094: case 0x1FB: case 0x1BB:
+        case 0x0FB: case 0x014: return 2;
         case 0x002: case 0x042: case 0x0FC: case 0x034: case 0x03E: case 0x0DB: case 0x07E: case 0x0BE: case 0x0F4: case 0x07C:
-        case 0x0FE: case 0x03C: case 0x0BC: case 0x019: case 0x074: case 0x0B4: case 0x0DA: case 0x11B: case 0x13C: case 0x134: case 0x1B4: case 0x358: case 0x398: return 3;
+        case 0x0FE: case 0x03C: case 0x0BC: case 0x019: case 0x074: case 0x0B4: case 0x0DA: case 0x11B: case 0x13C: case 0x134: case 0x1B4: case 0x358: case 0x398: case 0x1DA: return 3;
         case 0x048: case 0x088: case 0x0BD: case 0x0FD: case 0x0B5: case 0x03D: case 0x075: case 0x0F5: case 0x07D: case 0x05C:
-        case 0x09C: case 0x1DC: case 0x0DD: case 0x135: case 0x13D: case 0x1F5: case 0x035: case 0x09D: case 0x17D: case 0x1BD: return 4;
-        case 0x01E: case 0x05E: case 0x09E: case 0x0DE: case 0x137: case 0x19E: case 0x077: return 5;
+        case 0x09C: case 0x1DC: case 0x0DD: case 0x135: case 0x13D: case 0x1F5: case 0x035: case 0x09D: case 0x17D: case 0x1BD: case 0x1C8: return 4;
+        case 0x01E: case 0x05E: case 0x09E: case 0x0DE: case 0x137: case 0x19E: case 0x077: case 0x1F7: return 5;
         case 0x19F: case 0x1DF: case 0x01F: case 0x05F: case 0x086: return 6;
-        case 0x0E1: case 0x122: return 8;
+        case 0x0E1: case 0x122: case 0x1A1: return 8;
         case 0x126: return 12;
         case 0x168: case 0x1A8: case 0x028: return 16;
         case 0x12C: return 19;
@@ -55,11 +57,12 @@ void Venice::add_context() {
         store(context->return_area + 4, {values.begin(), values.end()});
         store(context->return_area, {1});
     });
-    context->gl->on_texels = [this](std::span<const u32> texels) { feed(texels); };
+    context->gl->to_program = [this](std::span<const u32> out) { feed(out); };
     context_ = static_cast<u32>(contexts_.size() - 1);
 }
 
 void Venice::feed(std::span<const u32> words) {
+    if (words.size() > feed_words_) feed_full_ = true;
     words = words.first(std::min<std::size_t>(words.size(), feed_words_));
     if (words.empty()) return;
     store(feed_, {words.begin(), words.end()});
@@ -277,10 +280,11 @@ void Venice::command(u32 cmd, const std::vector<u32>& words) {
             if (words.size() < 3) break;
             feed_ = words[1];
             feed_words_ = words[2];
+            feed_full_ = false;
             break;
-        case 0x398:  // the driver wants to hear how many words were not needed
+        case 0x398:  // the driver wants to hear how many words were not needed, and that they were enough
             if (words.size() < 3) break;
-            mail_.push_back({words[0], {words[1], words[2], std::exchange(feed_words_, 0)}});
+            mail_.push_back({words[0], {words[1], words[2], std::exchange(feed_words_, 0) | (feed_full_ ? 0 : 0x800000u)}});
             notify();
             break;
         case 0x3AF:

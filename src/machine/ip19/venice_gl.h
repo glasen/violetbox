@@ -28,6 +28,7 @@ struct VenicePlanes {
     VenicePlanes();
     std::array<std::vector<u32>, 2> color;  // R in the low byte, then G, B, A; or an index
     std::vector<float> depth;
+    std::vector<std::array<float, 4>> accumulation;  // empty until used
     std::vector<u8> stencil;
     std::vector<u8> window;  // the ID of the window that owns the pixel
     std::array<u8, 256> shown{};  // per window ID: the colour buffer on the screen
@@ -50,8 +51,8 @@ public:
     bool data(std::span<const u32> words);
     // The window: its lower left corner from the screen's lower left, its size, its ID.
     void set_window(int x, int y, int w, int h, u32 id);
-    // Takes a texture in the board's own form, when the driver wants it back.
-    std::function<void(std::span<const u32>)> on_texels;
+    // Takes what goes into the program's memory: selection, feedback, textures in the board's own form.
+    std::function<void(std::span<const u32>)> to_program;
     bool has_window() const { return window_w_ > 0; }
     // The pixels of a box of the window, from its lower left, in the form that command 114 has set.
     std::vector<u32> read_pixels(u32 width, u32 height, int x, int y) const;
@@ -107,7 +108,8 @@ private:
         Vec blend_color{};
         u32 color_mask = ~0u;
         u32 draw_buffer = 0x404;
-        Vec clear_color{};
+        Vec clear_color{}, clear_accumulation{};
+        bool smooth_points = false, smooth_lines = false, smooth_polygons = false, auto_normal = false;
         float clear_depth = 1;
         u32 clear_stencil = 0;
         u32 fog_mode = 0x800;
@@ -152,6 +154,25 @@ private:
     Vec transferred(Vec c) const;
     float transferred_index(float index, bool stencil) const;
     Vec from_index(float index) const;
+
+    // Of an evaluator: what a vertex gets from one or two parameters
+    struct Map {
+        bool on = false;
+        std::array<u32, 2> orders{1, 1};
+        std::array<float, 4> range{0, 1, 0, 1};
+        std::vector<Vec> points;
+        std::size_t filled = 0;
+        Vec at(float u, float v, Vec* along_u = nullptr, Vec* along_v = nullptr) const;
+    };
+    bool mode_command(u32 cmd, std::span<const u32> words);
+    void send_hit();
+    void report(u32 token, std::span<const Vertex> vertices);
+    void report_raster(u32 token);
+    void evaluate(unsigned dimensions, float u, float v);
+    void accumulate(u32 what, float value);  // 0: clear
+    void smooth_point(const Vertex& v, const Vec& color);
+    void smooth_segment(const Vertex& a, const Vertex& b, const std::function<void(float, float*)>& shade);
+    void smooth_polygon(std::span<const Vertex> v, float offset);
 
     Matrix& matrix();
     void restore(u32 groups, const State& old);
@@ -241,6 +262,14 @@ private:
     Image image_;  // being drawn
     u32 waiting_words_ = 0;
     std::vector<u32> pixels_;
+
+    u32 mode_ = 0x1C00, feedback_ = 0x600;  // GL's render mode, and what a vertex looks like in feedback
+    std::vector<u32> names_;
+    bool hit_ = false;  // something was in view since the names changed
+    float hit_low_ = 0, hit_high_ = 0;
+    u32 hits_ = 0;
+    std::array<Map, 4> curves_, surfaces_;  // vertex, texture coordinates, colour, normal
+    Map* filling_ = nullptr;
 };
 
 }  // namespace sg::ip19

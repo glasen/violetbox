@@ -81,6 +81,7 @@ private:
     bool mail_out_ = false;
     std::array<u32, 0x400> params_{};  // the last first word of each command
     u32 scanned_ = 0, scan_data_ = 0;  // the test port: bits shifted in this scan, the last ones out
+    bool feed_full_ = false;
     u32 feed_ = 0, feed_words_ = 0;  // the program's memory for many pixels
     u32 sequence_ = 0;  // becomes visible at the next retrace
 };
