@@ -85,7 +85,7 @@ SiliconGhost is under active development. What works today:
   networking; on the R10000 Indigo² likewise, with the IMPACT text console.
 - **Audio:** what the machine plays goes to the host's sound output, with or
   without the display window, at the volume the guest sets; with
-  `--audio-in` it can also record from the host's audio input.
+  `--audio record` it can also record from the host's audio input.
 - **Networking:** the Ethernet port works (DHCP, ping, DNS, telnet, ssh,
   file transfers in both directions), through user-mode NAT on the host (no
   privileges needed) or a Linux TAP interface.
@@ -150,7 +150,7 @@ You need:
   the Qt window. It needs SDL3 too, which plays the sound. Without it the
   Dear ImGui window is built alone; `-DSG_WITH_QT=OFF` leaves it out on purpose;
 - **Vulkan** (headers, loader and the `glslc` shader compiler; optional)
-  for `--graphics-gpu`
+  for `--graphics BOARD,gpu`
 - **libslirp** for user-mode networking (`--net user`). Without it only
   `--net tap:NAME` is available.
 
@@ -224,7 +224,7 @@ the boot PROMs and, for IRIX, your own installation media.
 
 Put your PROM dumps, under any names, in a `roms` folder: the one in the
 SiliconGhost folder (below), or one in the folder you start it from, or one
-named with `--prom-dir`. SiliconGhost recognises each dump (by its checksum,
+named with `--roms`. SiliconGhost recognises each dump (by its checksum,
 or else the version string inside it) and starts each machine with the
 newest one that suits it: an Indy (IP24) PROM for the Indy, 5.3 Rev B10
 (070-9101-011) or later with an R5000, 5.0 Rev B6 (070-9101-007) or later
@@ -241,10 +241,10 @@ Given options on the command line, it powers on at once with them:
 
 ```sh
 # The PROM (from ./roms), with the serial console on the terminal
-build/siliconghost --nvram indy.nvram --no-graphics --headless
+build/siliconghost --nvram indy.nvram --graphics none --headless
 
 # IRIX from an installed disk, with the CD available
-build/siliconghost --nvram indy.nvram --disk irix.img --cdrom irix53.img --cpu-mhz 175
+build/siliconghost --nvram indy.nvram --disk irix.img --cdrom irix53.img --cpu r4400sc@175
 ```
 
 The machines and what each can be fitted with:
@@ -265,42 +265,32 @@ without graphics (sold as the Challenge S and Challenge M servers) are on the
 command line only.
 `r4400sc-2mb` is the R4400SC with 2 MB of secondary cache.
 
-Main options (`siliconghost --help` lists them all):
+The options (`siliconghost --help` lists them too, and `siliconghost --help indy`
+what that machine can be fitted with and whether its PROM is there):
 
 | Option | Meaning |
 |---|---|
-| `--prom-dir DIR` | folder of boot PROM dumps, from which the one the machine needs is chosen (default `./roms`, else `roms` in the SiliconGhost folder) |
 | `--machine indy\|indigo2\|indigo2-impact\|indigo2-r10000` | the machine (default Indy): `indigo2` is the teal Indigo² (IP22), `indigo2-impact` the purple Indigo² IMPACT with an R4400 (IP22; needs the 5.3 PROM), `indigo2-r10000` the Indigo² IMPACT 10000 (IP28, with its own PROM). Combinations of machine, processor, clock, graphics and memory that SGI never sold are refused with the choices that would fit: see the table below |
-| `--nvram FILE` | NVRAM (the DS1386, and on the Indigo² the serial EEPROM), loaded at start and saved whenever the guest changes it |
-| `--disk FILE` / `--cdrom FILE` | SCSI disk (ID 1) / CD-ROM (ID 4) image; repeat `--cdrom` for a set of discs |
+| `--cpu MODEL[@MHZ]` | processor module, and the clock it runs at, e.g. `r4400sc@175` (default: the machine's usual module and clock) |
 | `--ram MB` | memory size: 16, 32, 48, 64, 80, 96, 128, 144, 160, 192 or 256 (one or two banks of 16, 32, 64 or 128; default 64); on the Indigo² up to three banks (384); on the IP28 up to three banks of 64, 128, 256 or 512 (512 in two at most; 1024 in all) |
-| `--cpu r4400sc\|r4400sc-2mb\|r4000sc\|r4000pc\|r4600sc\|r4600pc\|r5000sc\|r5000pc\|r10000` | processor module (default R4400SC; R10000 on the IP28, its only choice) |
-| `--cpu-mhz N` | CPU clock: one the module shipped at on that platform (default: the module's usual clock) |
-| `--any-clock` | allow a `--cpu-mhz` no such machine shipped with |
-| `--graphics xl8\|xl24\|xz\|elan\|extreme\|solid-impact\|high-impact\|high-impact-aa\|max-impact\|none` | the machine's own board is the default: the 24-bit Newport in the Indy and the teal Indigo², Maximum IMPACT with 4 MB of texture memory in the two IMPACT models. `high-impact-1mb` and `max-impact-1mb` have 1 MB of texture memory. The Indy and the teal Indigo² also run with no board (the console is then on the first serial port) |
-| `--graphics-gpu` | draw the IMPACT boards' OpenGL on this computer's graphics card (Vulkan 1.2) instead of the processor; off by default. A colour may differ by a step here and there; without a suitable card the processor draws |
+| `--graphics xl8\|xl24\|xz\|elan\|extreme\|solid-impact\|high-impact\|high-impact-aa\|max-impact\|none` | the machine's own board is the default: the 24-bit Newport in the Indy and the teal Indigo², Maximum IMPACT with 4 MB of texture memory in the two IMPACT models. `high-impact-1mb` and `max-impact-1mb` have 1 MB of texture memory. The Indy and the teal Indigo² also run with no board (the console is then on the first serial port). `BOARD,gpu` draws the IMPACT boards' OpenGL on this computer's graphics card (Vulkan 1.2) instead of the processor: a colour may differ by a step here and there, and without a suitable card the processor draws |
+| `--roms DIR` | the folder with all ROM files, from which the one the machine needs is chosen (default `./roms`, else `roms` in the SiliconGhost folder) |
+| `--nvram FILE` | NVRAM (the DS1386, and on the Indigo² the serial EEPROM), loaded at start and saved whenever the guest changes it |
 | `--console graphics\|serial` | write the PROM's console setting to the NVRAM at power-on: the screen and keyboard, or serial port 1 (default: leave it as the NVRAM has it) |
-| `--graphics-rev N` | the board revision the Newport reports, 0-7 (default 0); drivers pick timings and cursor offsets by it |
-| `--headless` | no window: both serial ports use the terminal |
-| `--ui qt\|imgui` | which window: Qt 6 (the default where built in) or Dear ImGui |
-| `--look irix\|native` | how the Qt window is drawn: as the IRIX desktop drew its windows (default), or as this computer's other windows |
-| `--foreground` | keep the window's messages on the terminal instead of in the background |
-| `--settings FILE` | start from a settings file saved by the window |
-| `--version` | print the version and exit |
-| `--timing realtime\|cycle\|max\|free` | how guest time relates to host time (see below) |
-| `--no-audio` | do not play the machine's audio |
-| `--audio-in` | let the machine record from the host's audio input (off by default) |
+| `--disk FILE` / `--cdrom FILE` | SCSI disk (ID 1) / CD-ROM (ID 4) image; repeat `--cdrom` for a set of discs |
 | `--net user\|tap:NAME\|none` | Ethernet through user-mode NAT (default), a TAP interface, or none |
-| `--hostfwd tcp\|udp:HOST:GUEST` | with `--net user`, forward a host port to the guest |
-| `--share DIR` | with `--net user`, share a folder with the guest by NFS (see *Sharing a folder with the guest*) |
-| `--share-read-only` | the guest cannot change the shared folder |
+| `--mac ADDR` | Ethernet address stored in the NVRAM |
+| `--forward [udp:]HOSTPORT:PORT` | with `--net user`, forward a port of this computer to the guest; may be repeated |
+| `--share DIR[,ro]` | with `--net user`, share a folder with the guest by NFS; `,ro`: the guest cannot change it (see *Sharing a folder with the guest*) |
 | `--netinstall DIR` | with `--net user`, let the guest boot and install IRIX over the network from this folder (see *Installing IRIX over the network*) |
-| `--no-jit`, `--no-block-cache`, `--no-idle-skip` | turn off the speed-ups |
-| `--no-quick-scsi-scan` | absent SCSI devices answer after the controller's programmed selection timeout instead of within 1 ms |
-| `--dump-state` | print the CPU registers when the emulator stops (for debugging) |
-| `--load-elf FILE` | run a bare-metal MIPS ELF program instead of the PROM (no PROM needed); implies `--headless` and, unless `--timing` is given, `free` |
-| `--test-device` | fit the bare-metal test device in GIO expansion slot 0: console output, a host clock, an instruction count and an exit code, for bare-metal test and benchmark programs |
-| `--test-run-config N` | the value the test device reports in its run configuration register |
+| `--settings FILE` | start from a settings file saved by the window |
+| `--timing realtime\|cycle\|max\|free` | how guest time relates to host time (see below) |
+| `--audio on\|off\|record` | play the machine's audio (default), do not, or also let it record from the host's audio input |
+| `--look irix\|native\|imgui` | how the Qt window is drawn: as the IRIX desktop drew its windows (default), or as this computer's other windows; or the Dear ImGui window instead |
+| `--headless` | no window: both serial ports use the terminal |
+| `--screenshot FILE` | save the screen as a PPM picture at the end |
+| `--log LEVEL` | `error`, `warn`, `info`, `debug` or `trace`; the messages stay on the terminal |
+| `--debug LIST` | settings for work on the emulator, separated by commas (`--help debug` lists them): turning the speed-ups off (`no-jit`, `no-block-cache`, `no-idle-skip`), clocks no such machine shipped with (`any-clock`), running a bare-metal MIPS program instead of the PROM (`elf=FILE`), with a test device in GIO expansion slot 0 (`test-device`), and so on |
 
 ### The window
 
@@ -313,7 +303,7 @@ start. Started headless, it looks for PROMs in the same `roms` folder.
 
 Started from a terminal, the window carries on in the background and the
 terminal is free again at once; its messages go to `siliconghost.log`
-(*Help > About* shows the path). `--foreground` or `--log` keeps them on
+(*Help > About* shows the path). `--log` keeps them on
 the terminal, and `--headless` always runs there.
 
 The Newport screen fills the window between a menu bar and a status bar;
@@ -381,7 +371,7 @@ why it could not open a window.
 
 ### The Qt window
 
-Built with Qt 6, SiliconGhost opens a Qt window on Linux; `--ui imgui` opens the
+Built with Qt 6, SiliconGhost opens a Qt window on Linux; `--look imgui` opens the
 Dear ImGui one described above. Both have the same functions and share
 `settings.ini`. The Qt window differs in this:
 
@@ -417,7 +407,7 @@ it is in the drive; the start-up messages (`--log info`) name each disc as
 it goes in. The IRIX 6.5 Base Documentation disc is a plain ISO 9660 disc to
 browse, not an installer distribution, so the installer cannot open it.
 
-Install with the graphics board present (no `--no-graphics`): IRIX only
+Install with the graphics board present (no `--graphics none`): IRIX only
 installs the kernel driver and X server of the board it finds. A disk
 installed with one kind of board (Newport; XZ, Elan and Extreme; IMPACT)
 therefore starts with a black screen or on the serial console with another kind:
@@ -426,7 +416,7 @@ install IRIX anew for it. To add the Newport's to a system installed without gra
 `eoe1.sw.unix`, `eoe1.sw.gfx_lib` and `x_eoe.sw.Server`, and let it rebuild
 the kernel.
 
-With `--no-graphics`, an NVRAM set to `console=g` disables autoboot; choose
+With `--graphics none`, an NVRAM set to `console=g` disables autoboot; choose
 *Start System* from the menu, or start with `--console serial`.
 
 ### Sharing a folder with the guest
@@ -449,7 +439,7 @@ For every start, in `/etc/fstab`: `10.0.2.2:/share /share nfs rw,bg 0 0`
 (IRIX 5.3: `nfs3` in place of `nfs`).
 
 - The guest cannot leave the folder; symbolic links in it are followed by the
-  guest, in its own file system. `--share-read-only` keeps it from changes.
+  guest, in its own file system. `--share DIR,ro` keeps it from changes.
 - In the guest all files belong to root, and every user may do with them what
   the emulator's user may on the host. Only root can change modes and dates.
 - File names are passed on as they are; IRIX shows umlauts and other
@@ -533,7 +523,7 @@ To find where a connection stops, check in order: `netstat -rn` (a
 under *Setting up the guest* in Settings → Network.
 
 Connections from the host reach the guest through forwarded ports, e.g.
-`--hostfwd tcp:2323:23` and `telnet localhost 2323`.
+`--forward 2323:23` and `telnet localhost 2323`.
 
 The name server at 10.0.2.3 passes queries to the host's first IPv4 name
 server; if the host has none (only IPv6 ones), give the guest a public name
@@ -582,7 +572,7 @@ explicit colours (`xterm -bg ... -fg ...`).
 
 ### Running NetBSD
 
-NetBSD/sgimips 9.0 runs on the serial console (start with `--no-graphics
+NetBSD/sgimips 9.0 runs on the serial console (start with `--graphics none
 --console serial`; see the limitations below about its
 graphics console). To start its installer from the CD image, from the
 Command Monitor:

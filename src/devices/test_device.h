@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Andy Taylor
-// Bare-metal test device: lets a program loaded with --load-elf print to the
+// Bare-metal test device: lets a program loaded with --debug elf=FILE print to the
 // host, read a host clock and the count of instructions retired, and end the
 // emulator with an exit code.
 //

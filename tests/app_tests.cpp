@@ -5,6 +5,7 @@
 #include <fstream>
 #include <string>
 
+#include "app/options.h"
 #include "app/proms.h"
 #include "app/session.h"
 #include "app/settings.h"
@@ -466,5 +467,67 @@ TEST(cdrom_lock_holds_the_disc_in) {
         const u8 tur[6] = {0x00};
         CHECK_EQ(cd.command(tur, 6).status, 0x02);
     }
+    std::filesystem::remove(path);
+}
+
+TEST(options_describe_a_machine) {
+    std::string error;
+    const auto parse = [&](std::vector<std::string> args, app::Options& o) {
+        o = {};
+        error.clear();
+        return app::parse_options(args, o, error);
+    };
+    app::Options o;
+    CHECK(parse({}, o));
+    CHECK(!o.machine_given);
+    CHECK(parse({"--look", "native", "--log", "info"}, o));  // the window only: nothing to power on
+    CHECK(!o.machine_given && o.foreground);
+    CHECK(parse({"--machine", "indigo2-impact", "--cpu", "r4400sc-2mb@250", "--graphics", "high-impact,gpu", "--roms", "some/roms"}, o));
+    CHECK(o.machine_given && !o.headless);
+    CHECK_STR(o.settings.cpu, std::string("r4400sc-2mb"));
+    CHECK_EQ(o.settings.cpu_mhz, 250.0);
+    CHECK_STR(o.settings.graphics_board, std::string("high-impact"));
+    CHECK(o.settings.graphics_gpu);
+    CHECK_STR(o.settings.prom_dir, std::string("some/roms"));
+    // What is left out comes from the machine.
+    CHECK(parse({"--machine", "indigo2-r10000", "--ram", "128"}, o));
+    CHECK_STR(o.settings.cpu, std::string("r10000"));
+    CHECK_STR(o.settings.graphics_board, std::string("max-impact"));
+    CHECK(parse({"--graphics", "none", "--forward", "2323:23", "--forward", "udp:69:69", "--share", "/a,b,ro", "--audio", "record"}, o));
+    CHECK(!o.settings.graphics && o.settings.audio && o.settings.audio_in && o.settings.share_read_only);
+    CHECK_STR(o.settings.share, std::string("/a,b"));
+    CHECK_EQ(o.settings.forwards.size(), 2u);
+    CHECK(!o.settings.forwards[0].udp && o.settings.forwards[1].udp);
+    CHECK(parse({"--debug", "no-jit,max=1000", "--debug", "graphics-rev=3"}, o));
+    CHECK(!o.settings.jit && o.headless && o.max_cycles == 1000 && o.settings.graphics_rev == 3);
+    CHECK(o.settings.timing == Pacer::Mode::Free);
+    CHECK(parse({"--debug", "max=1000", "--timing", "cycle"}, o));
+    CHECK(o.settings.timing == Pacer::Mode::Cycle);
+
+    CHECK(!parse({"--cpu", "r4400sc@177"}, o));
+    CHECK(error.find("any-clock") != std::string::npos);
+    CHECK(parse({"--cpu", "r4400sc@177", "--debug", "any-clock"}, o));
+    CHECK_EQ(o.settings.cpu_mhz, 177.0);
+    CHECK(!parse({"--prom-dir", "x"}, o));
+    CHECK(error.find("--roms DIR") != std::string::npos);
+    CHECK(!parse({"--colour", "blue"}, o));
+    CHECK(!parse({"--ram"}, o));
+    CHECK(!parse({"--audio", "loud"}, o));
+    CHECK(!parse({"--debug", "no-jit,nonsense"}, o));
+
+    CHECK(parse({"--help"}, o));
+    CHECK(o.print.find("--roms") != std::string::npos);
+    CHECK(parse({"--help", "indigo2-r10000"}, o));
+    CHECK(o.print.find("r10000") != std::string::npos && o.print.find("r5000") == std::string::npos);
+    CHECK(!parse({"--help", "onion"}, o));
+
+    // Options override the settings file, wherever it is named.
+    const std::string path = temp_path("sg_options_test.ini");
+    app::Settings s;
+    s.ram_mb = 128, s.disk = "a.img";
+    CHECK(app::save_settings(path, s, error));
+    CHECK(parse({"--ram", "96", "--settings", path}, o));
+    CHECK_EQ(o.settings.ram_mb, 96u);
+    CHECK_STR(o.settings.disk, std::string("a.img"));
     std::filesystem::remove(path);
 }

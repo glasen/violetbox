@@ -129,7 +129,7 @@ std::vector<unsigned> ram_sizes(ip22::Board board, const CpuModel* cpu);
 // clock that module shipped at, a memory size that fits and the machine's
 // graphics board, each kept if it already was valid. `changed`: the machine
 // or processor was just chosen; otherwise a clock that never shipped is kept
-// too, so one chosen with --any-clock survives.
+// too, so one chosen with --debug any-clock survives.
 void make_consistent(Settings& s, bool changed);
 // An Indigo2 described with IMPACT graphics is the Indigo2 IMPACT: older
 // settings files and command lines did not tell the two apart. Nor did they

@@ -16,13 +16,12 @@
 #include <vector>
 
 #include "app/detach.h"
+#include "app/options.h"
 #include "app/proms.h"
 #include "app/session.h"
 #include "app/settings.h"
 #include "core/log.h"
 #include "cpu/r4000/disasm.h"
-#include "net/slirp_backend.h"
-#include "net/tap_backend.h"
 
 #if defined(SG_HAVE_SDL3)
 #include "app/display_sdl.h"
@@ -47,107 +46,6 @@ void on_stop_signal(int) { g_interrupted = 1; }
 #if defined(SIGUSR1)
 void on_disc_signal(int) { g_next_disc = 1; }
 #endif
-
-void usage(const char* argv0) {
-    std::fprintf(stderr,
-                 "SiliconGhost %s\n"
-                 "usage: %s [options]\n"
-                 "With no options the window opens with the machine off and the last settings.\n"
-                 "  --version        print the version and exit\n"
-                 "  --prom-dir DIR   folder of boot PROM images; the one the machine needs is chosen\n"
-                 "                   (default: ./roms, else roms in the SiliconGhost folder)\n"
-                 "  --nvram FILE     DS1386 NVRAM image, loaded at start and saved when it changes\n"
-                 "  --disk FILE      SCSI disk image (ID 1)\n"
-                 "  --cdrom FILE     SCSI CD-ROM image (ID 4), e.g. a raw dump of IRIX media; give it\n"
-                 "                   more than once for a set of discs: ejecting one inserts the next\n"
-#if defined(SIGUSR1)
-                 "                   (as do Ctrl+Alt+E in the window and SIGUSR1)\n"
-#else
-                 "                   (as does Ctrl+Alt+E in the window)\n"
-#endif
-                 "  --settings FILE  start from a settings file saved by the window (options after it\n"
-                 "                   override it)\n"
-                 "  --mac ADDR       Ethernet address stored in NVRAM (default 08:00:69:0c:5e:01 if unset)\n",
-                 SG_VERSION, argv0);
-    // Only the network connections this build and host can make.
-    const bool user = sg::net::slirp_available(), tap = sg::net::tap_available();
-    std::fputs("  --net MODE       ", stderr);
-    if (user)
-        std::fputs("user:     NAT through the host, no privileges needed (the default;\n"
-                   "                             the guest is 10.0.2.15, the host and gateway 10.0.2.2,\n"
-                   "                             DNS 10.0.2.3)\n                   ",
-                   stderr);
-    if (tap) std::fputs("tap:NAME: an existing TAP interface\n                   ", stderr);
-    std::fputs("none:     no cable\n", stderr);
-    if (user)
-        std::fputs("  --hostfwd tcp|udp:HOSTPORT:GUESTPORT\n"
-                   "                   with --net user, forward a port on the host's loopback\n"
-                   "                   interface to the guest (may be repeated)\n"
-                   "  --netinstall DIR with --net user, let the guest boot and install IRIX from this\n"
-                   "                   folder over the network, at 10.0.2.2: BOOTP and TFTP for the\n"
-                   "                   PROM, rsh for inst (read-only)\n"
-                   "  --share DIR      with --net user, share this folder with the guest by NFS; in\n"
-                   "                   IRIX 6.5 at /hosts/10.0.2.2/share, or as root:\n"
-                   "                   mount 10.0.2.2:/share /mnt (IRIX 5.3: mount -t nfs3)\n"
-                   "  --share-read-only\n"
-                   "                   the guest cannot change what is in the shared folder\n",
-                   stderr);
-    std::fprintf(stderr,
-                 "  --machine BOARD  indy (default), indigo2 (the teal one), indigo2-impact (the purple one,\n"
-                 "                   R4400) or indigo2-r10000 (Indigo2 IMPACT 10000, IP28)\n"
-                 "  --ram MB         memory size: 16, 32, 48, 64, 80, 96, 128, 144, 160, 192 or 256\n"
-                 "                   (one or two banks of 16, 32, 64 or 128; default 64); on the\n"
-                 "                   IP22 Indigo2s up to three banks, to 384; on the indigo2-r10000 up to\n"
-                 "                   three banks of 64, 128, 256 or 512 (512 in two at most), to 1024\n"
-                 "  --cpu MODEL      indy: r4400sc (default), r4000sc, r4000pc, r4600sc, r4600pc, r5000sc or\n"
-                 "                   r5000pc; indigo2: r4400sc, r4400sc-2mb (2 MB secondary cache),\n"
-                 "                   r4000sc or r4600sc; indigo2-impact: r4400sc-2mb or r4400sc;\n"
-                 "                   indigo2-r10000: r10000\n"
-                 "  --cpu-mhz N      pipeline clock: one the module shipped at (default 150)\n"
-                 "  --any-clock      allow a clock no such machine shipped with\n"
-                 "  --graphics BOARD xl24 (the 24-bit Newport, the default), xz, or on the indy xl8 (8-bit\n"
-                 "                   Newport) and on the indigo2 elan (the later XZ) or extreme;\n"
-                 "                   on indigo2-impact and indigo2-r10000 max-impact (Maximum\n"
-                 "                   IMPACT), or high-impact (either also with -1mb: 1 MB of texture memory\n"
-                 "                   instead of 4), high-impact-aa or solid-impact; none on indy and indigo2 only\n"
-                 "  --graphics-rev N the board revision it reports, 0-7 (default 0)\n"
-                 "  --graphics-gpu   draw IMPACT's OpenGL on this computer's graphics card (Vulkan;\n"
-                 "                   default: on the processor)\n"
-                 "  --no-graphics    leave the GFX slot empty (serial console only), as --graphics none\n"
-                 "  --console WHERE  graphics or serial: set the PROM's console in NVRAM at power-on\n"
-                 "                   (default: leave it as the NVRAM has it)\n"
-                 "  --headless       no window: both serial ports use this terminal\n"
-                 "  --ui qt|imgui    which window: Qt 6 (the default where built in) or Dear ImGui\n"
-                 "  --foreground     keep the window's messages on this terminal (the window otherwise\n"
-                 "                   runs in the background, writing them to siliconghost.log)\n"
-                 "  --screenshot F   on exit, save the display as a binary PPM image\n"
-                 "  --max N          stop after N cycles (default: run until Ctrl-C); implies --headless\n"
-                 "  --timing MODE    realtime: guest clocks follow the host clock and the CPU runs as\n"
-                 "                             fast as the host allows (default)\n"
-                 "                   cycle:    one cycle per instruction, reproducible; waits when ahead\n"
-                 "                   max:      as realtime, with disk and Ethernet as fast as the\n"
-                 "                             host allows\n"
-                 "                   free:     no waiting; guest time runs ahead (default with --max)\n"
-                 "  --no-idle-skip   execute idle loops instead of skipping to the next event\n"
-                 "  --no-quick-scsi-scan  absent SCSI targets answer after the controller's programmed\n"
-                 "                   timeout, not within 1 ms\n"
-                 "  --no-block-cache interpret every instruction individually (for comparison)\n"
-                 "%s"
-                 "  --no-audio       do not play the machine's audio output\n"
-                 "  --audio-in       let the machine record from the host's audio input\n"
-                 "  --trace          disassemble every instruction to stderr (very slow)\n"
-                 "  --dump-state     print the CPU registers when the emulator stops\n"
-                 "  --load-elf F     run bare-metal MIPS ELF program F instead of the PROM (no PROM needed);\n"
-                 "                   implies --headless and, unless --timing is given, free\n"
-                 "  --test-device    fit the bare-metal test device (console, host clock, exit code)\n"
-                 "  --test-run-config N  value the test device reports in its run configuration register\n"
-                 "  --look irix|native  how the Qt window is drawn: as on IRIX (default) or as the desktop's own\n"
-                 "  --log LEVEL      trace|debug|info|warn|error (default warn)\n"
-                 "In the window, the Machine and Media menus hold the same choices; Ctrl-C quits.\n",
-                 sg::mips::R4000::jit_available()
-                     ? "  --no-jit         run decoded blocks without translating them to host code\n"
-                     : "");
-}
 
 void dump_state(sg::mips::R4000& cpu) {
     using namespace sg::mips;
@@ -263,12 +161,6 @@ void run_headless(sg::app::Session& session, unsigned long long max_cycles) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    sg::app::Settings settings;
-    std::string screenshot, settings_file;
-    unsigned long long max_cycles = ~0ull;
-    bool trace = false, dump = false, headless = false, timing_given = false, foreground = false, log_given = false;
-    bool imgui = false;  // the Dear ImGui window rather than the Qt one
-    bool any_clock = false, cpu_given = false, mhz_given = false, graphics_given = false;
     sg::log::set_level(sg::log::Level::Warn);
 #if defined(SIGPIPE)
     // A write to a connection the far end has closed (a forwarded port's
@@ -276,161 +168,33 @@ int main(int argc, char** argv) {
     std::signal(SIGPIPE, SIG_IGN);
 #endif
 
-    // Options that describe a machine. Finder on older macOS passes a process
-    // serial number, which is not one, nor is --foreground.
-    int real_args = 0;
-    for (int i = 1; i < argc; ++i)
-        if (!std::strcmp(argv[i], "--ui") || !std::strcmp(argv[i], "--look")) ++i;
-        else if (std::strncmp(argv[i], "-psn_", 5) != 0 && std::strcmp(argv[i], "--foreground") != 0) ++real_args;
-    for (int i = 1; i < argc; ++i) {
-        const char* a = argv[i];
-        if (!std::strncmp(a, "-psn_", 5)) continue;
-        auto next = [&]() -> std::string {
-            if (i + 1 >= argc) {
-                usage(argv[0]);
-                std::exit(2);
-            }
-            return argv[++i];
-        };
-        // Options that map onto a setting.
-        static const struct {
-            const char* flag;
-            const char* key;
-        } kValued[] = {{"--prom-dir", "prom_dir"},  {"--nvram", "nvram"},     {"--disk", "disk"},
-                       {"--cdrom", "cdrom"}, {"--mac", "mac"},         {"--net", "net"},
-                       {"--hostfwd", "hostfwd"}, {"--netinstall", "net_install"}, {"--share", "share"}, {"--ram", "ram_mb"},  {"--cpu", "cpu"},  {"--machine", "machine"},
-                       {"--cpu-mhz", "cpu_mhz"}, {"--graphics", "graphics"},
-                       {"--graphics-rev", "graphics_rev"}, {"--console", "console"}, {"--timing", "timing"},
-
-                       {"--look", "look"},
-                       {"--log", "log"}};
-        static const struct {
-            const char* flag;
-            const char* key;
-            const char* value;
-        } kSwitches[] = {{"--no-graphics", "graphics", "0"}, {"--graphics-gpu", "graphics_gpu", "1"},
-                         {"--no-idle-skip", "idle_skip", "0"},
-                         {"--no-block-cache", "block_cache", "0"}, {"--no-jit", "jit", "0"},
-                         {"--no-quick-scsi-scan", "quick_scsi_scan", "0"},
-                         {"--no-audio", "audio", "0"},        {"--audio-in", "audio_in", "1"},
-                         {"--share-read-only", "share_read_only", "1"}};
-        std::string key, value, error;
-        for (const auto& v : kValued)
-            if (!std::strcmp(a, v.flag)) key = v.key, value = next();
-        for (const auto& v : kSwitches)
-            if (!std::strcmp(a, v.flag)) key = v.key, value = v.value;
-        if (!key.empty()) {
-            if (key == "timing") timing_given = true;
-            if (key == "cpu") cpu_given = true;
-            if (key == "cpu_mhz") mhz_given = true;
-            if (key == "graphics") graphics_given = true;
-            if (!sg::app::set_option(settings, key, value, error)) {
-                std::fprintf(stderr, "error: %s %s\n", a, error.c_str());
-                return 2;
-            }
-            if (key == "log") {
-                sg::app::apply_log_level(value);
-                log_given = true;
-            }
-        } else if (!std::strcmp(a, "--settings")) {
-            settings_file = next();
-            if (!sg::app::load_settings(settings_file, settings, error)) {
-                std::fprintf(stderr, "error: %s\n", error.c_str());
-                return 2;
-            }
-        } else if (!std::strcmp(a, "--load-elf")) settings.load_elf = next();
-        else if (!std::strcmp(a, "--test-device")) settings.test_device = true;
-        else if (!std::strcmp(a, "--test-run-config"))
-            settings.test_run_config = static_cast<sg::u32>(std::strtoul(next().c_str(), nullptr, 0));
-        else if (!std::strcmp(a, "--screenshot")) screenshot = next();
-        else if (!std::strcmp(a, "--max")) max_cycles = std::strtoull(next().c_str(), nullptr, 0);
-        else if (!std::strcmp(a, "--trace")) trace = true;
-        else if (!std::strcmp(a, "--any-clock")) any_clock = true;
-        else if (!std::strcmp(a, "--dump-state")) dump = true;
-        else if (!std::strcmp(a, "--headless")) headless = true;
-        else if (!std::strcmp(a, "--ui")) {
-            const std::string ui = next();
-            if (ui != "qt" && ui != "imgui") {
-                std::fprintf(stderr, "error: --ui expects qt or imgui\n");
-                return 2;
-            }
-            imgui = ui == "imgui";
-#if !defined(SG_HAVE_QT)
-            if (!imgui) {
-                std::fprintf(stderr, "error: this build has no Qt window\n");
-                return 2;
-            }
-#endif
-        }
-        else if (!std::strcmp(a, "--foreground")) foreground = true;
-        else if (!std::strcmp(a, "--version")) {
-            std::printf("SiliconGhost %s\n", SG_VERSION);
-            return 0;
-        } else if (!std::strcmp(a, "--help") || !std::strcmp(a, "-h")) {
-            usage(argv[0]);
-            return 0;
-        } else {
-            usage(argv[0]);
-            return 2;
-        }
+    sg::app::Options options;
+    std::string error;
+    if (!sg::app::parse_options({argv + 1, argv + argc}, options, error)) {
+        std::fprintf(stderr, "error: %s\n", error.c_str());
+        return 2;
     }
-    // An Indigo2 given IMPACT graphics is the Indigo2 IMPACT, an R4400SC at a
-    // clock only the module with 2 MiB of cache had is that one. A machine
-    // chosen here without a processor or graphics board gets its own.
-    if (graphics_given || mhz_given) sg::app::update_names(settings);
-    const sg::app::Platform& platform = sg::app::platform_of(settings);
-    if (!cpu_given)
-        if (const sg::app::CpuModel* m = sg::app::find_cpu_model(settings.cpu);
-            !m || !m->fits(platform) || (!mhz_given && !any_clock && !m->sold_at(platform, settings.cpu_mhz))) {
-            settings.cpu = platform.cpu;
-            cpu_given = true;
-        }
-    if (!graphics_given) {
-        if (!platform.takes(settings.graphics_board)) settings.graphics_board = platform.usual_graphics;
-        if (!platform.headless) settings.graphics = true;
+    if (!options.print.empty()) {
+        std::fputs(options.print.c_str(), stdout);
+        return 0;
     }
-    // Without a clock given here, the module runs at one it shipped with.
-    if (!mhz_given && !any_clock)
-        if (const sg::app::CpuModel* m = sg::app::find_cpu_model(settings.cpu))
-            if (m->fits(platform) && !m->sold_at(platform, settings.cpu_mhz)) settings.cpu_mhz = m->mhz(platform).front();
-    {
-        std::string error;
-        if (!sg::app::check_hardware(settings, any_clock, error)) {
-            std::fprintf(stderr, "error: %s\n", error.c_str());
-            return 2;
-        }
-        // A machine described here needs its PROM: say so before anything starts.
-        sg::app::PromImage prom;
-        if ((real_args > 0 || headless) && settings.load_elf.empty() && !sg::app::select_prom(settings, prom, error)) {
-            std::fprintf(stderr, "error: %s\n", error.c_str());
-            return 2;
-        }
-    }
-    if (!settings.load_elf.empty()) {  // a bare-metal program: console only, as fast as possible
-        headless = true;
-        if (!timing_given) settings.timing = sg::Pacer::Mode::Free;
-    }
-    if (max_cycles != ~0ull) {
-        headless = true;
-        if (!timing_given) settings.timing = sg::Pacer::Mode::Free;
-    }
-    if (trace) {
-        headless = true;
-        settings.idle_skip = false;
+    const sg::app::Settings& settings = options.settings;
+    // A machine described here needs its PROM: say so before anything starts.
+    if (sg::app::PromImage prom;
+        options.machine_given && settings.load_elf.empty() && !sg::app::select_prom(settings, prom, error)) {
+        std::fprintf(stderr, "error: %s\n", error.c_str());
+        return 2;
     }
     sg::app::apply_log_level(settings.log);
 
 #if defined(SG_HAVE_SDL3)
     // The window runs in the background, leaving the terminal free, unless
-    // its messages were asked for (--log, --foreground).
+    // its messages were asked for (--log).
     std::string log_file;
-    if (!headless && !foreground && !log_given) {
+    if (!options.headless && !options.foreground) {
         log_file = sg::app::user_file("siliconghost.log");
         if (sg::app::detach_from_terminal(argc, argv, log_file) == sg::app::Detach::Parent) return 0;
     }
-#else
-    (void)foreground;  // no window: the terminal is always the console
-    (void)log_given;
 #endif
 
     std::signal(SIGINT, on_stop_signal);
@@ -440,24 +204,23 @@ int main(int argc, char** argv) {
 #endif
 
 #if defined(SG_HAVE_SDL3)
-    if (!headless) {
-        sg::app::GuiOptions options;
-        options.settings_file = settings_file;
-        options.power_on = real_args > 0;  // started with a machine described: power it on
-        options.screenshot = screenshot;
-        options.log_file = log_file;
+    if (!options.headless) {
+        sg::app::GuiOptions gui;
+        gui.settings_file = options.settings_file;
+        gui.power_on = options.machine_given;  // started with a machine described: power it on
+        gui.screenshot = options.screenshot;
+        gui.log_file = log_file;
 #if defined(SG_HAVE_QT)
-        const int rc = imgui ? sg::app::run_gui(settings, options, g_interrupted, g_next_disc)
-                             : sg::app::run_gui_qt(settings, options, g_interrupted, g_next_disc);
+        const int rc = options.imgui ? sg::app::run_gui(settings, gui, g_interrupted, g_next_disc)
+                             : sg::app::run_gui_qt(settings, gui, g_interrupted, g_next_disc);
 #else
-        (void)imgui;
-        const int rc = sg::app::run_gui(settings, options, g_interrupted, g_next_disc);
+        const int rc = sg::app::run_gui(settings, gui, g_interrupted, g_next_disc);
 #endif
         if (rc >= 0) return rc;
         std::fprintf(stderr, "note: no window could be opened; using the serial console\n");
     }
 #else
-    if (!headless)
+    if (!options.headless)
         std::fprintf(stderr, "note: this build has no window or sound (SDL3 was not found when it was built); "
                              "using the serial console\n");
 #endif
@@ -467,7 +230,6 @@ int main(int argc, char** argv) {
         std::fputc(byte, stdout);
         std::fflush(stdout);
     });
-    std::string error;
     if (!session.power_on(error)) {
         std::fprintf(stderr, "error: %s\n", error.c_str());
         return 1;
@@ -477,12 +239,12 @@ int main(int argc, char** argv) {
         RawTerminal terminal;
         TerminalInput input(machine);
 #if defined(SG_HAVE_SDL3)
-        const bool sound = (settings.audio || settings.audio_in) && max_cycles == ~0ull;
+        const bool sound = (settings.audio || settings.audio_in) && options.max_cycles == ~0ull;
         const auto audio = sound ? sg::app::start_audio(machine, {settings.audio, settings.audio_in}) : nullptr;
 #endif
-        if (trace) {
+        if (options.trace) {
             auto& cpu = machine.cpu();
-            for (unsigned long long n = 0; n < max_cycles && !g_interrupted && !machine.powered_off(); ++n) {
+            for (unsigned long long n = 0; n < options.max_cycles && !g_interrupted && !machine.powered_off(); ++n) {
                 sg::u32 inst = 0;
                 const bool ok = cpu.debug_read32(cpu.pc, inst);
                 std::fprintf(stderr, "%016llx: %s\n", static_cast<unsigned long long>(cpu.pc),
@@ -490,11 +252,11 @@ int main(int argc, char** argv) {
                 machine.run(1);
             }
         } else {
-            run_headless(session, max_cycles);
+            run_headless(session, options.max_cycles);
         }
         if (machine.powered_off()) std::fprintf(stderr, "\n[powered off]\n");
-        if (dump) dump_state(machine.cpu());
-        if (!screenshot.empty() && !session.save_screenshot(screenshot))
+        if (options.dump_state) dump_state(machine.cpu());
+        if (!options.screenshot.empty() && !session.save_screenshot(options.screenshot))
             std::fprintf(stderr, "screenshot: no video signal\n");
     }
     const int exit_code = session.machine()->exit_code();

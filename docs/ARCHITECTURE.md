@@ -125,7 +125,7 @@ workloads (TLB-heavy, lots of MMIO, FP) need more:
    looked up as the block loop would. Translated code tells the block loop
    which block it finished in. Generated code lives in a buffer mapped
    twice (writable, executable); when it fills, all translations are
-   dropped. `--no-jit` turns the recompiler off.
+   dropped. `--debug no-jit` turns the recompiler off.
 6. **AArch64 recompiler:** the same translation for AArch64 hosts
    (`jit_a64.cpp`, encoder in `src/jit/a64_emitter.h`): callee-saved
    x19-x23 hold the CPU, entry time, entry pc, soft-TLB table and entry
@@ -177,7 +177,7 @@ clock after every 1 ms slice (`--timing`):
   skipping, so the instruction count is unchanged.
 * `cycle`: one cycle per instruction, reproducible from run to run; waits
   when ahead of the wall clock and lags when the host is too slow.
-* `max`: no waiting, one cycle per instruction (the default with `--max`).
+* `max`: no waiting, one cycle per instruction (the default with `--debug max=N`).
 
 ## Front end and host integration
 

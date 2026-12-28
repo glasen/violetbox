@@ -1300,7 +1300,7 @@ void Gui::draw_settings() {
         if (ImGui::BeginTabItem("Storage")) {
             // Left empty, the usual folder (shown in the box) is searched.
             const std::string default_folder = prom_folder(Settings{});
-            path_row("PROM folder", "promdir", edit_.prom_dir, Pick::PromDir, std::nullopt, default_folder.c_str());
+            path_row("ROM folder", "promdir", edit_.prom_dir, Pick::PromDir, std::nullopt, default_folder.c_str());
             {
                 const PromChoice& pc = prom_choice(edit_);
                 ImGui::SetCursorPosX(label_w);

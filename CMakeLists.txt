@@ -147,12 +147,14 @@ endif()
 # Front-end pieces without a window: settings, power control, terminal screen
 add_library(sg_app STATIC
   src/app/detach.cpp
+  src/app/options.cpp
   src/app/proms.cpp
   src/app/session.cpp
   src/app/settings.cpp
   src/app/terminal.cpp
 )
 target_link_libraries(sg_app PUBLIC sg_emu PRIVATE sg_warnings)
+target_compile_definitions(sg_app PRIVATE SG_VERSION="${SG_VERSION}")
 if(WIN32)
   target_link_libraries(sg_app PRIVATE shell32 ole32)  # the Documents folder
 endif()
@@ -187,7 +189,7 @@ if(SG_WITH_SDL3)
     target_compile_definitions(siliconghost PRIVATE SG_HAVE_SDL3=1)
     target_link_libraries(siliconghost PRIVATE sg_imgui SDL3::SDL3)
 
-    # The Qt 6 window (the ImGui one stays available with --ui imgui). Its
+    # The Qt 6 window (the ImGui one stays available with --look imgui). Its
     # keyboard needs the key codes of X11 or Wayland.
     option(SG_WITH_QT "Build the Qt 6 window" ON)
     if(SG_WITH_QT AND UNIX AND NOT APPLE)

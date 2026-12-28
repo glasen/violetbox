@@ -196,7 +196,7 @@ bool check_hardware(const Settings& s, bool any_clock, std::string& error) {
         char buf[64];
         std::snprintf(buf, sizeof buf, "%g MHz", s.cpu_mhz);
         error = std::string("no ") + name + " shipped with the " + cpu->id + " module at " + buf + "; it ran at " +
-                list(speeds, " MHz") + " (add --any-clock to run it at " + buf + " anyway)";
+                list(speeds, " MHz") + " (add --debug any-clock to run it at " + buf + " anyway)";
         return false;
     }
     const std::vector<unsigned> sizes = ram_sizes(platform->board, cpu);

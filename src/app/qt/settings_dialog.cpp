@@ -200,7 +200,7 @@ QWidget* SettingsDialog::storage_page() {
         edit_.prom_dir = t.toStdString();
         show_prom();
     });
-    form->addRow("PROM folder", row({prom_dir_, button("Browse...", [this] {
+    form->addRow("ROM folder", row({prom_dir_, button("Browse...", [this] {
         const QString d = QFileDialog::getExistingDirectory(this, "PROM Folder",
                                                             prom_dir_->text().isEmpty() ? start_folder({}, "roms") : prom_dir_->text());
         if (!d.isEmpty()) prom_dir_->setText(d);
