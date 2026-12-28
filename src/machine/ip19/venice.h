@@ -9,8 +9,10 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
+#include "core/command_queue.h"
 #include "core/scheduler.h"
 #include "core/types.h"
 #include "machine/ip19/venice_raster.h"
@@ -20,7 +22,9 @@ namespace sg::ip19 {
 
 class Venice {
 public:
-    Venice(Scheduler& scheduler, double cpu_hz, Bus& bus, const std::vector<u8>& map_ram, std::function<void(u32)> interrupt);
+    // `threaded`: drawing goes on beside the processor, on a thread of its own.
+    Venice(Scheduler& scheduler, double cpu_hz, Bus& bus, const std::vector<u8>& map_ram, std::function<void(u32)> interrupt,
+           bool threaded = std::thread::hardware_concurrency() > 1);
     void power_on() { retrace_timer_.schedule_in(frame_); }
 
     // The board's own ROM: SGI's GE10prom.u. Without it there is a plain one, which the IO4 PROM of IRIX 5.3 cannot use.
@@ -43,8 +47,8 @@ public:
     // Lets the host's graphics card draw; false, with the reason, if there is none that can.
     bool use_gpu(std::string& error);
 
-    VeniceRaster& raster() { return raster_; }
-    const VeniceRaster& raster() const { return raster_; }
+    VeniceRaster& raster() { return queue_.drain(), raster_; }
+    const VeniceRaster& raster() const { return queue_.drain(), raster_; }
 
     std::function<void(const std::string&)> on_trace;
 
@@ -53,6 +57,7 @@ private:
     void trace(const char* what, u32 off, unsigned size, u64 v);
     void retrace();
     void command(u32 cmd, const std::vector<u32>& words);
+    void command_now(u32 cmd, const std::vector<u32>& words);
 
     bool translate(u32 dma, u64& paddr);  // through the IO4's map
     std::vector<u32> fetch(u32 dma, u32 count);
@@ -99,6 +104,10 @@ private:
     bool feed_full_ = false;
     u32 feed_ = 0, feed_words_ = 0;  // the program's memory for many pixels
     u32 sequence_ = 0;  // becomes visible at the next retrace
+
+    // Commands that only draw or set how to (VeniceGl::only_draws()) on their way to the drawing thread: the command and how many words, then
+    // the words. All others wait until it is done, so the contexts, the planes and what they consist of have one user at a time.
+    mutable CommandQueue queue_;  // (the last: its thread ends first)
 };
 
 }  // namespace sg::ip19

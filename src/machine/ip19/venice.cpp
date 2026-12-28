@@ -96,8 +96,12 @@ const std::array<u8, 0x800> Venice::kWords = [] {
     return words;
 }();
 
-Venice::Venice(Scheduler& scheduler, double cpu_hz, Bus& bus, const std::vector<u8>& map_ram, std::function<void(u32)> interrupt)
-    : bus_(bus), map_ram_(map_ram), interrupt_(std::move(interrupt)), frame_(static_cast<u64>(cpu_hz / 60)), retrace_timer_(scheduler, [this] { retrace(); }) {
+Venice::Venice(Scheduler& scheduler, double cpu_hz, Bus& bus, const std::vector<u8>& map_ram, std::function<void(u32)> interrupt, bool threaded)
+    : bus_(bus), map_ram_(map_ram), interrupt_(std::move(interrupt)), frame_(static_cast<u64>(cpu_hz / 60)), retrace_timer_(scheduler, [this] { retrace(); }),
+      queue_([this](const u32* w, unsigned n) {
+          VeniceGl& gl = *contexts_[context_]->gl;
+          for (const u32* const end = w + n; w != end; w += 1 + (*w & 0xFFFF)) gl.command(*w >> 16, {w + 1, *w & 0xFFFF});
+      }, threaded) {
     add_context();
 }
 
@@ -256,6 +260,18 @@ void Venice::fifo_word(u32 at, u32 v) {
 }
 
 void Venice::command(u32 cmd, const std::vector<u32>& words) {
+    if (words.size() < CommandQueue::kMaxCommand && contexts_[context_]->gl->only_draws(cmd) && !raster_.text_screen() && !on_trace) {
+        u32* const to = queue_.claim();
+        *to = cmd << 16 | static_cast<u32>(words.size());
+        std::copy(words.begin(), words.end(), to + 1);
+        queue_.add(1 + static_cast<unsigned>(words.size()));
+        return;
+    }
+    queue_.drain();
+    command_now(cmd, words);
+}
+
+void Venice::command_now(u32 cmd, const std::vector<u32>& words) {
     if (on_trace) {
         std::string s = "venice cmd ";
         char t[24];

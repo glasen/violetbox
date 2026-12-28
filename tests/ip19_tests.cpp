@@ -163,14 +163,15 @@ namespace {
 // RealityEngine2 with the first 2 MiB of DMA addresses leading to the same memory addresses.
 struct Board {
     static constexpr u32 kMail = 0x40000, kReturn = 0x50000;
+    const bool beside;  // drawing on a thread of its own
     u64 now = 0;
     Scheduler sched;
     std::vector<u8> ram = std::vector<u8>(4u << 20), map_ram = std::vector<u8>(0x10000);
     Bus bus;
     std::vector<u32> interrupts;
-    ip19::Venice venice{sched, 60e6, bus, map_ram, [this](u32 v) { interrupts.push_back(v); }};
+    ip19::Venice venice{sched, 60e6, bus, map_ram, [this](u32 v) { interrupts.push_back(v); }, beside};
 
-    explicit Board(bool started = true) {  // by the driver, or as after power-on
+    explicit Board(bool started = true, bool drawn_beside = true) : beside(drawn_beside) {  // by the driver, or as after power-on
         sched.set_clock([this] { return now; });
         bus.map_ram(0, ram.size(), ram.data());
         constexpr u32 kTable = 0x100000, kEntry = 0xC0000000 | kTable >> 11;
@@ -1261,6 +1262,18 @@ void random_scene(Board& b, u32 uses, unsigned shapes) {
 }
 
 }  // namespace
+
+// Drawing on a thread of its own changes nothing at all.
+TEST(ip19_venice_gl_on_its_own_thread_is_the_same) {
+    for (const u32 uses : {0u, 1u, 2u, 3u, 4u, 0x20u, 0x155u, 0x2AAu, 0xFFFu}) {
+        Board alone(true, false), beside(true, true);
+        random_scene(alone, uses, 1000), random_scene(beside, uses, 1000);
+        const auto &a = alone.venice.raster().planes_gl, &b = beside.venice.raster().planes_gl;
+        CHECK(a.color[0] == b.color[0] && a.color[1] == b.color[1] && a.depth == b.depth && a.stencil == b.stencil);
+        CHECK_EQ(a.changes, b.changes);
+        CHECK(alone.ram == beside.ram);
+    }
+}
 
 // The host's graphics card draws the picture that the processor does; a card may round a colour the other way now and then.
 // Without a card that can there is nothing to test.

@@ -66,6 +66,9 @@ public:
 
     // Carries out a command; false if it is not one of OpenGL's.
     bool command(u32 cmd, std::span<const u32> words);
+    // Whether a command now does nothing but draw or change this object: no answer, nothing for the program's memory, and it is known.
+    // What this looks at is changed only by commands for which it is false.
+    bool only_draws(u32 cmd) const { return mode_ == 0x1C00 && cmd < kDraws.size() && (kDraws[cmd] & (iris_.on ? 2 : 1)); }
     // The number of words of a command that only IRIS GL sends; 0 for the others.
     static u32 iris_words(u32 cmd);
     bool iris() const { return iris_.on; }
@@ -81,6 +84,7 @@ public:
     std::vector<u32> read_pixels(u32 width, u32 height, int x, int y) const;
 
 private:
+    static const std::array<u8, 0x200> kDraws;  // 1: in OpenGL, 2: in IRIS GL
     struct Vertex {
         Vec clip{}, color{}, back{}, tex{}, eye{};
         float x = 0, y = 0, z = 0, q = 1;  // in the window; 1 / w
