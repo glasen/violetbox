@@ -975,16 +975,11 @@ void VeniceGl::triangle(const Vertex& a, const Vertex& b0, const Vertex& c0, flo
     if (x1 >= x2 || y1 >= y2) return;
     struct Edge {
         s64 dx, dy, at;
-        s64 reach = 0;  // how much more it can be at a sample than in the middle of the pixel
-        std::array<s64, VeniceSample::kMost> beside{};
     };
     const s64 px = x1 * 16 + 8, py = y1 * 16 + 8;
     const auto edge = [&](s64 x, s64 y, s64 u, s64 v) {  // positive on the left of (x, y) to (u, v)
         Edge e{-(v - y) * 16, (u - x) * 16, (u - x) * (py - y) - (v - y) * (px - x)};
         if (!(v < y || (v == y && u < x))) --e.at;  // pixels exactly on it belong to one side
-        if (sampling()) {
-            for (unsigned i = 0; i < samples_; ++i) e.beside[i] = (e.dx * s_.sample_at[i][0] + e.dy * s_.sample_at[i][1]) / 16, e.reach = std::max(e.reach, e.beside[i]);
-        }
         return e;
     };
     Edge ea = edge(bx, by, cx, cy), eb = edge(cx, cy, ax, ay), ec = edge(ax, ay, bx, by);
@@ -1022,13 +1017,24 @@ void VeniceGl::triangle(const Vertex& a, const Vertex& b0, const Vertex& c0, flo
         if (card_add(t, x1, y1, x2, y2, kFragments, work)) return;
     }
     to_host(y1, y2);
+    // How much more an edge is at each sample than in the middle of the pixel, and at most
+    std::array<std::array<s64, 3>, VeniceSample::kMost> beside;
+    std::array<s64, 3> reach{};
+    const std::array<const Edge*, 3> edges{&ea, &eb, &ec};
+    if (sampling())
+        for (unsigned i = 0; i < samples_; ++i)
+            for (unsigned k = 0; k < 3; ++k) {
+                beside[i][k] = (edges[k]->dx * s_.sample_at[i][0] + edges[k]->dy * s_.sample_at[i][1]) / 16;
+                reach[k] = std::max(reach[k], beside[i][k]);
+            }
     for (int y = y1; y < y2; ++y) {
         s64 wa = ea.at, wb = eb.at, wc = ec.at;
         const u32 pattern = s_.stipple_polygons ? s_.polygon_pattern[y & 31] : ~0u;
         // The part of the row that is inside all three edges
         s64 from = 0, to = x2 - x1;
-        for (const Edge& e : {ea, eb, ec}) {
-            const s64 at = e.at + e.reach;
+        for (unsigned k = 0; k < 3; ++k) {
+            const Edge& e = *edges[k];
+            const s64 at = e.at + reach[k];
             if (e.dx > 0) { if (at < 0) from = std::max(from, (-at + e.dx - 1) / e.dx); }
             else if (at < 0) to = 0;
             else if (e.dx < 0) to = std::min(to, at / -e.dx + 1);
@@ -1043,8 +1049,8 @@ void VeniceGl::triangle(const Vertex& a, const Vertex& b0, const Vertex& c0, flo
             if (sampling()) {
                 samples = 0;
                 for (unsigned i = 0; i < samples_; ++i) {
-                    const s64 sb = wb + eb.beside[i], sc = wc + ec.beside[i];
-                    if ((wa + ea.beside[i]) >= 0 && sb >= 0 && sc >= 0) samples |= 1u << i;
+                    const s64 sb = wb + beside[i][1], sc = wc + beside[i][2];
+                    if (wa + beside[i][0] >= 0 && sb >= 0 && sc >= 0) samples |= 1u << i;
                     depths[i] = depth(static_cast<float>(sb) * scale, static_cast<float>(sc) * scale);
                 }
                 if (!samples) continue;
@@ -1341,10 +1347,12 @@ bool VeniceGl::command(u32 cmd, std::span<const u32> w) {
     const auto real = [&](std::size_t i) { return i < w.size() ? f(w[i]) : 0.0f; };
     wants_ = Wants::Nothing;
     switch (cmd) {  // what most of a picture consists of changes nothing that the card has to know, and no light
-        case 0x007: case 0x001: case 0x002: case 0x048: case 0x006: case 0x008: case 0x021: case 0x087: case 0x0C1:
-        case 0x07E: case 0x0BD: case 0x0FE: case 0x075: case 0x0C7: case 0x058: case 0x01C: case 0x018: case 0x0C8:
-        case 0x0FC: case 0x0C2: case 0x005: case 0x05C: case 0x0DC: case 0x059: case 0x10A: case 0x14A: case 0x18A: case 0x1CA: case 0x107:
-        case 0x118: case 0x198: case 0x168: case 0x1A8: case 0x1D3: case 0x092: break;
+        case 0x007: case 0x001: case 0x002: case 0x048: case 0x041: case 0x042: case 0x088: case 0x006: case 0x008: case 0x021: case 0x087: case 0x0C1:
+        case 0x07E: case 0x0BD: case 0x0FE: case 0x075: case 0x0BE: case 0x0FD: case 0x0BC: case 0x07D: case 0x07C: case 0x03D: case 0x03C: case 0x0F5:
+        case 0x0F4: case 0x0B5: case 0x003: case 0x043: case 0x0C7: case 0x058: case 0x01C: case 0x018: case 0x0C8:
+        case 0x0FC: case 0x034: case 0x0DB: case 0x03E: case 0x0C2:
+        case 0x0F3: case 0x005: case 0x019: case 0x05C: case 0x04A: case 0x045: case 0x09C: case 0x0DC: case 0x059:
+        case 0x10A: case 0x14A: case 0x18A: case 0x1CA: case 0x107: case 0x118: case 0x198: case 0x168: case 0x1A8: case 0x1D3: case 0x092: break;
         default: if (cmd < 0x00A || cmd > 0x013) card_stale_ = lights_stale_ = true; break;
     }
     if (iris_command(cmd, w)) return true;
