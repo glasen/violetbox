@@ -764,6 +764,13 @@ TEST(ip19_venice_gl_display_list) {
     word(0x007), word(0);
     b.venice.fifo_write(0xFF << 5, 0);
     CHECK_EQ(b.pixel(20, 20), 0xFF0000u);
+
+    // Nor need an address come first: here all before it is done.
+    for (const u32 v : {0x011u, 0u, 0x07Eu, 0u, Board::f(1), 0u}) word(v);
+    for (const auto& [x, y] : {std::pair{-1.0f, -1.0f}, {1.0f, -1.0f}, {1.0f, 1.0f}, {-1.0f, 1.0f}}) word(0x001), word(Board::f(x)), word(Board::f(y));
+    word(0x007), word(0);
+    b.venice.fifo_write(0xFF << 5, 0);
+    CHECK_EQ(b.pixel(20, 20), 0x00FF00u);
 }
 
 TEST(ip19_venice_gl_pixels) {

@@ -230,7 +230,7 @@ void Venice::fifo_word(u32 at, u32 v) {
     }
     if (flushed_ && cmd == 0 && v == kSwitchMark) {
         Context& context = *contexts_[context_];
-        context.cmd = std::exchange(cmd_, 0);
+        context.cmd = std::exchange(cmd_, v);
         context.words = std::exchange(words_, {});
         return;
     }
@@ -238,15 +238,15 @@ void Venice::fifo_word(u32 at, u32 v) {
     const u32 whole = cmd_ == 0x1C0 && !words_.empty() ? 1 + words_[0] : kWords[cmd_];  // (long images come in several bursts)
     if (flushed_ && cmd_ && words_.size() < whole) return;
     if (cmd == 0 && !(at & 0x8000)) {
-        // After the last word of a command, the next one is a command's number: display lists consist of these.
+        // With no command open, or after its last word, the next one is a command's number: display lists consist of these.
         const bool image = in_list_ && cmd_ == 0x1C0;
         const u32 wanted = image && !words_.empty() ? 1 + words_[0] : kWords[cmd_];
-        if (wanted && words_.size() >= wanted) {
-            command(cmd_, words_);
+        if (!cmd_ || (wanted && words_.size() >= wanted)) {
+            if (cmd_) command(cmd_, words_);
             words_.clear();
             cmd_ = v & 0x3FF;
             in_list_ = true;
-        } else if (cmd_) words_.push_back(v);
+        } else words_.push_back(v);
         return;
     }
     in_list_ = false;
