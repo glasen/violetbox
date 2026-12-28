@@ -97,7 +97,8 @@ std::string help_text() {
            "The machine\n"
            "  --machine NAME      " + joined(platforms(), [](const Platform& p) { return p.id; }) + "\n"
            "                      (default indy). \"--help NAME\" shows what each can have.\n"
-           "  --cpu MODEL[@MHZ]   processor, e.g. r4400sc@200 (default: the machine's usual one)\n"
+           "  --cpu MODEL[@MHZ]   processor, e.g. r4400sc@200 (default: the machine's usual one);\n"
+           "                      onyx: with 2x or 4x in front, or that alone, so many of them\n"
            "  --ram MB            memory (default 64; onyx: 128)\n"
            "  --graphics BOARD    graphics board, or none; BOARD,gpu lets this\n"
            "                      computer's graphics card draw 3D, BOARD,cpu the processor\n"
@@ -159,6 +160,8 @@ std::string machine_help(const Platform& p, const Settings& given) {
         out += line + joined(m.clocks(p), number) + " MHz" + (std::string(p.cpu) == m.id ? "  (default)" : "") + "\n";
         first = false;
     }
+    if (p.processors.size() > 1)
+        out += "              " + joined(p.processors, [](unsigned n) { return n == 1 ? std::string("one") : std::to_string(n) + "x"; }) + " (default: one)\n";
     out += "  --ram       " + joined(p.ram_sizes(), [](unsigned mb) { return std::to_string(mb); }) + "\n";
     out += "  --graphics  " + joined(p.graphics, [&](const char* g) {
         return std::string(g) + (std::string(g) == p.usual_graphics ? " (default)" : "");
@@ -172,7 +175,8 @@ std::string machine_help(const Platform& p, const Settings& given) {
 }
 
 bool parse_options(const std::vector<std::string>& args, Options& o, std::string& error) {
-    bool any_clock = false, cpu_given = false, mhz_given = false, ram_given = false, graphics_given = false, timing_given = false;
+    bool any_clock = false, cpu_given = false, mhz_given = false, ram_given = false, graphics_given = false, timing_given = false,
+         processors_given = false;
     std::string topic;
     bool help = false;
     Settings& s = o.settings;
@@ -220,8 +224,14 @@ bool parse_options(const std::vector<std::string>& args, Options& o, std::string
             ram_given |= a == "--ram";
             o.foreground |= a == "--log";
         } else if (a == "--cpu") {
+            if (v.size() > 1 && v[0] >= '1' && v[0] <= '9' && v[1] == 'x') {
+                ok = set_option(s, "processors", v.substr(0, 1), error);
+                processors_given = true;
+                v.erase(0, 2);
+                if (v.empty() && ok) continue;
+            }
             const std::size_t at = v.find('@');
-            ok = set_option(s, "cpu", v.substr(0, at), error);
+            ok = ok && set_option(s, "cpu", v.substr(0, at), error);
             cpu_given = true;
             if (ok && at != std::string::npos) {
                 ok = set_option(s, "cpu_mhz", v.substr(at + 1), error);
@@ -274,6 +284,7 @@ bool parse_options(const std::vector<std::string>& args, Options& o, std::string
         if (!platform.takes(s.graphics_board)) s.graphics_board = platform.usual_graphics;
         if (!platform.headless) s.graphics = true;
     }
+    if (const auto& n = platform.processors; !processors_given && std::find(n.begin(), n.end(), s.processors) == n.end()) s.processors = n.front();
     // Without a clock given here, the module runs at one it shipped with.
     if (!mhz_given && !any_clock)
         if (const CpuModel* m = find_cpu_model(s.cpu))

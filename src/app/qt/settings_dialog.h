@@ -56,7 +56,7 @@ private:
     bool power_on_ = false;
 
     QTabWidget* tabs_;
-    QComboBox *machine_, *cpu_, *clock_, *memory_, *graphics_, *console_;
+    QComboBox *machine_, *cpu_, *clock_, *processors_, *memory_, *graphics_, *console_;
     QLabel *prom_, *notes_;
     QLineEdit *prom_dir_, *nvram_, *disk_;
     QComboBox* disk_size_;

@@ -15,6 +15,7 @@
 #include "machine/ip19/venice.h"
 #include "mem/bus.h"
 #include "net/net_backend.h"
+#include "mips_asm.h"
 #include "test.h"
 
 using namespace sg;
@@ -1126,6 +1127,108 @@ TEST(ip19_bus_clock_counter_starts_at_a_reset) {
     m.reset();
     m.run(1000);
     CHECK(m.cpu().gpr[9] < 1000);  // the PROM stops with an error if it goes on counting
+}
+
+namespace {
+
+using namespace sg::test::as;
+
+// A program for a machine's processors, all of which start it together: s0 is the processor's number, s1 the address of `shared`, a place in memory.
+struct Program {
+    static constexpr u32 kShared = 0x1000;
+    std::vector<u32> code = {LUI(t0, 0xB800), LD(s0, 8, t0), ANDI(s0, s0, 3), LUI(s1, 0x8000), ORI(s1, s1, kShared)};
+    void add(std::initializer_list<u32> words) { code.insert(code.end(), words); }
+    s32 to(std::size_t target) const { return static_cast<s32>(target) - static_cast<s32>(code.size()) - 1; }  // offset of a branch added next
+    void stop() { add({BEQ(zero, zero, -1), NOP}); }
+    ip19::Config config(unsigned processors, bool jit) const {
+        ip19::Config c = empty_machine();
+        c.processors = processors, c.jit = jit;
+        u32 at = 0;
+        for (const u32 w : code)
+            for (int shift = 24; shift >= 0; shift -= 8) c.cpu_prom[at++] = static_cast<u8>(w >> shift);
+        return c;
+    }
+};
+constexpr u32 LL(unsigned rt, s32 off, unsigned base) { return I(0x30, base, rt, off); }
+constexpr u32 SC(unsigned rt, s32 off, unsigned base) { return I(0x38, base, rt, off); }
+constexpr u32 SLTU(unsigned rd, unsigned rs, unsigned rt) { return R(0x2B, rs, rt, rd); }
+constexpr u32 JALR(unsigned rs) { return R(0x09, rs, 0, ra); }
+
+}  // namespace
+
+// Each adds to one counter with LL and SC; then, holding a lock, each compares the bus clock with what the last holder read.
+TEST(ip19_processors_share_memory_and_the_clock) {
+    Program p;
+    p.add({ORI(s2, zero, 20000)});
+    const std::size_t count = p.code.size();
+    p.add({LL(t1, 0, s1), ADDIU(t1, t1, 1), SC(t1, 0, s1)});
+    p.add({BEQ(t1, zero, p.to(count))});
+    p.add({NOP, ADDIU(s2, s2, -1)});
+    p.add({BNE(s2, zero, p.to(count))});
+    p.add({NOP, ORI(s2, zero, 3000), LUI(t2, 0xB802)});
+    const std::size_t lock = p.code.size();
+    p.add({LL(t1, 8, s1)});
+    p.add({BNE(t1, zero, p.to(lock))});
+    p.add({ORI(t1, zero, 1), SC(t1, 8, s1)});
+    p.add({BEQ(t1, zero, p.to(lock))});
+    p.add({NOP, LD(t3, 0, t2), LD(t4, 16, s1), SLTU(t5, t3, t4), LW(t6, 4, s1), ADDU(t6, t6, t5), SW(t6, 4, s1), SD(t3, 16, s1), SW(zero, 8, s1),
+           ADDIU(s2, s2, -1)});
+    p.add({BNE(s2, zero, p.to(lock))});
+    p.add({NOP, LL(t1, 24, s1), ADDIU(t1, t1, 1), SC(t1, 24, s1)});
+    p.add({BEQ(t1, zero, -5), NOP});
+    p.stop();
+    for (const unsigned processors : {1u, 2u, 4u})
+        for (const bool jit : {false, true}) {
+            ip19::Machine m(p.config(processors, jit));
+            for (int i = 0; i < 200 && m.ram_word(Program::kShared + 24) < processors; ++i) m.run(100000);
+            CHECK_EQ(m.ram_word(Program::kShared + 24), processors);  // all are done
+            CHECK_EQ(m.ram_word(Program::kShared), processors * 20000);
+            CHECK_EQ(m.ram_word(Program::kShared + 4), 0u);  // times the clock went back
+        }
+}
+
+TEST(ip19_processors_interrupt_each_other) {
+    // Processor 0 waits, then sends level 0x21 to processor 2, 0x22 to group 1 (1 and 3 are in it) and 0x23 to all.
+    Program p;
+    p.add({LUI(t0, 0xB800), ANDI(t1, s0, 1), SLL(t1, t1, 1), SD(t1, 0x838, t0), ORI(t2, zero, 5000), ADDIU(t2, t2, -1), BNE(t2, zero, -2), NOP});
+    p.add({BNE(s0, zero, 7), NOP, ORI(t3, zero, 0x2106), SD(t3, 0x100, t0), ORI(t3, zero, 0x2241), SD(t3, 0x100, t0), ORI(t3, zero, 0x237F),
+           SD(t3, 0x100, t0)});
+    p.add({LD(s3, 0x800, t0), BEQ(zero, zero, -2), NOP});
+    ip19::Machine m(p.config(4, true));
+    m.run(200000);
+    const u64 want[4] = {u64{8} << 32, u64{12} << 32, u64{10} << 32, u64{12} << 32};
+    for (unsigned i = 0; i < 4; ++i) {
+        CHECK_EQ(m.processor(i).gpr[s0], i);
+        CHECK_EQ(m.processor(i).gpr[s3], want[i]);
+    }
+}
+
+// Processor 0 changes a function that the other has run so often that it is translated.
+TEST(ip19_processors_see_code_changed_by_another) {
+    Program p;
+    p.add({LUI(s4, 0x8000), ORI(s4, s4, 0x2000), LUI(t1, JR(ra) >> 16), ORI(t1, t1, JR(ra) & 0xFFFF), LUI(t2, ORI(v0, zero, 0) >> 16)});
+    p.add({BNE(s0, zero, 14), NOP});
+    // Processor 0: the function returns 1; once the other has called it 5000 times, 2.
+    p.add({SW(t1, 0, s4), ORI(t3, t2, 1), SW(t3, 4, s4), ORI(t3, zero, 1), SW(t3, 0, s1)});
+    const std::size_t wait = p.code.size();
+    p.add({LW(t4, 4, s1), ORI(t5, zero, 5000), SLTU(t6, t4, t5)});
+    p.add({BNE(t6, zero, p.to(wait))});
+    p.add({NOP, ORI(t3, t2, 2), SW(t3, 4, s4)});
+    p.stop();
+    // The other: waits for the function and calls it until it returns 2.
+    CHECK_EQ(p.code.size(), 5u + 7 + 12 + 2);
+    p.add({LW(t3, 0, s1), BEQ(t3, zero, -2), NOP});
+    const std::size_t call = p.code.size();
+    p.add({JALR(s4), NOP, LW(t4, 4, s1), ADDIU(t4, t4, 1), SW(t4, 4, s1), ORI(t5, zero, 2)});
+    p.add({BNE(v0, t5, p.to(call))});
+    p.add({NOP, SW(v0, 8, s1)});
+    p.stop();
+    for (const bool jit : {false, true}) {
+        ip19::Machine m(p.config(2, jit));
+        for (int i = 0; i < 100 && !m.ram_word(Program::kShared + 8); ++i) m.run(100000);
+        CHECK_EQ(m.ram_word(Program::kShared + 8), 2u);
+        CHECK(m.ram_word(Program::kShared + 4) >= 5000);
+    }
 }
 
 namespace {

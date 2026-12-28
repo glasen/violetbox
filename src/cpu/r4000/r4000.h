@@ -189,6 +189,10 @@ public:
     void clear_stop() { stop_.store(false, std::memory_order_relaxed); }
     void request_stop() { stop_.store(true, std::memory_order_relaxed); }
 
+    // Another processor may have written to memory since the last LL: the next
+    // SC fails, and the program tries again.
+    void break_link() { llbit_ = false; }
+
     // External interrupt lines Int0..Int4 drive Cause.IP2..IP6 (IP7 is the timer).
     void set_int_line(unsigned line, bool asserted);
 

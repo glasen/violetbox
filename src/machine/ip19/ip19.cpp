@@ -33,6 +33,12 @@ constexpr u32 kIleBus = 1, kIleCompare = 2, kIleUart = 4;
 // time): the line runs at about 75000 baud instead of 9600.
 constexpr u64 kCharCycles = 20000;
 
+// What an uncached read of the processor board's own registers takes, about
+// 0.3 us; not measured on a real one. That it takes time matters: IRIX gives a
+// new processor a million delays of 1 us to start, in which that one measures
+// its clock for a whole second. Only the reads in each delay make it enough.
+constexpr u16 kLocalReadCycles = 40;
+
 // EPC registers
 enum : u32 {
     kEpcStatus = 0xA100, kEpcMaskSet = 0xA108, kEpcMaskClear = 0xA110, kEpcVector0 = 0xA118, kEpcVector12 = 0xA120,
@@ -60,20 +66,16 @@ mips::R4000::Options cpu_options() {
 }  // namespace
 
 Machine::Machine(const Config& config)
-    : config_(config), ram_(kRamBytes), nvram_(config.nvram), cpu_(bus_, cpu_options()),
+    : config_(config), ram_(kRamBytes), nvram_(config.nvram),
       local_(*this, "ip19-local", &Machine::local_read, &Machine::local_write),
       small_(*this, "io4-small-windows", &Machine::small_read, &Machine::small_write),
       large_(*this, "io4-large-windows", &Machine::large_read, &Machine::large_write),
-      bus_tags_(0x100000 / 8),
-      compare_timer_(scheduler_, [this] {
-          compare_pending_ = true;
-          update_interrupts();
-          schedule_compare();
-      }),
-      // Until a boot master answers, the controller keeps asking for one.
+      // Until a boot master answers, the controller keeps asking for one,
+      // each processor in turn: '@' is processor 0, 'A' processor 1.
       controller_timer_(scheduler_, [this] {
           if (master_known_) return;
-          if (cc_rx_.empty()) to_cc_uart("@");
+          if (cpus_[asked_]->rx.empty()) to_cc_uart(std::string(1, static_cast<char>('@' + asked_)));
+          asked_ = (asked_ + 1) % processors();
           controller_timer_.schedule_in(static_cast<u64>(kCpuHz / 10));
       }),
       serial_timer_(scheduler_, [this] {
@@ -83,14 +85,17 @@ Machine::Machine(const Config& config)
       duarts_{Z85230(scheduler_, kCharCycles, kCpuHz / 3.672e6), Z85230(scheduler_, kCharCycles, kCpuHz / 3.672e6),
               Z85230(scheduler_, kCharCycles, kCpuHz / 3.672e6)} {
     if (config_.cpu_prom.size() != 0x20000) throw std::invalid_argument("the IP19 PROM must be 128 KiB");
+    if (config_.processors != 1 && config_.processors != 2 && config_.processors != 4)
+        throw std::invalid_argument("the Onyx has 1, 2 or 4 processors here");
+    for (unsigned i = 0; i < config_.processors; ++i) cpus_.push_back(std::make_unique<Cpu>(*this, i));
     nvram_.resize(4096);
     fix_large_window_code();
     skip_cache_fills();
-    scheduler_.set_clock([this] { return cpu_.cycles(); });
-    bus_.set_remap_handler([] {});
+    scheduler_.set_clock([this] { return now(); });
     bus_.map_ram(0, kRamBytes, ram_.data());
     bus_.map_ram(kProm, config_.cpu_prom.size(), config_.cpu_prom.data(), false);
     bus_.map_device(kLocal, kLocalSize, &local_);
+    bus_.set_read_stall(kLocal, kLocalSize, kLocalReadCycles / 2);  // (that is for a word, a doubleword takes twice as long)
     bus_.map_device(kSmallWindows, kSmallWindowsSize, &small_);
     bus_.map_high_device(kSmallWindowsHigh, kSmallWindowsSize, &small_);
     // Seven 1 GiB windows; the device's 32-bit offset wraps, so give each its own range.
@@ -116,19 +121,14 @@ Machine::Machine(const Config& config)
         });
     }
     reset();
-    cpu_.set_jit(config_.jit);
+    for (auto& p : cpus_) p->cpu.set_jit(config_.jit);
 }
 
 // As at power-on, but for what is in memory.
 void Machine::reset() {
     apply_nvram_settings();
-    rtc_start_ = cpu_.cycles();
-    pending_ = {};
-    cel_ = group_mask_ = enables_ = 0;
-    compare_pending_ = uart_pending_ = false;
-    cc_regs_.clear();
-    std::fill(bus_tags_.begin(), bus_tags_.end(), 0);
-    cc_rx_.clear();
+    rtc_start_ = earliest();
+    asked_ = 0;
     command_.clear();
     in_command_ = master_known_ = false;
     std::fill(map_ram_.begin(), map_ram_.end(), u8{0});
@@ -137,7 +137,6 @@ void Machine::reset() {
     rtc_index_ = xram_page_ = 0;
     describe_boards();
 
-    compare_timer_.cancel();
     serial_timer_.cancel();  // run() starts it again while input is queued
     s1_.emplace(scheduler_, kCpuHz / 1e6, bus_, [this](u32 vector) { send_interrupt(vector); });
     for (std::size_t i = 0; i < disks_.size(); ++i) {
@@ -161,37 +160,37 @@ void Machine::reset() {
     if (!config_.board_rom.empty()) venice_->set_rom(config_.board_rom);
     if (config_.graphics) venice_->power_on();
 
-    cpu_.reset();
-    for (unsigned line = 0; line < 5; ++line) cpu_.set_int_line(line, false);
+    for (auto& p : cpus_) p->reset();
     controller_timer_.schedule_in(static_cast<u64>(kCpuHz / 10));
     reset_pending_ = false;
 }
 
 // What the PROMs read about the boards: the configuration registers.
 void Machine::describe_boards() {
-    earom_ = {};
     cfg_ = {};
-    // Configuration EAROM: byte-wide, one byte per doubleword.
-    const auto word = [this](unsigned at, u32 v) {
-        for (unsigned i = 0; i < 4; ++i) earom_[at + i] = static_cast<u8>(v >> (8 * i));
+    // Configuration EAROM of each processor: byte-wide, one byte per doubleword.
+    std::array<u8, 0x800> earom{};
+    const auto word = [&earom](unsigned at, u32 v) {
+        for (unsigned i = 0; i < 4; ++i) earom[at + i] = static_cast<u8>(v >> (8 * i));
     };
-    earom_[0x00] = 0x0C;                   // big-endian
+    earom[0x00] = 0x0C;                   // big-endian
     word(0x20, kBusHz);
-    earom_[0x25] = 20;                     // log2 of the secondary cache size
-    earom_[0x26] = 0x02;                   // write and read triggers
-    earom_[0x27] = 0x01;
+    earom[0x25] = 20;                     // log2 of the secondary cache size
+    earom[0x26] = 0x02;                   // write and read triggers
+    earom[0x27] = 0x01;
     word(0x28, static_cast<u32>(kCpuHz / 2));  // the PROM doubles it for an R4400
     word(0x2C, kBusHz);
+    for (auto& p : cpus_) p->earom = earom;
 
     // Memory board: one bank of 64 MiB in each leaf, the others empty.
     auto& mem = cfg_[kMemSlot];
     mem[0x01] = 2;
     for (unsigned leaf = 0; leaf < 2; ++leaf)
         for (unsigned bank = 0; bank < 4; ++bank) mem[0x10 + leaf * 0x40 + bank * 4] = bank == 0 ? 1 : 7;
-    // CPU board: processor 0 only.
-    cfg_[kCpuSlot][0x00] = 1;
+    // CPU board: a bit for each processor, and 0x40 registers of its own.
+    cfg_[kCpuSlot][0x00] = (1u << processors()) - 1;
     cfg_[kCpuSlot][0x01] = 1;
-    cfg_[kCpuSlot][0x19] = 0x1E;  // cache controller revision 2
+    for (unsigned i = 0; i < processors(); ++i) cfg_[kCpuSlot][i * 0x40 + 0x19] = 0x1E;  // cache controller revision 2
     // IO4: the adapter types, one byte each.
     cfg_[kIo4Slot][0x05] = 0x0Eu << (8 * kEpcAdapter);
     cfg_[kIo4Slot][0x06] = 0x0Du << (8 * (kS1Adapter - 4));
@@ -243,30 +242,108 @@ bool Machine::to_input_port(unsigned channel, u8 b) {
     return true;
 }
 
+// ---- Processors -----------------------------------------------------------
+
+Machine::Cpu::Cpu(Machine& m, unsigned i)
+    : cpu(m.bus_, cpu_options()), number(i), bus_tags(0x100000 / 8), compare_timer(m.scheduler_, [this, &m] {
+          compare_pending = true;
+          update_lines();
+          m.schedule_compare(*this);
+      }) {}
+
+void Machine::Cpu::reset() {
+    compare_timer.cancel();
+    pending = {};
+    cel = group_mask = enables = 0;
+    compare_pending = uart_pending = false;
+    regs.clear();
+    rx.clear();
+    std::fill(bus_tags.begin(), bus_tags.end(), 0);
+    cpu.reset();
+    for (unsigned line = 0; line < 5; ++line) cpu.set_int_line(line, false);
+}
+
+unsigned Machine::Cpu::highest() const {
+    return static_cast<unsigned>(pending[1] ? 127 - std::countl_zero(pending[1]) : pending[0] ? 63 - std::countl_zero(pending[0]) : 0);
+}
+
+void Machine::Cpu::update_lines() {
+    const bool any = (pending[0] | pending[1]) != 0;
+    cpu.set_int_line(0, (enables & kIleBus) && any && highest() >= cel);
+    cpu.set_int_line(1, (enables & kIleCompare) && compare_pending);
+    cpu.set_int_line(2, (enables & kIleUart) && uart_pending);
+}
+
+u64 Machine::earliest() const {
+    u64 t = ~u64{0};
+    for (const auto& p : cpus_) t = std::min(t, p->cpu.cycles());
+    return t;
+}
+
+// Several processors take turns: always the one furthest behind, until it is
+// a turn's length ahead of the next, up to `end` or the next event. One that
+// reads the bus clock stops there until the others have come as far (see
+// clock_read()): so the clock never goes back from one processor to another,
+// and programs that wait by it see what the others did in that time.
+void Machine::run_turns(u64 end) {
+    while (!reset_pending_) {
+        u64 first = ~u64{0}, second = ~u64{0};
+        for (unsigned i = 0; i < cpus_.size(); ++i) {
+            const u64 t = cpus_[i]->cpu.cycles();
+            if (t < first) second = first, first = t, current_ = i;
+            else second = std::min(second, t);
+        }
+        if (first >= end || first >= scheduler_.next_event() || cpu().stop_requested()) break;
+        others_ = second;
+        turn_end_ = std::min({end, second + kTurn, scheduler_.next_event()});
+        me().cpu.break_link();
+        me().cpu.run_until(turn_end_, &turn_end_);
+    }
+}
+
+void Machine::clock_read() {
+    if (const u64 t = me().cpu.cycles(); t > others_) turn_end_ = std::min(turn_end_, t);
+}
+
+void Machine::count_progress() {
+    u64 most = 0, idle = 0;
+    for (std::size_t i = 0; i < cpus_.size(); ++i) {
+        const u64 instructions = cpus_[i]->cpu.instructions(), skipped = cpus_[i]->cpu.idle_skipped_cycles();
+        if (const u64 ran = instructions - seen_instructions_[i]; i == 0 || ran > most) most = ran, idle = skipped - seen_idle_[i];
+        seen_instructions_[i] = instructions, seen_idle_[i] = skipped;
+    }
+    pace_instructions_ += most;
+    pace_idle_ += idle;
+}
+
 u64 Machine::run(u64 cycles) {
-    const u64 start = cpu_.cycles();
+    const u64 start = earliest();
     const u64 end = cycles > ~u64{0} - start ? ~u64{0} : start + cycles;
-    cpu_.clear_stop();
-    while (cpu_.cycles() < end) {
+    const auto clear_stop = [this] { for (auto& p : cpus_) p->cpu.clear_stop(); };
+    clear_stop();
+    while (earliest() < end) {
         change_disc_if_asked();
         if (serial_waiting() && !serial_timer_.active()) serial_timer_.schedule_in(1);
-        cpu_.run_until(end, scheduler_.next_event_ptr());
-        scheduler_.run_due(cpu_.cycles());
+        if (cpus_.size() == 1) me().cpu.run_until(end, scheduler_.next_event_ptr());
+        else run_turns(end);
+        if (cpus_.size() > 1) current_ = 0;
+        scheduler_.run_due(earliest());
         enet_->service();
         if (reset_pending_) {
             SG_LOG(Info, "ip19", "system reset");
             reset();
-            cpu_.clear_stop();
-        } else if (cpu_.stop_requested()) {
+            clear_stop();
+        } else if (cpu().stop_requested()) {
             break;
         }
     }
-    return cpu_.cycles() - start;
+    count_progress();
+    return earliest() - start;
 }
 
 // The PROMs and the kernel's start are full of loops that wait a fixed
 // number of turns. Once the kernel has its clock interrupt, that is over.
-bool Machine::timing_cpu() const { return !(enables_ & kIleCompare); }
+bool Machine::timing_cpu() const { return !(cpus_[0]->enables & kIleCompare); }
 
 bool Machine::load_elf(const std::string&, std::string& error) {
     error = "the Onyx cannot run a bare-metal program";
@@ -287,8 +364,9 @@ sg::Machine::Activity Machine::activity() const {
     a.cdrom = cdrom() ? cdrom()->activity() : 0;
     a.net_tx = enet_->frames_sent;
     a.net_rx = enet_->frames_received;
-    a.cycles = cpu_.cycles();
-    a.idle_cycles = cpu_.idle_skipped_cycles();
+    a.cycles = earliest();
+    for (const auto& p : cpus_) a.idle_cycles += p->cpu.idle_skipped_cycles(), a.instructions += p->cpu.instructions();
+    a.idle_cycles /= cpus_.size();
     return a;
 }
 
@@ -343,13 +421,13 @@ void Machine::trace(const char* what, u64 where, unsigned size, u64 value, bool 
     char s[160];
     std::snprintf(s, sizeof s, "%s: %s%u %09llx %llx pc %llx", what, write ? "write" : "read", size * 8,
                   static_cast<unsigned long long>(where), static_cast<unsigned long long>(value),
-                  static_cast<unsigned long long>(cpu_.pc));
+                  static_cast<unsigned long long>(cpus_[current_]->cpu.pc));
     on_trace_(s);
 }
 
 // ---- CPU board ------------------------------------------------------------
 
-u64 Machine::rtc() const { return static_cast<u64>(static_cast<double>(cpu_.cycles() - rtc_start_) * (kBusHz / kCpuHz)); }
+u64 Machine::rtc() const { return static_cast<u64>(static_cast<double>(now() - rtc_start_) * (kBusHz / kCpuHz)); }
 
 // Registers are doublewords. The PROM also stores words at a register's own
 // address and expects the register to take the value.
@@ -357,9 +435,12 @@ bool Machine::local_read(u32 off, unsigned size, u64& v) {
     const u32 reg = off & ~7u;
     if (off < 0x8000) v = cc_read(reg);
     else if (off < 0x10000) v = config_read((reg - 0x8000) >> 11, (reg >> 3) & 0xFF);
-    else if (off >= 0x20000 && off < 0x30000) v = rtc();
-    else if (off >= 0x1C0000 && off < 0x2C0000) v = bus_tags_[(reg - 0x1C0000) >> 3];
-    else if (off >= 0x1000000 && off < 0x1004000) v = earom_[(reg >> 3) & 0x7FF];
+    else if (off >= 0x20000 && off < 0x30000) {
+        v = rtc();
+        clock_read();
+    }
+    else if (off >= 0x1C0000 && off < 0x2C0000) v = me().bus_tags[(reg - 0x1C0000) >> 3];
+    else if (off >= 0x1000000 && off < 0x1004000) v = me().earom[(reg >> 3) & 0x7FF];
     else if (off >= 0x300000 && off < 0x310000) v = 0;  // write gatherer: empty
     else {
         v = 0;
@@ -384,96 +465,92 @@ bool Machine::local_write(u32 off, unsigned size, u64 v) {
     }
     else if (off < 0x8000) cc_write(reg, v);
     else if (off < 0x10000) config_write((reg - 0x8000) >> 11, (reg >> 3) & 0xFF, v);
-    else if (off >= 0x1C0000 && off < 0x2C0000) bus_tags_[(reg - 0x1C0000) >> 3] = v;
-    else if (off >= 0x1000000 && off < 0x1004000) earom_[(reg >> 3) & 0x7FF] = static_cast<u8>(v);
+    else if (off >= 0x1C0000 && off < 0x2C0000) me().bus_tags[(reg - 0x1C0000) >> 3] = v;
+    else if (off >= 0x1000000 && off < 0x1004000) me().earom[(reg >> 3) & 0x7FF] = static_cast<u8>(v);
     else if (off >= 0x1004000 && off < 0x1005000) {}  // LEDs
-    else if (off == 0x2000100) {}                     // clock synchronisation: one CPU has nothing to do
+    else if (off == 0x2000100) {}                     // clock synchronisation: the processors have one clock
     else if (off >= 0x20000 && off < 0x30000) {}
     else trace("local", kLocal + u64{off}, size, v, true);
     return true;
 }
 
 u64 Machine::cc_read(u32 reg) {
+    Cpu& p = me();
     switch (reg) {
-        case kSpnum: return kCpuSlot << 2;
+        case kSpnum: return kCpuSlot << 2 | current_;
         case kSysConfig:
             return u64{1u << kMemSlot} << 32 | u64{1u << kCpuSlot} << 16 |
                    (1u << kCpuSlot | 1u << kMemSlot | 1u << kIo4Slot);
-        case kUartStatus: return 0x05u | (cc_rx_.empty() ? 0 : 0x02);
+        case kUartStatus: return 0x05u | (p.rx.empty() ? 0 : 0x02);
         case kUartData: {
-            if (cc_rx_.empty()) return 0;
-            const u8 b = cc_rx_.front();
-            cc_rx_.pop_front();
+            if (p.rx.empty()) return 0;
+            const u8 b = p.rx.front();
+            p.rx.pop_front();
             return b;
         }
-        case kIp0: return pending_[0];
-        case kIp1: return pending_[1];
-        case kHpil: return pending_[1] ? 127 - std::countl_zero(pending_[1])
-                         : pending_[0] ? 63 - std::countl_zero(pending_[0]) : 0;
-        case kCel: return cel_;
-        case kGroupMask: return group_mask_;
-        case kIle: return enables_;
+        case kIp0: return p.pending[0];
+        case kIp1: return p.pending[1];
+        case kHpil: return p.highest();
+        case kCel: return p.cel;
+        case kGroupMask: return p.group_mask;
+        case kIle: return p.enables;
         case kErToIp: case kCErToIp: return 0;  // no errors ever happen
-        case kCompare: return compare();
+        case kCompare: return compare(p);
         default: {
-            const auto it = cc_regs_.find(reg);
-            if (it == cc_regs_.end()) trace("cc", kLocal + u64{reg}, 8, 0, false);
-            return it == cc_regs_.end() ? 0 : it->second;
+            const auto it = p.regs.find(reg);
+            if (it == p.regs.end()) trace("cc", kLocal + u64{reg}, 8, 0, false);
+            return it == p.regs.end() ? 0 : it->second;
         }
     }
 }
 
 void Machine::cc_write(u32 reg, u64 v) {
+    Cpu& p = me();
     switch (reg) {
         case kKzReset:
             trace("system reset requested", kLocal + u64{reg}, 8, v, true);
             reset_pending_ = true;
-            cpu_.request_stop();
+            p.cpu.request_stop();
             return;
         case kSendInt: send_interrupt(static_cast<u32>(v)); return;
         case kUartStatus: return;
         case kUartData: uart_to_controller(static_cast<u8>(v)); return;
-        case kIp0: pending_[0] = v; break;
-        case kIp1: pending_[1] = v; break;
-        case kCel: cel_ = v & 0x7F; break;
-        case kCipl0: pending_[(v >> 6) & 1] &= ~(u64{1} << (v & 63)); break;
-        case kGroupMask: group_mask_ = v & 0xFFFF; return;
-        case kIle: enables_ = v & 0x1F; break;
+        case kIp0: p.pending[0] = v; break;
+        case kIp1: p.pending[1] = v; break;
+        case kCel: p.cel = v & 0x7F; break;
+        case kCipl0: p.pending[(v >> 6) & 1] &= ~(u64{1} << (v & 63)); break;
+        case kGroupMask: p.group_mask = v & 0xFFFF; return;
+        case kIle: p.enables = v & 0x1F; break;
         case kCipl124:
-            if (v & kIleCompare) compare_pending_ = false;
-            if (v & kIleUart) uart_pending_ = false;
+            if (v & kIleCompare) p.compare_pending = false;
+            if (v & kIleUart) p.uart_pending = false;
             break;
         case kErToIp: case kCErToIp: return;
-        default: cc_regs_[reg] = v; return;
+        default: p.regs[reg] = v; return;
     }
-    update_interrupts();
+    p.update_lines();
 }
 
 void Machine::send_interrupt(u32 vector) {
     const unsigned level = vector >> 8 & 0x7F, dest = vector & 0x7F;
-    const bool mine = dest == 0x7F || ((dest & 0x40) ? (group_mask_ >> (dest & 15) & 1) != 0 : dest == kCpuSlot << 2);
-    if (!mine) return;
-    pending_[level >> 6] |= u64{1} << (level & 63);
-    update_interrupts();
+    for (auto& p : cpus_) {
+        const bool to_it = dest == 0x7F || ((dest & 0x40) ? (p->group_mask >> (dest & 15) & 1) != 0 : dest == (kCpuSlot << 2 | p->number));
+        if (!to_it) continue;
+        p->pending[level >> 6] |= u64{1} << (level & 63);
+        p->update_lines();
+    }
 }
 
-void Machine::update_interrupts() {
-    const bool any = (pending_[0] | pending_[1]) != 0;
-    cpu_.set_int_line(0, (enables_ & kIleBus) && any && cc_read(kHpil) >= cel_);
-    cpu_.set_int_line(1, (enables_ & kIleCompare) && compare_pending_);
-    cpu_.set_int_line(2, (enables_ & kIleUart) && uart_pending_);
-}
-
-u32 Machine::compare() const {
+u32 Machine::compare(const Cpu& p) const {
     u32 v = 0;
-    for (unsigned i = 0; i < 4; ++i) v |= static_cast<u32>(cfg_[kCpuSlot][0x10 + i] & 0xFF) << (8 * i);
+    for (unsigned i = 0; i < 4; ++i) v |= static_cast<u32>(cfg_[kCpuSlot][p.number * 0x40 + 0x10 + i] & 0xFF) << (8 * i);
     return v;
 }
 
-void Machine::schedule_compare() {
-    u32 ticks = compare() - static_cast<u32>(rtc());
+void Machine::schedule_compare(Cpu& p) {
+    u32 ticks = compare(p) - static_cast<u32>(rtc());
     if (ticks == 0) ticks = ~0u;
-    compare_timer_.schedule_in(static_cast<u64>(ticks * (kCpuHz / kBusHz)) + 1);
+    p.compare_timer.schedule_in(static_cast<u64>(ticks * (kCpuHz / kBusHz)) + 1);
 }
 
 u64 Machine::config_read(unsigned slot, unsigned reg) {
@@ -487,18 +564,21 @@ void Machine::config_write(unsigned slot, unsigned reg, u64 v) {
     // The banks' sizes are what is plugged in.
     if (slot == kMemSlot && (reg & 0x3F) >= 0x10 && (reg & 0x3F) < 0x20 && (reg & 3) == 0 && reg < 0x80) return;
     if (slot == kIo4Slot && (reg == 0x05 || reg == 0x06)) return;
-    if (slot == kCpuSlot && (reg == 0x01 || reg == 0x02 || reg == 0x19)) return;
+    if (slot == kCpuSlot && (reg == 0x01 || reg == 0x02 || (reg & 0x3F) == 0x19)) return;
     // The memory self-test: both leaves finish at once (bits 0-1), no bank fails (bits 4-11).
     cfg_[slot][reg] = slot == kMemSlot && reg == 0x06 ? 0 : v;
-    if (slot == kCpuSlot && reg >= 0x10 && reg <= 0x13) schedule_compare();
+    if (slot == kCpuSlot && (reg & 0x3F) >= 0x10 && (reg & 0x3F) <= 0x13 && reg >> 6 < cpus_.size()) schedule_compare(*cpus_[reg >> 6]);
 }
 
 // ---- System controller ----------------------------------------------------
 
 void Machine::to_cc_uart(const std::string& s) {
-    cc_rx_.insert(cc_rx_.end(), s.begin(), s.end());
-    uart_pending_ = true;
-    update_interrupts();
+    for (auto& p : cpus_) {  // all hear it; the kernel reads only one's
+        p->rx.insert(p->rx.end(), s.begin(), s.end());
+        if (p->rx.size() > 256 && p->number) p->rx.clear();
+        p->uart_pending = true;
+        p->update_lines();
+    }
 }
 
 void Machine::uart_to_controller(u8 b) {
@@ -512,7 +592,7 @@ void Machine::uart_to_controller(u8 b) {
         command_.clear();
     } else if (b == 'K' && !master_known_) {
         master_known_ = true;
-        cc_rx_.clear();
+        for (auto& p : cpus_) p->rx.clear();
     } else if (b == 0x12) {  // arbitrate again
         master_known_ = false;
         controller_timer_.schedule_in(static_cast<u64>(kCpuHz / 10));
@@ -613,7 +693,7 @@ bool Machine::large_write(u32 off, unsigned size, u64 v) {
 
 // Starts at the host's time and then goes with the machine, whose speed differs: IRIX 5.3 compares the two clocks.
 u8 Machine::rtc_read(unsigned reg) {
-    const std::time_t now = started_ + static_cast<std::time_t>(cpu_.cycles() / static_cast<u64>(kCpuHz));
+    const std::time_t now = started_ + static_cast<std::time_t>(this->now() / static_cast<u64>(kCpuHz));
     const std::tm* t = std::gmtime(&now);
     int v = -1;
     switch (reg) {

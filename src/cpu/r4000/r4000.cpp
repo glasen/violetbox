@@ -108,13 +108,14 @@ R4000::R4000(Bus& bus, const Options& options)
     // FCR0: the R4000/R4400 FPU is implementation 5; the R4600's, R5000's and R10000's
     // carry the CPU's implementation and revision numbers.
     fir_ = opts_.core == Core::R4000 ? 0x0500u : (opts_.prid & 0xFFFFu);
-    bus_.set_code_write_handler([this](const u8* page) { invalidate_code_page(page); });
-    bus_.set_remap_handler([this] { flush_fast_tlb(); });  // cached host pointers are stale
+    bus_.add_processor(this, [this](const u8* page) { invalidate_code_page(page); },
+                       [this] { flush_fast_tlb(); });  // cached host pointers are stale
     set_jit(true);
     reset();
 }
 
 R4000::~R4000() {
+    bus_.remove_processor(this);
     if (jit_compiles_ || code_page_writes_)
         SG_LOG(Info, "cpu", "recompiler: %llu translations, %llu reused, %llu code pages written, %llu buffer flushes",
                static_cast<unsigned long long>(jit_compiles_), static_cast<unsigned long long>(jit_reuses_),
@@ -1610,7 +1611,7 @@ SG_FORCEINLINE bool R4000::store(u64 vaddr, T value) {
         u8* const p = host + (vaddr & 0xFFF);
         if (log_stores_) log_store(p, sizeof(T));
         store_be<T>(p, value);
-        if (SG_UNLIKELY(*store_code_)) invalidate_code_page(host);  // decoded code lives here
+        if (SG_UNLIKELY(*store_code_)) bus_.code_written(host);  // decoded code lives here
         return true;
     }
     return phys_write<T>(paddr, value);
@@ -1639,7 +1640,7 @@ bool R4000::merge_store(u64 vaddr, T value, T keep_mask) {
     if (host) {
         u8* p = host + (vaddr & 0xFFF & ~align);
         store_be<T>(p, static_cast<T>((load_be<T>(p) & keep_mask) | value));
-        if (SG_UNLIKELY(*store_code_)) invalidate_code_page(host);
+        if (SG_UNLIKELY(*store_code_)) bus_.code_written(host);
         return true;
     }
     T old;

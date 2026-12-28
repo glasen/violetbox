@@ -114,7 +114,7 @@ const std::vector<Platform>& platforms() {
          "r4400sc-2mb", kImpact, "max-impact", false},
         {"indigo2-r10000", "Indigo2 IMPACT 10000, purple (IP28)", "Indigo2 IMPACT 10000", Board::Indigo2R10000,
          &CpuModel::impact10000, "r10000", kImpact, "max-impact", false},
-        {"onyx", "Onyx (IP19)", "Onyx", std::nullopt, &CpuModel::onyx, "r4400sc", {"re2"}, "re2", true},
+        {"onyx", "Onyx (IP19)", "Onyx", std::nullopt, &CpuModel::onyx, "r4400sc", {"re2"}, "re2", true, {1, 2, 4}},
     };
     return list;
 }
@@ -138,6 +138,8 @@ std::vector<unsigned> Platform::ram_sizes() const {
     return sizes;
 }
 
+static bool has(const std::vector<unsigned>& v, unsigned n) { return std::find(v.begin(), v.end(), n) != v.end(); }
+
 void make_consistent(Settings& s, bool changed) {
     const Platform& platform = platform_of(s);
     const CpuModel* cpu = find_cpu_model(s.cpu);
@@ -156,6 +158,7 @@ void make_consistent(Settings& s, bool changed) {
         s.ram_mb = best;
     }
     if (!platform.takes(s.graphics_board)) s.graphics_board = platform.usual_graphics;
+    if (!has(platform.processors, s.processors)) s.processors = platform.processors.front();
     s.graphics = true;
 }
 
@@ -182,6 +185,11 @@ bool check_hardware(const Settings& s, bool any_clock, std::string& error) {
         for (const auto& m : cpu_models())
             if (m.fits(*platform)) fits += std::string(fits.empty() ? "" : ", ") + m.id;
         error = std::string("the ") + name + " does not take the " + cpu->id + " module; it takes " + fits;
+        return false;
+    }
+    if (!has(platform->processors, s.processors)) {
+        error = std::string("the ") + name + " cannot have " + std::to_string(s.processors) + (s.processors == 1 ? " processor" : " processors") +
+                "; it takes " + list(platform->processors, "");
         return false;
     }
     const std::vector<double> speeds = cpu->clocks(*platform);
@@ -218,7 +226,7 @@ std::vector<std::string> configuration_notes(const Settings& s) {
     const CpuModel* cpu = find_cpu_model(s.cpu);
     char text[160];
     if (!platform.board) {
-        notes.push_back("IRIX 6.5 runs, up to 6.5.22, and IRIX 5.3 with SGI's patches for the Onyx. One processor is emulated, and no sound. "
+        notes.push_back("IRIX 6.5 runs, up to 6.5.22, and IRIX 5.3 with SGI's patches for the Onyx. No sound yet. "
                         "Most programs of the older IRIS GL do not work yet; OpenGL does.");
     } else if (platform.board == ip22::Board::Indigo2R10000) {
         notes.push_back("IRIX 6.5 runs, up to 6.5.22, the last release for this machine; so does OpenBSD.");
@@ -278,6 +286,7 @@ ip19::Config Settings::onyx_config() const {
     ip19::Config c;
     c.graphics = graphics;
     c.graphics_gpu = gpu_draws();
+    c.processors = processors;
     c.dip_switches = 4;
     if (!disk.empty()) c.drives.push_back({0, 1, ScsiDisk::Kind::Disk, disk});
     c.cdrom_drive = true;
@@ -381,6 +390,7 @@ bool set_option(Settings& s, const std::string& key, const std::string& v, std::
     else if (key == "machine") ok = find_platform(v) && (s.machine = v, true);
     else if (key == "cpu") ok = find_cpu_model(v) && (s.cpu = v, true);
     else if (key == "cpu_mhz") ok = parse_number(v, n) && n >= 10 && n <= 1000 && (s.cpu_mhz = n, true);
+    else if (key == "processors") ok = parse_number(v, n) && n >= 1 && n <= 4 && n == static_cast<unsigned>(n) && (s.processors = static_cast<unsigned>(n), true);
     else if (key == "ram_mb") ok = parse_number(v, n) && n >= 16 && n <= 1024 && n == static_cast<unsigned>(n) &&
                                   (ip22::ram_size_fits(static_cast<unsigned>(n), ip22::Board::Indigo2) ||
                                    ip22::ram_size_fits(static_cast<unsigned>(n), ip22::Board::Indigo2R10000)) &&
@@ -496,6 +506,7 @@ bool save_settings(const std::string& path, const Settings& s, std::string& erro
         f << "machine=" << s.machine << "\ncpu=" << s.cpu << "\ncpu_mhz=" << s.cpu_mhz << "\nram_mb=" << s.ram_mb << "\ngraphics=" << graphics_name(s)
           << "\ngraphics_rev=" << (s.graphics_rev >= 0 ? std::to_string(s.graphics_rev) : "")
           << "\nconsole=" << s.console << "\nmac=" << (s.mac ? mac_text(*s.mac) : "") << "\nnet=" << s.net << "\n";
+        if (s.processors != 1) f << "processors=" << s.processors << "\n";
         if (s.graphics_gpu) f << "graphics_gpu=" << *s.graphics_gpu << "\n";
         for (const auto& fw : s.forwards) f << "hostfwd=" << forward_text(fw) << "\n";
         if (!s.net_install.empty()) f << "net_install=" << s.net_install << "\n";

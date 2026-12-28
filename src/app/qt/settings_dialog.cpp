@@ -97,6 +97,8 @@ QWidget* SettingsDialog::machine_page() {
     form->addRow("Machine", machine_);
     form->addRow("Processor", cpu_ = new QComboBox);
     form->addRow("Clock", clock_ = new QComboBox);
+    form->addRow("Processors", processors_ = new QComboBox);
+    processors_->setToolTip("They share one core of this computer: with all of them busy, each runs slower\nthan a single one would.");
     form->addRow("Memory", memory_ = new QComboBox);
     form->addRow("Graphics", graphics_ = new QComboBox);
     graphics_gpu_ = new QCheckBox("Draw 3D graphics on this computer's graphics card");
@@ -135,6 +137,10 @@ QWidget* SettingsDialog::machine_page() {
         edit_.cpu_mhz = clock_->currentData().toDouble();
         fill_machine();
     });
+    connect(processors_, &QComboBox::activated, this, [this] {
+        edit_.processors = processors_->currentData().toUInt();
+        fill_machine();
+    });
     connect(memory_, &QComboBox::activated, this, [this] {
         edit_.ram_mb = memory_->currentData().toUInt();
         fill_machine();
@@ -161,6 +167,10 @@ void SettingsDialog::fill_machine() {
         for (double mhz : model->clocks(platform)) clock_->addItem(QString("%1 MHz").arg(mhz, 0, 'f', 0), mhz);
     if (clock_->findData(edit_.cpu_mhz) < 0) clock_->addItem(QString("%1 MHz").arg(edit_.cpu_mhz, 0, 'f', 0), edit_.cpu_mhz);
     select(clock_, edit_.cpu_mhz);
+    processors_->clear();
+    for (unsigned n : platform.processors) processors_->addItem(QString::number(n), n);
+    select(processors_, edit_.processors);
+    static_cast<QFormLayout*>(processors_->parentWidget()->layout())->setRowVisible(processors_, platform.processors.size() > 1);
     memory_->clear();
     for (unsigned mb : platform.ram_sizes()) memory_->addItem(QString("%1 MB").arg(mb), mb);
     select(memory_, edit_.ram_mb);

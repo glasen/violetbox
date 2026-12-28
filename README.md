@@ -99,10 +99,10 @@ SiliconGhostImproved is under active development. What works today:
   stencil images); several programs can share texture memory, with IRIX
   paging their textures in and out when together they need more than it
   holds.
-- **Onyx (IP19):** with `--machine onyx`, one R4400 at 150 MHz, 128 MB and
+- **Onyx (IP19):** with `--machine onyx`, one, two or four R4400 at 150 MHz, 128 MB and
   RealityEngine² graphics. IRIX 6.5.22 and 5.3 run to the desktop, with
   keyboard, mouse, SCSI disk and CD-ROM and networking. OpenGL and IRIS GL programs draw through
-  the board, textures included. Still missing: more than one processor, sound and multisampling. See [The Onyx](#the-onyx).
+  the board, textures included. Still missing: sound and multisampling. See [The Onyx](#the-onyx).
 - **CPU:** the full R4000/R4400 and R4600 (MIPS III) and R5000 (MIPS IV)
   integer and floating-point instruction sets, TLB, exceptions, 32/64-bit
   addressing and cache tag operations, with or without a secondary cache.
@@ -131,7 +131,7 @@ See [Known limitations](#known-limitations) and the [Roadmap](#roadmap).
 | Graphics | XZ and, on the Indigo², Elan and Extreme (GR2: the commands of the HQ2 and GE7s, not their microcode; RE3, VC1, XMAP5, Bt457) | working |
 | Graphics (Indigo²) | Solid, High and Maximum IMPACT with up to 4 MB texture memory (HQ3, one or two GE11s and RE4s, PP1, TE1, VC3, XMAP, CMAP, RAMDAC) | complete |
 | Keyboard / mouse | 8042-compatible PS/2 | working |
-| Onyx | IP19 processor board with one R4400SC, MC3 memory board, IO4 board (EPC: serial ports, clock, NVRAM, Ethernet; S1 with WD33C95A SCSI), serial keyboard and mouse | working |
+| Onyx | IP19 processor board with one, two or four R4400SC, MC3 memory board, IO4 board (EPC: serial ports, clock, NVRAM, Ethernet; S1 with WD33C95A SCSI), serial keyboard and mouse | working |
 | Graphics (Onyx) | RealityEngine² (its commands, not its microcode), drawn by the processor or by this computer's graphics card | 2D and most of OpenGL |
 | Ethernet | Seeq 80C03 | working |
 | Audio | HAL2 | working (playback and recording) |
@@ -214,7 +214,7 @@ The machines and what each can be fitted with:
 | Indigo² (teal) | R4000SC 100, R4400SC with 1 MB of secondary cache 150/175/200, with 2 MB 200/250, R4600SC 133 | XL 24-bit, XZ, the later XZ (Elan), Extreme |
 | Indigo² IMPACT (purple) | R4400SC with 1 MB of secondary cache 175, with 2 MB 200/250 | Solid, High or Maximum IMPACT |
 | Indigo² IMPACT 10000 (purple) | R10000 175/195 | Solid, High or Maximum IMPACT |
-| Onyx | R4400SC with 1 MB of secondary cache 150 | RealityEngine² |
+| Onyx | one, two or four R4400SC with 1 MB of secondary cache 150 | RealityEngine² |
 
 High and Maximum IMPACT come with 1 or 4 MB of texture memory, High IMPACT AA
 (a second geometry engine) with 1 MB; Solid IMPACT has none, and IRIX draws its
@@ -232,7 +232,7 @@ what that machine can be fitted with and whether its PROM is there):
 | Option | Meaning |
 |---|---|
 | `--machine indy\|indigo2\|indigo2-impact\|indigo2-r10000\|onyx` | the machine (default Indy): `indigo2` is the teal Indigo² (IP22), `indigo2-impact` the purple Indigo² IMPACT with an R4400 (IP22; needs the 5.3 PROM), `indigo2-r10000` the Indigo² IMPACT 10000 (IP28, with its own PROM), `onyx` the Onyx (IP19; see *The Onyx*). Combinations of machine, processor, clock, graphics and memory that SGI never sold are refused with the choices that would fit: see the table below |
-| `--cpu MODEL[@MHZ]` | processor module, and the clock it runs at, e.g. `r4400sc@175` (default: the machine's usual module and clock) |
+| `--cpu MODEL[@MHZ]` | processor module, and the clock it runs at, e.g. `r4400sc@175` (default: the machine's usual module and clock). For the Onyx also how many: `2x`, `4x`, `4xr4400sc@150` |
 | `--ram MB` | memory size: 16, 32, 48, 64, 80, 96, 128, 144, 160, 192 or 256 (one or two banks of 16, 32, 64 or 128; default 64); on the Indigo² up to three banks (384); on the IP28 up to three banks of 64, 128, 256 or 512 (512 in two at most; 1024 in all); the Onyx has 128 |
 | `--graphics xl8\|xl24\|xz\|elan\|extreme\|solid-impact\|high-impact\|high-impact-aa\|max-impact\|none` | the machine's own board is the default: the 24-bit Newport in the Indy and the teal Indigo², Maximum IMPACT with 4 MB of texture memory in the two IMPACT models. `high-impact-1mb` and `max-impact-1mb` have 1 MB of texture memory. The Onyx has `re2`. The Indy and the teal Indigo² also run with no board (the console is then on the first serial port). `BOARD,gpu` draws the 3D graphics of the IMPACT boards and of `re2` on this computer's graphics card (Vulkan 1.2) instead of the processor; `BOARD,cpu` leaves it to the processor. The card is the default for `re2`, whose textured programs need it to run at full speed, the processor for IMPACT: a colour may differ by a step here and there, and without a suitable card the processor draws |
 | `--roms DIR` | the folder with all ROM files, from which the one the machine needs is chosen (default `./roms`, else `roms` in the SiliconGhostImproved folder) |
@@ -268,6 +268,10 @@ first serial port). Start the installed system there; `setenv AutoLoad Yes` in t
 monitor makes that automatic. The Onyx has a key switch, not
 a power button: shut IRIX down (`init 0`, or *System > Shut Down System* on the desktop) and, once the
 PROM is back, use *Machine > Power Off Now*.
+
+It has one processor unless told otherwise (`--cpu 2x`, `--cpu 4x`, or
+*Processors* in the settings). All of them share one thread of the host, so
+several busy ones cost it accordingly more, and starting IRIX takes longer.
 
 ### The window
 
@@ -660,7 +664,7 @@ with performance layers on top that must give exactly the same results:
 ## Roadmap
 
 - Linux/mips; NetBSD on the graphics console
-- The Onyx: more processors
+- The Onyx: each processor on its own host thread
 
 ## Legal
 

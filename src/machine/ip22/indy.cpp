@@ -266,6 +266,7 @@ Indy::Activity Indy::activity() const {
     a.net_rx = hpc3_.enet_rx_frames();
     a.cycles = cpu_.cycles();
     a.idle_cycles = cpu_.idle_skipped_cycles();
+    a.instructions = cpu_.instructions();
     a.pixels = gfx_ ? gfx_->pixels_drawn() : 0;
     return a;
 }

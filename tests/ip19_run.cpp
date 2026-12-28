@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -84,11 +85,12 @@ void act(sg::ip19::Machine& machine, const std::string& action, const std::funct
 }
 
 constexpr char kUsage[] =
-    "sg_ip19: runs the Onyx (one R4400 at 150 MHz, 128 MB) by a script, without a window\n"
+    "sg_ip19: runs the Onyx (R4400s at 150 MHz, 128 MB) by a script, without a window\n"
     "  --roms DIR          folder with all ROM files, under any names (default: roms). Needed: the IP19 PROM,\n"
     "                      an IO4 PROM (io4prom.bin) and, for the one of IRIX 5.3, the graphics' GE10prom.u\n"
     "  --io4-prom VERSION  which IO4 PROM, if there are several: 3.14 (IRIX 5.3), 4.21 (6.5.22); default: the newest\n"
     "  --nvram FILE        the machine's settings memory, kept in this file\n"
+    "  --cpus N            1 (default), 2 or 4 processors\n"
     "  --graphics BOARD    re2 (RealityEngine2; re2,gpu: this computer's graphics card draws) or none (the\n"
     "                      default: serial console here)\n"
     "  --disk FILE         hard disk image; may be repeated\n"
@@ -102,7 +104,7 @@ constexpr char kUsage[] =
     "  --expect TEXT --send TEXT       wait for TEXT on the console, then type; may be repeated\n"
     "  --at SECONDS ACTION             \"type TEXT\", \"move RIGHT DOWN\", \"press N\", \"release N\", \"click N\" (0 left,\n"
     "                      1 middle, 2 right), \"picture FILE\", \"memory FILE\"; may be repeated, in order\n"
-    "  --debug LIST        trace, no-jit, dip=HEX (switches), watch=HEX (report changes of a word of RAM)\n";
+    "  --debug LIST        trace, no-jit, charge=CYCLES (per instruction), dip=HEX (switches), watch=HEX (report changes of a word of RAM)\n";
 
 }  // namespace
 
@@ -110,7 +112,7 @@ int main(int argc, char** argv) try {
     sg::ip19::Config config;
     std::string nvram_path, picture;
     std::string rom_folder = "roms", io4_version;
-    double seconds = 0;
+    double seconds = 0, charge = 1;
     bool net = false;
     std::deque<std::pair<double, std::string>> actions;
     std::vector<sg::net::PortForward> forwards;
@@ -145,6 +147,7 @@ int main(int argc, char** argv) try {
             for (std::string item; std::getline(list, item, ',');) {
                 if (item == "trace") trace = true;
                 else if (item == "no-jit") config.jit = false;
+                else if (item.starts_with("charge=")) charge = std::stod(item.substr(7));
                 else if (item.starts_with("dip=")) config.dip_switches = static_cast<sg::u16>(std::stoul(item.substr(4), nullptr, 16));
                 else if (item.starts_with("watch=")) watch = std::stoul(item.substr(6), nullptr, 16), watching = true;
                 else throw std::runtime_error("--debug does not know " + item);
@@ -152,6 +155,7 @@ int main(int argc, char** argv) try {
         }
         else if (a == "--stdin") typing = true;
         else if (a == "--net") net = choice(a, next(), "user");
+        else if (a == "--cpus") config.processors = static_cast<unsigned>(std::stoul(next()));
         else if (a == "--graphics") {
             std::string v = next();
             config.graphics_gpu = v.ends_with(",gpu");
@@ -184,6 +188,7 @@ int main(int argc, char** argv) try {
         config.network = network.get();
     }
     sg::ip19::Machine machine(config);
+    for (unsigned i = 0; i < machine.processors(); ++i) machine.processor(i).set_cycles_per_instruction(charge);
     std::fprintf(stderr, "PROM: 64-bit ADD replaced by DADD in %u functions, cache fills %s (in memory)\n",
                  machine.prom_fixes, machine.prom_cache_fills_skipped ? "skipped" : "left in");
     std::string seen;
@@ -212,12 +217,13 @@ int main(int argc, char** argv) try {
         machine.set_trace([&](const std::string& s) {
             if (s.starts_with("venice") || ++counts[s] <= 2) std::fprintf(stderr, "[%8.3f] %s\n", stamp(), s.c_str());
         });
-        machine.cpu().exception_hook = [&](unsigned code, sg::u64 pc, sg::u64 status) {
-            char s[96];
-            std::snprintf(s, sizeof s, "exception %u at %llx, status %llx", code, static_cast<unsigned long long>(pc),
-                          static_cast<unsigned long long>(status));
-            if (++counts[s] <= 2) std::fprintf(stderr, "[%8.3f] %s\n", stamp(), s);
-        };
+        for (unsigned n = 0; n < machine.processors(); ++n)
+            machine.processor(n).exception_hook = [&, n](unsigned code, sg::u64 pc, sg::u64 status) {
+                char s[96];
+                std::snprintf(s, sizeof s, "processor %u: exception %u at %llx, status %llx", n, code, static_cast<unsigned long long>(pc),
+                              static_cast<unsigned long long>(status));
+                if (++counts[s] <= 2) std::fprintf(stderr, "[%8.3f] %s\n", stamp(), s);
+            };
     }
     const auto save_picture = [&](const std::string& file) {
         std::vector<sg::u32> pixels;
@@ -228,7 +234,11 @@ int main(int argc, char** argv) try {
     };
     sg::u32 last = 0;
     if (typing) fcntl(0, F_SETFL, fcntl(0, F_GETFL) | O_NONBLOCK);
+    const double last_part = std::min(10.0, seconds);  // how long this computer takes for the end of the run
+    auto part_start = std::chrono::steady_clock::now();
+    bool in_last_part = false;
     while (stamp() < seconds && !machine.cpu().stop_requested()) {
+        if (!in_last_part && stamp() >= seconds - last_part) in_last_part = true, part_start = std::chrono::steady_clock::now();
         machine.run(watching ? 100 : static_cast<sg::u64>(machine.kCpuHz / 100));
         while (!actions.empty() && actions.front().first <= stamp()) {
             act(machine, actions.front().second, save_picture);
@@ -248,12 +258,13 @@ int main(int argc, char** argv) try {
         }
     }
     std::fflush(stdout);
-    auto& cpu = machine.cpu();
-    std::fprintf(stderr, "\n[%8.3f] stopped: pc %llx ra %llx sp %llx status %llx cause %llx epc %llx badvaddr %llx\n", stamp(),
-                 static_cast<unsigned long long>(cpu.pc), static_cast<unsigned long long>(cpu.gpr[31]),
-                 static_cast<unsigned long long>(cpu.gpr[29]), static_cast<unsigned long long>(cpu.cp0_read(12)),
-                 static_cast<unsigned long long>(cpu.cp0_read(13)), static_cast<unsigned long long>(cpu.cp0_read(14)),
-                 static_cast<unsigned long long>(cpu.cp0_read(8)));
+    std::fprintf(stderr, "\nthe last %.0f s took %.2f s\n", last_part, std::chrono::duration<double>(std::chrono::steady_clock::now() - part_start).count());
+    for (unsigned n = 0; n < machine.processors(); ++n) {
+        const auto& cpu = machine.processor(n);
+        const auto x = [](sg::u64 v) { return static_cast<unsigned long long>(v); };
+        std::fprintf(stderr, "[%8.3f] processor %u stopped: pc %llx ra %llx sp %llx status %llx cause %llx epc %llx badvaddr %llx\n", stamp(), n,
+                     x(cpu.pc), x(cpu.gpr[31]), x(cpu.gpr[29]), x(cpu.cp0_read(12)), x(cpu.cp0_read(13)), x(cpu.cp0_read(14)), x(cpu.cp0_read(8)));
+    }
     if (!nvram_path.empty()) {
         std::ofstream f(nvram_path, std::ios::binary);
         f.write(reinterpret_cast<const char*>(machine.nvram().data()), static_cast<std::streamsize>(machine.nvram().size()));

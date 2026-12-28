@@ -410,7 +410,7 @@ void Emulation::status_frame(bool force) {
         light_activity_ = a;
         s.load = status_.load, s.mpix = status_.mpix, s.mips = status_.mips;
         const double dt = static_cast<double>(now - meter_ns_) * 1e-9;
-        const u64 instructions = m->cpu().instructions();
+        const u64 instructions = a.instructions;
         if (meter_ns_ == 0) s.load = s.mpix = s.mips = 0;
         if (meter_ns_ == 0 || dt >= 0.5) {
             if (meter_ns_) {

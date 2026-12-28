@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Minimal Everest machine: one IP19 board with one R4400, one MC3 memory
+// Minimal Everest machine: one IP19 board with up to four R4400s, one MC3 memory
 // board and one IO4 board with its EPC (serial ports, clock, NVRAM, flash,
 // Ethernet) and S1 (SCSI).
 // Serial console, SCSI disks and network; optionally RealityEngine2 with keyboard and mouse.
@@ -36,6 +36,7 @@ struct Config {
     // The system controller's virtual DIP switches: 4 skips the memory self-test, which the CPU PROM otherwise asks
     // about on the serial console, waiting for an answer.
     u16 dip_switches = 0;
+    unsigned processors = 1;  // 1, 2 or 4, all on one board
     bool jit = true;
     struct Drive {
         unsigned channel, id;
@@ -61,6 +62,10 @@ public:
     static constexpr double kCpuHz = 150e6;
     static constexpr u32 kBusHz = 47619048;  // Everest bus and real-time counter
     static constexpr u32 kRamBytes = 128u << 20;
+    static constexpr unsigned kMaxProcessors = 4;
+    // Several processors take turns on one thread of the host. One runs until
+    // it is this many cycles (20 us) ahead; meanwhile the others stand still.
+    static constexpr u64 kTurn = 3000;
 
     explicit Machine(const Config& config);
 
@@ -69,7 +74,10 @@ public:
     u64 run(u64 cycles) override;
     bool powered_off() const override { return false; }  // it has a key switch, which software cannot turn
     bool timing_cpu() const override;
-    mips::R4000& cpu() override { return cpu_; }
+    mips::R4000& cpu() override { return cpus_[0]->cpu; }
+    unsigned processors() const override { return static_cast<unsigned>(cpus_.size()); }
+    mips::R4000& processor(unsigned i) override { return cpus_[i]->cpu; }
+    Progress progress() override { return {earliest(), pace_instructions_, pace_idle_}; }
     double cycles_per_second() const override { return kCpuHz; }
     Display* graphics() override { return config_.graphics ? &venice_->raster() : nullptr; }
     void mouse_motion(int right, int up, unsigned buttons, int wheel = 0) override;
@@ -110,8 +118,16 @@ private:
         using Write = bool (Machine::*)(u32, unsigned, u64);
         Region(Machine& m, const char* n, Read r, Write w) : machine(m), label(n), rd(r), wr(w) {}
         const char* name() const override { return label; }
-        bool read(u32 o, unsigned s, u64& v) override { return (machine.*rd)(o, s, v); }
-        bool write(u32 o, unsigned s, u64 v) override { return (machine.*wr)(o, s, v); }
+        bool read(u32 o, unsigned s, u64& v) override {
+            const bool ok = (machine.*rd)(o, s, v);
+            machine.check_event();
+            return ok;
+        }
+        bool write(u32 o, unsigned s, u64 v) override {
+            const bool ok = (machine.*wr)(o, s, v);
+            machine.check_event();
+            return ok;
+        }
         Machine& machine;
         const char* label;
         Read rd;
@@ -124,6 +140,33 @@ private:
     bool small_write(u32 off, unsigned size, u64 v);
     bool large_read(u32 off, unsigned size, u64& v);
     bool large_write(u32 off, unsigned size, u64 v);
+
+    // A processor with what the board has for each: the cache controller's
+    // registers, the interrupts, the EAROM and the port to the system controller.
+    struct Cpu {
+        Cpu(Machine& m, unsigned i);
+        mips::R4000 cpu;
+        const unsigned number;
+        std::array<u64, 2> pending{};  // interrupt levels 0-63, 64-127
+        u32 cel = 0, group_mask = 0, enables = 0;
+        bool compare_pending = false, uart_pending = false;
+        std::map<u32, u64> regs;  // registers that only hold a value
+        std::array<u8, 0x800> earom{};
+        std::vector<u64> bus_tags;
+        std::deque<u8> rx;  // from the system controller
+        Timer compare_timer;
+        void reset();
+        unsigned highest() const;  // pending level
+        void update_lines();
+    };
+    Cpu& me() { return *cpus_[current_]; }  // whose access this is
+    u64 now() const { return cpus_[current_]->cpu.cycles(); }  // of the processor whose turn it is
+    u64 earliest() const;
+    void run_turns(u64 end);
+    void clock_read();
+    // A device access may have made an event due sooner.
+    void check_event() { turn_end_ = std::min(turn_end_, scheduler_.next_event()); }
+    void count_progress();
 
     u64 cc_read(u32 reg);
     void cc_write(u32 reg, u64 v);
@@ -142,9 +185,8 @@ private:
 
     u64 rtc() const;
     void send_interrupt(u32 vector);
-    void update_interrupts();
-    void schedule_compare();
-    u32 compare() const;
+    void schedule_compare(Cpu& p);
+    u32 compare(const Cpu& p) const;
     void set_epc_source(u32 bit, bool level);
     void epc_changed(u32 before);
     void uart_to_controller(u8 byte);
@@ -155,23 +197,21 @@ private:
     Config config_;
     std::vector<u8> ram_, nvram_;
     Bus bus_;
-    mips::R4000 cpu_;
     Scheduler scheduler_;
+    std::vector<std::unique_ptr<Cpu>> cpus_;
+    unsigned current_ = 0;
+    u64 turn_end_ = 0, others_ = ~u64{0};  // of this turn: its end, and the time of the next furthest behind
+    std::array<u64, kMaxProcessors> seen_instructions_{}, seen_idle_{};
+    u64 pace_instructions_ = 0, pace_idle_ = 0;
     Region local_, small_, large_;
 
     // CPU board
-    std::array<u64, 2> pending_{};  // interrupt levels 0-63, 64-127
-    u32 cel_ = 0, group_mask_ = 0, enables_ = 0;
-    bool compare_pending_ = false, uart_pending_ = false;
     u64 rtc_start_ = 0;  // the bus clock counter starts at a reset; the PROM checks that
-    std::map<u32, u64> cc_regs_;  // registers that only hold a value
-    std::array<u8, 0x800> earom_{};
-    std::vector<u64> bus_tags_;
     std::array<std::array<u64, 256>, 16> cfg_{};
-    Timer compare_timer_, controller_timer_, serial_timer_;
+    Timer controller_timer_, serial_timer_;
 
-    // System controller, at the other end of the CPU board's port
-    std::deque<u8> cc_rx_;
+    // System controller, at the other end of the processors' ports
+    unsigned asked_ = 0;  // the processor last asked to be the boot master
     std::string command_;
     bool in_command_ = false, master_known_ = false;
 

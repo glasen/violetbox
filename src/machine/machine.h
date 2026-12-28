@@ -73,7 +73,15 @@ public:
     // True while software is timing the CPU: its speed should then be the
     // real one.
     virtual bool timing_cpu() const = 0;
-    virtual mips::R4000& cpu() = 0;
+    virtual mips::R4000& cpu() = 0;  // the first processor
+    virtual unsigned processors() const { return 1; }
+    virtual mips::R4000& processor(unsigned) { return cpu(); }
+    // What the speed control goes by: guest time, and the instructions and
+    // idle cycles of whichever processor had the most to do in each run().
+    struct Progress {
+        u64 cycles = 0, instructions = 0, idle_cycles = 0;
+    };
+    virtual Progress progress() { return {cpu().cycles(), cpu().instructions(), cpu().idle_skipped_cycles()}; }
     virtual double cycles_per_second() const = 0;
 
     virtual Display* graphics() = 0;  // null: no graphics board
@@ -107,7 +115,8 @@ public:
     struct Activity {
         u64 disk = 0, cdrom = 0;          // medium reads and writes
         u64 net_tx = 0, net_rx = 0;       // Ethernet frames
-        u64 cycles = 0, idle_cycles = 0;  // CPU cycles, and those idle-skipped
+        u64 cycles = 0, idle_cycles = 0;  // CPU cycles, and those idle-skipped (several processors: their mean)
+        u64 instructions = 0;             // of all processors
         u64 pixels = 0;                   // pixels drawn by the graphics board
     };
     virtual Activity activity() const = 0;

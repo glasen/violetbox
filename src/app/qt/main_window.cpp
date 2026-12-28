@@ -286,7 +286,7 @@ void MainWindow::show_status(const MachineStatus& s) {
     show_text();
     if (!s.on) {  // while it is on, the settings may already be newer than the machine
         const CpuModel* model = find_cpu_model(settings_.cpu);
-        model_->setText(QString("%1 %2 MHz, %3 MB")
+        model_->setText((settings_.processors > 1 ? QString("%1 x ").arg(settings_.processors) : QString()) + QString("%1 %2 MHz, %3 MB")
                             .arg((model ? QString(model->label) : str(settings_.cpu)).section(" (", 0, 0))
                             .arg(settings_.cpu_mhz, 0, 'f', 0)
                             .arg(settings_.ram_mb));

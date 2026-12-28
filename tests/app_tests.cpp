@@ -341,6 +341,19 @@ TEST(settings_onyx_describes_its_own_machine) {
     app::Settings loaded;
     CHECK(app::save_settings(path, o.settings, error) && app::load_settings(path, loaded, error));
     CHECK(!loaded.graphics_gpu);  // (nothing chosen stays so)
+    // One processor, or several.
+    CHECK_EQ(o.settings.onyx_config().processors, 1u);
+    CHECK(app::parse_options({"--machine", "onyx", "--cpu", "4x"}, o, error));
+    CHECK_EQ(o.settings.onyx_config().processors, 4u);
+    CHECK_STR(o.settings.cpu, std::string("r4400sc"));
+    CHECK(app::save_settings(path, o.settings, error) && app::load_settings(path, loaded, error));
+    CHECK_EQ(loaded.processors, 4u);
+    CHECK(app::parse_options({"--settings", path, "--machine", "indy"}, o, error));  // another machine has what it can
+    CHECK_EQ(o.settings.processors, 1u);
+    CHECK(app::parse_options({"--machine", "onyx", "--cpu", "2xr4400sc@150"}, o, error));
+    CHECK_EQ(o.settings.processors, 2u);
+    CHECK(!app::parse_options({"--machine", "onyx", "--cpu", "3x"}, o, error));
+    CHECK(!app::parse_options({"--machine", "indy", "--cpu", "2x"}, o, error));
     CHECK(app::parse_options({"--machine", "onyx", "--graphics", "re2,cpu"}, o, error));
     CHECK(!o.settings.onyx_config().graphics_gpu);
     CHECK(app::save_settings(path, o.settings, error) && app::load_settings(path, loaded, error));

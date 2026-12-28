@@ -69,7 +69,6 @@ public:
     void map_ram(u32 base, u64 size, u8* host, bool writable = true);
     void map_device(u32 base, u64 size, Device* device);
     void unmap(u32 base, u64 size);
-    void set_remap_handler(std::function<void()> handler) { remap_handler_ = std::move(handler); }
 
     // Host pointer to `paddr` if it is backed by host memory, else nullptr.
     // The pointer is valid to the end of the containing bus page.
@@ -93,7 +92,10 @@ public:
     // start of that 4 KiB page so cached code can be dropped.
     static constexpr unsigned kCodePageShift = 12;
     using CodeWriteHandler = std::function<void(const u8* host_page)>;
-    void set_code_write_handler(CodeWriteHandler handler) { code_write_handler_ = std::move(handler); }
+    // A processor on this bus is told of code pages written (by any of them,
+    // or by a device) and of changed mappings, until it is taken off again.
+    void add_processor(const void* who, CodeWriteHandler code_written, std::function<void()> remapped);
+    void remove_processor(const void* who);
     // Declares a block of host memory that will be mapped (in pieces, or more
     // than once). Optional, but it guarantees every mapping of it shares one
     // set of code flags however the pieces are later arranged.
@@ -101,7 +103,7 @@ public:
     // Flag byte for the 4 KiB page holding `host` (host-backed memory only).
     u8* code_flag(const u8* host) const;
     void code_written(const u8* page) const {
-        if (code_write_handler_) code_write_handler_(page);
+        for (const Processor& p : processors_) p.code_written(page);
     }
     // Device DMA into memory: copies and invalidates cached code it overwrites.
     // Returns false if `paddr` is not writable host memory.
@@ -194,8 +196,15 @@ private:
     std::vector<std::unique_ptr<Region>> regions_;
     ErrorHandler error_handler_;
     RomWriteHandler rom_write_handler_;
-    CodeWriteHandler code_write_handler_;
-    std::function<void()> remap_handler_;
+    struct Processor {
+        const void* who;
+        CodeWriteHandler code_written;
+        std::function<void()> remapped;
+    };
+    std::vector<Processor> processors_;
+    void remapped() const {
+        for (const Processor& p : processors_) p.remapped();
+    }
 };
 
 }  // namespace sg

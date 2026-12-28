@@ -66,6 +66,7 @@ struct Platform {
     std::vector<const char*> graphics;  // GraphicsModel ids, for menus
     const char* usual_graphics;
     bool headless;               // also sold without graphics
+    std::vector<unsigned> processors = {1};  // how many it can have, fewest first
     bool takes(const std::string& graphics_board) const;
     // The memory sizes (MiB) it can have, smallest first. (No processor module limits them.)
     std::vector<unsigned> ram_sizes() const;
@@ -81,6 +82,7 @@ struct Settings {
     std::string machine = "indy";  // indy | indigo2 | indigo2-impact | indigo2-r10000 | onyx
     std::string cpu = "r4400sc";
     double cpu_mhz = 150.0;
+    unsigned processors = 1;
     unsigned ram_mb = 64;
     bool graphics = true;  // a graphics board fitted
     std::string graphics_board = "xl24";  // a GraphicsModel id

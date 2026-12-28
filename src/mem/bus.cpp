@@ -35,6 +35,14 @@ Bus::Region& Bus::region_for(u8* host, u64 size) {
     return *regions_.back();
 }
 
+void Bus::add_processor(const void* who, CodeWriteHandler code_written, std::function<void()> remapped) {
+    processors_.push_back({who, std::move(code_written), std::move(remapped)});
+}
+
+void Bus::remove_processor(const void* who) {
+    std::erase_if(processors_, [who](const Processor& p) { return p.who == who; });
+}
+
 void Bus::map_ram(u32 base, u64 size, u8* host, bool writable) {
     check_range(base, size);
     Region& r = region_for(host, size);
@@ -42,7 +50,7 @@ void Bus::map_ram(u32 base, u64 size, u8* host, bool writable) {
         u8* const code = r.code.get() + ((host + off - r.host) >> kCodePageShift);
         pages_[(base + off) >> kPageShift] = Page{.host = host + off, .code = code, .writable = writable};
     }
-    if (remap_handler_) remap_handler_();
+    remapped();
 }
 
 u8* Bus::code_flag(const u8* host) const {
@@ -73,13 +81,13 @@ void Bus::map_device(u32 base, u64 size, Device* device) {
     for (u64 off = 0; off < size; off += kPageSize) {
         pages_[(base + off) >> kPageShift] = Page{.device = device, .device_base = base};
     }
-    if (remap_handler_) remap_handler_();
+    remapped();
 }
 
 void Bus::unmap(u32 base, u64 size) {
     check_range(base, size);
     for (u64 off = 0; off < size; off += kPageSize) pages_[(base + off) >> kPageShift] = Page{};
-    if (remap_handler_) remap_handler_();
+    remapped();
 }
 
 u8* Bus::host_read_ptr(u64 paddr) const {

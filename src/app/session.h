@@ -70,6 +70,7 @@ public:
 
 private:
     void save_nvram();
+    void set_delay_charge(Machine& m) const;  // for all its processors
     // The timing in effect: the configured one, or Max with turbo on.
     Pacer::Mode timing() const;
 

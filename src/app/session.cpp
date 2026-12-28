@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Andy Taylor
 #include "app/session.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 
@@ -100,19 +101,22 @@ bool Session::power_on(std::string& error) {
         machine->set_serial_output(serial_out_);
         machine->reset();
         if (!s.load_elf.empty() && !machine->load_elf(s.load_elf, error)) return false;
-        auto& cpu = machine->cpu();
-        cpu.set_idle_skip(s.idle_skip);
-        cpu.set_block_cache(s.block_cache);
-        cpu.set_jit(s.jit);
+        for (unsigned i = 0; i < machine->processors(); ++i) {
+            auto& cpu = machine->processor(i);
+            cpu.set_idle_skip(s.idle_skip);
+            cpu.set_block_cache(s.block_cache);
+            cpu.set_jit(s.jit);
+        }
         base_timing_ = s.timing;
         pacer_ = std::make_unique<Pacer>(turbo_ && (s.timing == Pacer::Mode::Realtime || s.timing == Pacer::Mode::Cycle)
                                              ? Pacer::Mode::Max
                                              : s.timing,
                                          machine->cycles_per_second());
-        cpu.set_delay_cycles_per_instruction(pacer_->delay_cycles_per_instruction());
+        set_delay_charge(*machine);
         machine->set_fast_io(pacer_->mode() == Pacer::Mode::Max);
         machine->set_quick_scsi_scan(s.quick_scsi_scan);
-        pacer_->update(cpu.cycles(), cpu.instructions(), false, cpu.idle_skipped_cycles());
+        const auto at = machine->progress();
+        pacer_->update(at.cycles, at.instructions, false, at.idle_cycles);
         nvram_saved_ = machine->nvram_changes();
         network_ = std::move(network);
         machine_ = std::move(machine);
@@ -148,11 +152,16 @@ Pacer::Mode Session::timing() const {
     return turbo_ && turbo_available() ? Pacer::Mode::Max : base_timing();
 }
 
+void Session::set_delay_charge(Machine& m) const {
+    for (unsigned i = 0; i < m.processors(); ++i)
+        m.processor(i).set_delay_cycles_per_instruction(pacer_->delay_cycles_per_instruction());
+}
+
 void Session::set_turbo(bool on) {
     turbo_ = on;
     if (!machine_) return;
     pacer_->set_mode(timing());
-    machine_->cpu().set_delay_cycles_per_instruction(pacer_->delay_cycles_per_instruction());
+    set_delay_charge(*machine_);
     machine_->set_fast_io(timing() == Pacer::Mode::Max);
 }
 
@@ -164,9 +173,13 @@ void Session::set_serial_output(Machine::SerialOutput out) {
 void Session::run(u64 cycles) {
     if (!machine_) return;
     machine_->run(cycles);
-    auto& cpu = machine_->cpu();
-    cpu.set_cycles_per_instruction(
-        pacer_->update(cpu.cycles(), cpu.instructions(), machine_->timing_cpu(), cpu.idle_skipped_cycles()));
+    const auto at = machine_->progress();
+    double charge = pacer_->update(at.cycles, at.instructions, machine_->timing_cpu(), at.idle_cycles);
+    // Several processors never run slower than the real ones: IRIX gives them
+    // only microseconds to answer each other when it starts them. If the host
+    // is too slow for that, the machine falls behind the wall clock instead.
+    if (machine_->processors() > 1) charge = std::min(charge, 1.0);
+    for (unsigned i = 0; i < machine_->processors(); ++i) machine_->processor(i).set_cycles_per_instruction(charge);
 }
 
 void Session::periodic() {
