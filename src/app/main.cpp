@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Andy Taylor
-// SiliconGhost front end. Started with no arguments it opens the window with
+// SiliconGhostImproved front end. Started with no arguments it opens the window with
 // the machine powered off and the saved settings; with arguments it powers on
-// at once. With --headless (or without SDL3) both serial ports are connected
+// at once. With --headless both serial ports are connected
 // to this terminal.
 #include <atomic>
 #include <algorithm>
@@ -18,17 +18,12 @@
 #include "app/detach.h"
 #include "app/options.h"
 #include "app/proms.h"
+#include "app/qt/window.h"
+#include "app/sdl_io.h"
 #include "app/session.h"
 #include "app/settings.h"
 #include "core/log.h"
 #include "cpu/r4000/disasm.h"
-
-#if defined(SG_HAVE_SDL3)
-#include "app/display_sdl.h"
-#if defined(SG_HAVE_QT)
-#include "app/qt/run_gui_qt.h"
-#endif
-#endif
 
 #if !defined(_WIN32)
 #include <poll.h>
@@ -187,15 +182,13 @@ int main(int argc, char** argv) {
     }
     sg::app::apply_log_level(settings.log);
 
-#if defined(SG_HAVE_SDL3)
     // The window runs in the background, leaving the terminal free, unless
     // its messages were asked for (--log).
     std::string log_file;
     if (!options.headless && !options.foreground) {
-        log_file = sg::app::user_file("siliconghost.log");
+        log_file = sg::app::user_file("siliconghostimproved.log");
         if (sg::app::detach_from_terminal(argc, argv, log_file) == sg::app::Detach::Parent) return 0;
     }
-#endif
 
     std::signal(SIGINT, on_stop_signal);
     std::signal(SIGTERM, on_stop_signal);  // stop cleanly (NVRAM is saved) when asked to terminate
@@ -203,27 +196,16 @@ int main(int argc, char** argv) {
     std::signal(SIGUSR1, on_disc_signal);  // next CD-ROM disc
 #endif
 
-#if defined(SG_HAVE_SDL3)
     if (!options.headless) {
-        sg::app::GuiOptions gui;
-        gui.settings_file = options.settings_file;
-        gui.power_on = options.machine_given;  // started with a machine described: power it on
-        gui.screenshot = options.screenshot;
-        gui.log_file = log_file;
-#if defined(SG_HAVE_QT)
-        const int rc = options.imgui ? sg::app::run_gui(settings, gui, g_interrupted, g_next_disc)
-                             : sg::app::run_gui_qt(settings, gui, g_interrupted, g_next_disc);
-#else
-        const int rc = sg::app::run_gui(settings, gui, g_interrupted, g_next_disc);
-#endif
+        sg::app::WindowOptions window;
+        window.settings_file = options.settings_file;
+        window.power_on = options.machine_given;  // started with a machine described: power it on
+        window.screenshot = options.screenshot;
+        window.log_file = log_file;
+        const int rc = sg::app::run_window(settings, window, g_interrupted, g_next_disc);
         if (rc >= 0) return rc;
         std::fprintf(stderr, "note: no window could be opened; using the serial console\n");
     }
-#else
-    if (!options.headless)
-        std::fprintf(stderr, "note: this build has no window or sound (SDL3 was not found when it was built); "
-                             "using the serial console\n");
-#endif
 
     sg::app::Session session(settings);
     session.set_serial_output([](unsigned, sg::u8 byte) {
@@ -238,10 +220,8 @@ int main(int argc, char** argv) {
         auto& machine = *session.machine();
         RawTerminal terminal;
         TerminalInput input(machine);
-#if defined(SG_HAVE_SDL3)
         const bool sound = (settings.audio || settings.audio_in) && options.max_cycles == ~0ull;
         const auto audio = sound ? sg::app::start_audio(machine, {settings.audio, settings.audio_in}) : nullptr;
-#endif
         if (options.trace) {
             auto& cpu = machine.cpu();
             for (unsigned long long n = 0; n < options.max_cycles && !g_interrupted && !machine.powered_off(); ++n) {

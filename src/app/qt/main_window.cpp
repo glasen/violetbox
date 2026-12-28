@@ -21,7 +21,6 @@
 
 #include "app/proms.h"
 #include "app/qt/irix_style.h"
-#include "app/qt/run_gui_qt.h"
 #include "app/qt/settings_dialog.h"
 #include "app/qt/window_frame.h"
 
@@ -29,7 +28,7 @@ namespace sg::app {
 
 namespace {
 
-constexpr const char* kName = "SiliconGhost";
+constexpr const char* kName = "SiliconGhostImproved";
 
 QString str(const std::string& s) { return QString::fromStdString(s); }
 
@@ -43,7 +42,7 @@ void set_light(QLabel* label, const QString& text, bool on, const char* colour) 
 
 }  // namespace
 
-MainWindow::MainWindow(Settings settings, const GuiOptions& options)
+MainWindow::MainWindow(Settings settings, const WindowOptions& options)
     : options_(options), settings_(std::move(settings)), emulation_(settings_), screen_(new ScreenWidget(emulation_)) {
     settings_path_ = str(options.settings_file.empty() ? user_file("settings.ini") : options.settings_file);
     setWindowTitle(kName);
@@ -182,10 +181,10 @@ void MainWindow::create_menus() {
                                  "<p>All other keys go to the machine, by their position on the keyboard. In a serial terminal, "
                                  "Ctrl+Shift+C and Ctrl+Shift+V copy and paste.</p>");
     });
-    help->addAction("About SiliconGhost", this, [this] {
-        QMessageBox::about(this, "About SiliconGhost",
-                           QString("<p><b>SiliconGhost %1</b><br>An SGI Indy and Indigo2 emulator</p>"
-                                   "<p>Copyright (C) 2026 Andy Taylor<br>GNU General Public License, version 2 or later</p>"
+    help->addAction("About SiliconGhostImproved", this, [this] {
+        QMessageBox::about(this, "About SiliconGhostImproved",
+                           QString("<p><b>SiliconGhostImproved %1</b><br>An SGI Indy and Indigo2 emulator</p>"
+                                   "<p>Based on SiliconGhost, Copyright (C) 2026 Andy Taylor<br>GNU General Public License, version 2 or later</p>"
                                    "<p>Window: Qt %2%3</p><p>SGI, Indy and IRIX are trademarks of their owners.</p>")
                                .arg(SG_VERSION, qVersion(),
                                     options_.log_file.empty() ? QString() : "<br>Messages: " + str(options_.log_file).toHtmlEscaped()));
@@ -391,7 +390,7 @@ void MainWindow::share_folder(const std::string& folder, bool read_only) {
     // A machine described on the command line does not replace the saved one.
     const bool save = !options_.power_on || !options_.settings_file.empty();
     use_settings(s, save);
-    note(folder.empty() ? QString("No folder is shared") : "Shared" + QString(save ? ": " : " until SiliconGhost is closed: ") + str(folder));
+    note(folder.empty() ? QString("No folder is shared") : "Shared" + QString(save ? ": " : " until SiliconGhostImproved is closed: ") + str(folder));
 }
 
 void MainWindow::show_share_help() {
@@ -406,7 +405,7 @@ void MainWindow::save_screenshot() {
         note("There is no picture to save");
         return;
     }
-    const QString name = "SiliconGhost " + QDateTime::currentDateTime().toString("yyyy-MM-dd HH-mm-ss") + ".png";
+    const QString name = "SiliconGhostImproved " + QDateTime::currentDateTime().toString("yyyy-MM-dd HH-mm-ss") + ".png";
     const QString f = QFileDialog::getSaveFileName(
         this, "Save Screenshot", QDir(QStandardPaths::writableLocation(QStandardPaths::PicturesLocation)).filePath(name),
         "PNG pictures (*.png)");
@@ -486,12 +485,12 @@ public:
 
 }  // namespace
 
-int run_gui_qt(Settings settings, const GuiOptions& options, volatile std::sig_atomic_t& stop,
+int run_window(Settings settings, const WindowOptions& options, volatile std::sig_atomic_t& stop,
                volatile std::sig_atomic_t& next_disc) {
     // Qt ends the program if it finds no display.
     if (!std::getenv("WAYLAND_DISPLAY") && !std::getenv("DISPLAY") && !std::getenv("QT_QPA_PLATFORM")) return -1;
     static int argc = 1;
-    static char name[] = "siliconghost";
+    static char name[] = "siliconghostimproved";
     static char* argv[] = {name, nullptr};
     QApplication app(argc, argv);
     QApplication::setApplicationName(kName);

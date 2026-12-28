@@ -20,8 +20,8 @@
 #include <thread>
 #include <vector>
 
-#include "app/display_sdl.h"
 #include "app/qt/pointer_steering.h"
+#include "app/sdl_io.h"
 #include "app/session.h"
 
 namespace sg::app {

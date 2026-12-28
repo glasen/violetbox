@@ -257,7 +257,7 @@ void SettingsDialog::new_nvram() {
     if (f.isEmpty()) return;
     std::string error;
     if (create_blank_image(f.toStdString(), kNvramBytes, error)) nvram_->setText(f);
-    else QMessageBox::warning(this, "SiliconGhost", "No new NVRAM was made:\n\n" + str(error));
+    else QMessageBox::warning(this, "SiliconGhostImproved", "No new NVRAM was made:\n\n" + str(error));
 }
 
 void SettingsDialog::new_disk() {
@@ -266,7 +266,7 @@ void SettingsDialog::new_disk() {
     if (f.isEmpty()) return;
     std::string error;
     if (create_blank_image(f.toStdString(), disk_size_->currentData().toULongLong() << 20, error)) disk_->setText(f);
-    else QMessageBox::warning(this, "SiliconGhost", "No new disk was made:\n\n" + str(error));
+    else QMessageBox::warning(this, "SiliconGhostImproved", "No new disk was made:\n\n" + str(error));
 }
 
 // --- Network -------------------------------------------------------------------
@@ -399,10 +399,10 @@ QWidget* SettingsDialog::performance_page() {
     look_ = new QComboBox;
     look_->addItem("As on IRIX", "irix");
     look_->addItem("As this computer's other windows", "native");
-    look_->setToolTip("Takes effect when SiliconGhost is next started");
+    look_->setToolTip("Takes effect when SiliconGhostImproved is next started");
     select(look_, str(edit_.look));
     form->addRow("Look of the window", look_);
-    form->addRow(QString(), hint("A new look appears when SiliconGhost is next started."));
+    form->addRow(QString(), hint("A new look appears when SiliconGhostImproved is next started."));
     return page;
 }
 
@@ -478,7 +478,7 @@ void SettingsDialog::accept() {
     if (!read(error)) {
         power_on_ = false;
         tabs_->setCurrentIndex(2);
-        QMessageBox::warning(this, "SiliconGhost", error);
+        QMessageBox::warning(this, "SiliconGhostImproved", error);
         return;
     }
     QDialog::accept();

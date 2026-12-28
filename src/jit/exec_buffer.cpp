@@ -61,7 +61,7 @@ void ExecBuffer::prepare(Area area, std::size_t end) {
 
 ExecBuffer::ExecBuffer(std::size_t size) : size_(size) {
 #if defined(__linux__)
-    fd_ = memfd_create("siliconghost-jit", MFD_CLOEXEC);
+    fd_ = memfd_create("siliconghostimproved-jit", MFD_CLOEXEC);
     if (fd_ < 0) return;
     if (ftruncate(fd_, static_cast<off_t>(size)) != 0) return;
     void* w = map_aligned(fd_, size, PROT_READ | PROT_WRITE, kLargePage);

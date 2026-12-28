@@ -1,17 +1,18 @@
-<p align="center">
-  <img src="graphics/Silicon_Ghost_Logo.png" alt="SiliconGhost logo" width="280"><br>
-  <sub>Logo &copy; Andy Taylor (MW0MWZ)</sub>
-</p>
-
-# SiliconGhost
+# SiliconGhostImproved
 
 An open-source emulator for the SGI **Indy** and **Indigo²** (IP22, and the
 R10000 Indigo², IP28): MIPS R4000, R4400, R4600, R5000 and R10000
 processors, the MC/HPC3/IOC2 chipset, **Newport (REX3)** graphics and, on
 the Indigo², **IMPACT** graphics. The aim is to run the
 original boot PROM and IRIX unmodified, at or above the speed of the real
-machine. Linux is the primary host; it also builds and runs on macOS and
-Windows.
+machine. It runs on Linux.
+
+It is a fork of [SiliconGhost](https://github.com/MW0MWZ/SiliconGhost) by Andy
+Taylor (MW0MWZ), changed since December 2026: a Qt 6 window instead of the
+Dear ImGui one, a smaller command line, more machines and graphics boards
+(the R10000 Indigo², IMPACT, XZ, Elan and Extreme), installing IRIX over the
+network, shared folders, and a faster processor and graphics emulation. The
+two are separate projects: please report problems with this one here.
 
 <p align="center">
   <img src="docs/screenshots/irix65-max-impact.png" alt="IRIX 6.5.22 on the emulated R10000 Indigo² with Maximum IMPACT: Open Inventor models of an Indigo² and a Lego dog, and hinv listing the hardware" width="100%"><br>
@@ -31,23 +32,15 @@ Windows.
   </tr>
 </table>
 
-Ready-made builds are on the [releases page](https://github.com/MW0MWZ/SiliconGhost/releases):
-a `.zip` for Windows (x64), a `.dmg` for macOS (Apple silicon or Intel) and
-an AppImage for Linux (x86-64; Ubuntu 24.04, Debian 13 or later). The
-macOS build is not notarised by Apple: the first time it is opened, macOS
-refuses; allow it with *Open Anyway* in System Settings > Privacy &
-Security.
-
 ## Quick start
 
-SiliconGhost does not include any SGI software: you need a dump of the
+SiliconGhostImproved does not include any SGI software: you need a dump of the
 machine's boot PROM and, for IRIX, your own installation CDs (raw images of
 the discs).
 
-1. Download the build for your system from the
-   [releases page](https://github.com/MW0MWZ/SiliconGhost/releases) and start
-   it once. It makes a `SiliconGhost` folder in your Documents folder.
-2. Put your PROM dump in its `roms` folder, under any name. SiliconGhost
+1. [Build it](#building) and start it once. It makes a `SiliconGhostImproved` folder in
+   your Documents folder.
+2. Put your PROM dump in its `roms` folder, under any name. SiliconGhostImproved
    recognises it and picks the right one for each machine.
 3. Open *Machine > Settings*: choose the machine, make a new NVRAM and a new
    blank disk image (the 4 GB default suits IRIX 5.3 and 6.5), and choose
@@ -62,7 +55,7 @@ NetBSD and OpenBSD.
 
 ## Status
 
-SiliconGhost is under active development. What works today:
+SiliconGhostImproved is under active development. What works today:
 
 - **Boot PROM:** the IP24 PROMs (5.0 and 5.3) pass their power-on tests, play the
   start-up chime and reach the System Maintenance Menu, on the serial
@@ -143,12 +136,8 @@ You need:
 
 - **CMake** 3.21 or later, **Ninja** (or make) and **pkg-config**;
 - a **C++20 compiler**: GCC 12 or later, or Clang 15 or later;
-- **SDL3** for the display window, keyboard, mouse and sound. Without it the
-  emulator still builds, but runs on the serial console only (CMake warns
-  when it cannot find SDL3);
-- **Qt 6** (6.4 or later, Widgets and OpenGLWidgets; optional, Linux only) for
-  the Qt window. It needs SDL3 too, which plays the sound. Without it the
-  Dear ImGui window is built alone; `-DSG_WITH_QT=OFF` leaves it out on purpose;
+- **Qt 6** (6.4 or later, Widgets and OpenGLWidgets) for the window;
+- **SDL3** for sound and the window's key codes;
 - **Vulkan** (headers, loader and the `glslc` shader compiler; optional)
   for `--graphics BOARD,gpu`
 - **libslirp** for user-mode networking (`--net user`). Without it only
@@ -166,30 +155,10 @@ On **Fedora**:
 sudo dnf install gcc-c++ cmake ninja-build pkgconf-pkg-config SDL3-devel libslirp-devel qt6-qtbase-devel
 ```
 
-On **macOS** (Apple silicon or Intel), with the Xcode command-line tools for
-the compiler and [Homebrew](https://brew.sh) for the rest:
-
-```sh
-xcode-select --install
-brew install cmake ninja pkgconf sdl3 libslirp
-```
-
-On **Windows**, with [MSYS2](https://www.msys2.org): in its UCRT64 shell,
-
-```sh
-pacman -S mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja \
-          mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-sdl3 mingw-w64-ucrt-x86_64-libslirp
-```
-
-TAP networking is Linux-only; user-mode networking works everywhere.
-
 Ubuntu 24.04 LTS and older releases do not package SDL3; build and install
-it from source first ([SDL's build instructions](https://github.com/libsdl-org/SDL/blob/main/docs/README-cmake.md)),
-or build without it for the serial console only. Distribution SDL3 packages
-support both Wayland and X11 desktops; an SDL3 built from source needs the
-Wayland and X11 development headers installed beforehand to support them.
+it from source first ([SDL's build instructions](https://github.com/libsdl-org/SDL/blob/main/docs/README-cmake.md)).
 
-Then, on every system, configure and build (the first command makes the
+Then configure and build (the first command makes the
 `build` folder; run it again after installing a missing library):
 
 ```sh
@@ -198,33 +167,17 @@ cmake --build build
 ctest --test-dir build      # unit tests
 ```
 
-Check the configure output: it says if SDL3 or libslirp was not found.
-
-On macOS the build makes `build/Silicon Ghost.app`, a normal application
-with the menus in the system menu bar (`build/siliconghost` links to the
-program inside it, for running from the terminal). Once it is built, to
-make a copy that runs on its own, with the libraries it uses copied in and
-signed for this Mac, in the Applications folder:
-
-```sh
-cmake --install build --prefix /Applications
-```
-
-No `sudo` is needed: an administrator account can write to /Applications.
-(The `install_name_tool` warnings about invalidated signatures are expected:
-the copy is signed again as the last step.)
-
-On Windows, `build/siliconghost.exe` runs from the MSYS2 shell; to run it
-elsewhere, copy the DLLs it uses from `/ucrt64/bin` next to it.
+Check the configure output: it stops if Qt 6 or SDL3 is missing, and says if
+libslirp or Vulkan was not found.
 
 ## Running
 
-SiliconGhost does not include any SGI software. You need your own dumps of
+SiliconGhostImproved does not include any SGI software. You need your own dumps of
 the boot PROMs and, for IRIX, your own installation media.
 
 Put your PROM dumps, under any names, in a `roms` folder: the one in the
-SiliconGhost folder (below), or one in the folder you start it from, or one
-named with `--roms`. SiliconGhost recognises each dump (by its checksum,
+SiliconGhostImproved folder (below), or one in the folder you start it from, or one
+named with `--roms`. SiliconGhostImproved recognises each dump (by its checksum,
 or else the version string inside it) and starts each machine with the
 newest one that suits it: an Indy (IP24) PROM for the Indy, 5.3 Rev B10
 (070-9101-011) or later with an R5000, 5.0 Rev B6 (070-9101-007) or later
@@ -234,17 +187,17 @@ checking that one is fitted, and stop with a bus error. If there is none
 that fits, it says which it needs. Dumps read with each pair of
 bytes swapped are recognised and put right as they are loaded.
 
-Started with no arguments, SiliconGhost opens its window with the machine
+Started with no arguments, SiliconGhostImproved opens its window with the machine
 powered off: choose the NVRAM, disk and CD-ROM images and the rest in
 *Machine > Settings*, then power on. The settings are kept for next time.
 Given options on the command line, it powers on at once with them:
 
 ```sh
 # The PROM (from ./roms), with the serial console on the terminal
-build/siliconghost --nvram indy.nvram --graphics none --headless
+build/siliconghostimproved --nvram indy.nvram --graphics none --headless
 
 # IRIX from an installed disk, with the CD available
-build/siliconghost --nvram indy.nvram --disk irix.img --cdrom irix53.img --cpu r4400sc@175
+build/siliconghostimproved --nvram indy.nvram --disk irix.img --cdrom irix53.img --cpu r4400sc@175
 ```
 
 The machines and what each can be fitted with:
@@ -265,7 +218,7 @@ without graphics (sold as the Challenge S and Challenge M servers) are on the
 command line only.
 `r4400sc-2mb` is the R4400SC with 2 MB of secondary cache.
 
-The options (`siliconghost --help` lists them too, and `siliconghost --help indy`
+The options (`siliconghostimproved --help` lists them too, and `siliconghostimproved --help indy`
 what that machine can be fitted with and whether its PROM is there):
 
 | Option | Meaning |
@@ -274,7 +227,7 @@ what that machine can be fitted with and whether its PROM is there):
 | `--cpu MODEL[@MHZ]` | processor module, and the clock it runs at, e.g. `r4400sc@175` (default: the machine's usual module and clock) |
 | `--ram MB` | memory size: 16, 32, 48, 64, 80, 96, 128, 144, 160, 192 or 256 (one or two banks of 16, 32, 64 or 128; default 64); on the Indigo² up to three banks (384); on the IP28 up to three banks of 64, 128, 256 or 512 (512 in two at most; 1024 in all) |
 | `--graphics xl8\|xl24\|xz\|elan\|extreme\|solid-impact\|high-impact\|high-impact-aa\|max-impact\|none` | the machine's own board is the default: the 24-bit Newport in the Indy and the teal Indigo², Maximum IMPACT with 4 MB of texture memory in the two IMPACT models. `high-impact-1mb` and `max-impact-1mb` have 1 MB of texture memory. The Indy and the teal Indigo² also run with no board (the console is then on the first serial port). `BOARD,gpu` draws the IMPACT boards' OpenGL on this computer's graphics card (Vulkan 1.2) instead of the processor: a colour may differ by a step here and there, and without a suitable card the processor draws |
-| `--roms DIR` | the folder with all ROM files, from which the one the machine needs is chosen (default `./roms`, else `roms` in the SiliconGhost folder) |
+| `--roms DIR` | the folder with all ROM files, from which the one the machine needs is chosen (default `./roms`, else `roms` in the SiliconGhostImproved folder) |
 | `--nvram FILE` | NVRAM (the DS1386, and on the Indigo² the serial EEPROM), loaded at start and saved whenever the guest changes it |
 | `--console graphics\|serial` | write the PROM's console setting to the NVRAM at power-on: the screen and keyboard, or serial port 1 (default: leave it as the NVRAM has it) |
 | `--disk FILE` / `--cdrom FILE` | SCSI disk (ID 1) / CD-ROM (ID 4) image; repeat `--cdrom` for a set of discs |
@@ -286,7 +239,7 @@ what that machine can be fitted with and whether its PROM is there):
 | `--settings FILE` | start from a settings file saved by the window |
 | `--timing realtime\|cycle\|max\|free` | how guest time relates to host time (see below) |
 | `--audio on\|off\|record` | play the machine's audio (default), do not, or also let it record from the host's audio input |
-| `--look irix\|native\|imgui` | how the Qt window is drawn: as the IRIX desktop drew its windows (default), or as this computer's other windows; or the Dear ImGui window instead |
+| `--look irix\|native` | how the window is drawn: as the IRIX desktop drew its windows (default), or as this computer's other windows |
 | `--headless` | no window: both serial ports use the terminal |
 | `--screenshot FILE` | save the screen as a PPM picture at the end |
 | `--log LEVEL` | `error`, `warn`, `info`, `debug` or `trace`; the messages stay on the terminal |
@@ -294,28 +247,23 @@ what that machine can be fitted with and whether its PROM is there):
 
 ### The window
 
-SiliconGhost keeps its files in one folder, made on first start:
-`SiliconGhost` in your Documents folder (`~/Documents/SiliconGhost`, or
-`Documents\SiliconGhost` on Windows). It holds `settings.ini`, the message log
-`siliconghost.log`, and `roms`, `diskImages` and `nvram` folders for PROM
+SiliconGhostImproved keeps its files in one folder, made on first start:
+`SiliconGhostImproved` in your Documents folder (`~/Documents/SiliconGhostImproved`). It holds `settings.ini`, the message log
+`siliconghostimproved.log`, and `roms`, `diskImages` and `nvram` folders for PROM
 dumps, disk and CD-ROM images and NVRAM files, where the file choosers
 start. Started headless, it looks for PROMs in the same `roms` folder.
 
 Started from a terminal, the window carries on in the background and the
-terminal is free again at once; its messages go to `siliconghost.log`
+terminal is free again at once; its messages go to `siliconghostimproved.log`
 (*Help > About* shows the path). `--log` keeps them on
 the terminal, and `--headless` always runs there.
 
-The Newport screen fills the window between a menu bar and a status bar;
+The machine's screen fills the window between a menu bar and a status bar;
 the window can be resized and made full screen. The machine's sound plays
 with or without the window (unless turned off), about 80 ms behind the
 machine so that a busy moment on the host does not break it up. A host too
 slow to draw every frame and keep the machine at real time shows fewer frames
 a second instead.
-
-If no window appears, check the start-up messages: a build made without
-SDL3 says so (CMake also warns when it cannot find SDL3), and SDL reports
-why it could not open a window.
 
 - **Machine menu:** power on; the front-panel power button (the system
   shuts down and powers off, as on a real Indy); power off at once; reset;
@@ -328,11 +276,12 @@ why it could not open a window.
   puts the next disc of the set in; Ctrl+Alt+E, or `kill -USR1` to the
   emulator, does the same.
 - **View menu:** a terminal window for each serial port (the first is the
-  console, IRIX's `ttyd1`), the status bar and full screen. The terminals
+  console, IRIX's `ttyd1`), the status bar, full screen, Original Size (one
+  pixel of the machine as one of the screen) and Save Screenshot (a PNG file). The terminals
   are VT100s with history (Shift+PgUp, the mouse wheel) and copy and paste
-  (Ctrl+Shift+C/V, Cmd+C/V on a Mac). Without a graphics board the first
+  (Ctrl+Shift+C/V). Without a graphics board the first
   one opens by itself. Only `--headless` connects the serial ports to the
-  terminal SiliconGhost was started from.
+  terminal SiliconGhostImproved was started from.
 - **Status bar:** power, disk, CD-ROM and network activity, the CPU's load
   (the time it is not idle), the pixels the Newport draws per second, and
   the CPU's speed as a multiple of the real one when busy, measured over
@@ -343,22 +292,18 @@ why it could not open a window.
   with real-time or cycle timing to max timing (below) for a heavy job,
   and back when pressed again; with max or free timing set it is lit and
   cannot be pressed.
-- **Mouse:** click in the window to capture the pointer; Ctrl+Alt+G
-  (Ctrl+Option+G on a Mac), or switching to another window, releases it.
-  All three buttons work. Where the system draws its pointer with the
-  Newport's hardware cursor (the IRIX desktop does), simply moving onto the
-  screen captures the mouse, with the system's pointer jumping to where the
-  host pointer entered (Settings > Mouse, or View > Capture Mouse on Entry,
-  sets this to capture on a click only), and
-  pushing it against an edge of the screen releases the mouse there, as
-  virtual machines do. A click captures it anywhere, with the pointer
-  brought to where you clicked. The mouse is a PS/2 wheel mouse to systems
-  that ask for one (IntelliMouse, with buttons 4 and 5 as the side
-  buttons); IRIX's driver does not, and Settings > Mouse can send the
-  wheel to it as the Up and Down arrow keys or Page Up and Page Down
-  instead.
-- **Keys kept by the window:** Ctrl+Alt+G (release the mouse), Ctrl+Alt+P
-  (power button), Ctrl+Alt+E (next disc), Ctrl+Alt+F (full screen).
+- **Mouse:** it is never captured. Where the system uses the board's hardware
+  cursor (as IRIX's X server does), its pointer is steered to the place of the
+  host's. Elsewhere the machine is told how far the host's pointer moved. All
+  three buttons work. The mouse is a PS/2 wheel mouse to systems that ask for
+  one (IntelliMouse, with buttons 4 and 5 as the side buttons); IRIX's driver
+  does not, and the settings can send the wheel to it as the Up and Down arrow
+  keys or Page Up and Page Down instead.
+- **Look:** the window is drawn as the IRIX desktop drew its windows, frame
+  included. A double click on the menu button at the upper left closes it, as
+  it did there. `--look native` or *Settings*, *Performance* gives it the look
+  of this computer's other windows, from the next start.
+- **Keys kept by the window:** Ctrl+Alt+P (power button), Ctrl+Alt+E (next disc), Ctrl+Alt+F (full screen).
 - **Keyboard:** keys are sent by position as a PS/2 keyboard would send
   them, including the numeric keypad and the UK keys `#~` and `\|`; IRIX's
   keyboard layout setting decides what they produce.
@@ -368,25 +313,6 @@ why it could not open a window.
   Machine → Console or with `--console`, which write it to the NVRAM at
   power-on, or from the Command Monitor (`setenv console d`). A new NVRAM
   takes the setting from its second power-on, once the PROM has set it up.
-
-### The Qt window
-
-Built with Qt 6, SiliconGhost opens a Qt window on Linux; `--look imgui` opens the
-Dear ImGui one described above. Both have the same functions and share
-`settings.ini`. The Qt window differs in this:
-
-- **Mouse:** it is never captured. Where the system uses the board's hardware
-  cursor (as IRIX's X server does), its pointer is steered to the place of the
-  host's. Elsewhere the machine is told how far the host's pointer moved.
-  Ctrl+Alt+G and the setting for capturing on entry do not apply.
-- **Look:** it is drawn as the IRIX desktop drew its windows, frame included. A
-  double click on the menu button at the upper left closes a window, as it did
-  there. `--look native` or *Settings*, *Performance* gives it the look of this
-  computer's other windows, from the next start.
-- **Dialogs** for settings and files are ordinary desktop windows.
-- **View menu:** Original Size shows one pixel of the machine as one of the
-  screen, and Save Screenshot writes a PNG file.
-- The machine runs in a thread of its own, so menus and dialogs do not stop it.
 
 ### Installing IRIX on a new disk
 
@@ -446,7 +372,6 @@ For every start, in `/etc/fstab`: `10.0.2.2:/share /share nfs rw,bg 0 0`
   characters of UTF-8 names as several odd ones.
 - Programs that lock files need the mount option `private`; IRIX then writes
   files with a delay, so the host sees them late.
-- Not available on Windows.
 
 ### Installing IRIX over the network
 
@@ -527,10 +452,7 @@ Connections from the host reach the guest through forwarded ports, e.g.
 
 The name server at 10.0.2.3 passes queries to the host's first IPv4 name
 server; if the host has none (only IPv6 ones), give the guest a public name
-server's address instead. On macOS 15 and later, reaching machines on the
-local network, the router's name server among them, needs the program's
-Local Network permission (System Settings → Privacy & Security → Local
-Network: Silicon Ghost, or the terminal it was started from).
+server's address instead.
 
 With `--net tap:NAME` frames go to an existing TAP interface (created with
 `ip tuntap add mode tap user $USER name tap0` and bridged or routed as your
@@ -709,28 +631,22 @@ with performance layers on top that must give exactly the same results:
   Indy support: the Debian 10 MIPS CD carries Malta and Octeon kernels only.)
 - Maximum IMPACT on the R4400 Indigo²: the IP22 PROM has no IMPACT
   console (IRIX still drives the board).
-- The JIT runs on x86-64 (Linux, Windows) and AArch64 (Linux,
-  macOS); elsewhere the slower block cache and interpreter run everything.
-  Linux is the host tested most. macOS on Apple silicon has run the IRIX
-  desktop. Windows builds with MSYS2 (MinGW-w64, SDL3, libslirp) and passes
-  the unit tests; it has been used less than the others. MSVC builds have
-  not been tried.
+- The JIT runs on x86-64 and AArch64; elsewhere the slower block cache and interpreter run everything.
 
 ## Roadmap
 
 - Linux/mips; NetBSD on the graphics console
-- An MSVC build for Windows
+- The Onyx (IP19) with RealityEngine2 graphics
 
 ## Legal
 
-Copyright (C) 2026 Andy Taylor.
+SiliconGhost, on which this is based: Copyright (C) 2026 Andy Taylor. The changes
+made in this fork: Copyright (C) 2026 their authors, as the Git history names them.
 
-SiliconGhost is free software, licensed under the GNU General Public License,
+SiliconGhostImproved is free software, licensed under the GNU General Public License,
 version 2 or (at your option) any later version; see [LICENSE](LICENSE).
 
 It does not include SGI PROM images, IRIX or any other SGI software; users
 supply their own. SGI, Indy, IRIX and related names are trademarks of their
-respective owners. SiliconGhost is an independent project, not affiliated
+respective owners. SiliconGhostImproved is an independent project, not affiliated
 with or endorsed by them.
-
-The SiliconGhost logo is &copy; Andy Taylor (MW0MWZ).

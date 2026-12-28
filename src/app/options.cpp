@@ -32,33 +32,6 @@ constexpr struct {
                  {"no-idle-skip", "idle_skip"},
                  {"no-quick-scsi", "quick_scsi_scan"}};
 
-// What earlier versions called things.
-constexpr struct {
-    const char* old;
-    const char* now;
-} kRenamed[] = {{"--prom-dir", "--roms DIR"},
-                {"--cpu-mhz", "--cpu MODEL@MHZ"},
-                {"--no-graphics", "--graphics none"},
-                {"--graphics-gpu", "--graphics BOARD,gpu"},
-                {"--graphics-rev", "--debug graphics-rev=N"},
-                {"--hostfwd", "--forward HOSTPORT:PORT"},
-                {"--share-read-only", "--share DIR,ro"},
-                {"--no-audio", "--audio off"},
-                {"--audio-in", "--audio record"},
-                {"--ui", "--look imgui"},
-                {"--foreground", "--log warn"},
-                {"--any-clock", "--debug any-clock"},
-                {"--no-jit", "--debug no-jit"},
-                {"--no-block-cache", "--debug no-block-cache"},
-                {"--no-idle-skip", "--debug no-idle-skip"},
-                {"--no-quick-scsi-scan", "--debug no-quick-scsi"},
-                {"--trace", "--debug trace"},
-                {"--dump-state", "--debug state"},
-                {"--max", "--debug max=CYCLES"},
-                {"--load-elf", "--debug elf=FILE"},
-                {"--test-device", "--debug test-device"},
-                {"--test-run-config", "--debug run-config=N"}};
-
 // Takes `suffix` off the end of `text`, if it is there.
 bool strip(std::string& text, const std::string& suffix) {
     if (!text.ends_with(suffix)) return false;
@@ -116,8 +89,8 @@ bool parse_debug(const std::string& list, Options& o, bool& any_clock, std::stri
 }  // namespace
 
 std::string help_text() {
-    return "SiliconGhost " SG_VERSION
-           "\nusage: siliconghost [options]\n"
+    return "SiliconGhostImproved " SG_VERSION
+           "\nusage: siliconghostimproved [options]\n"
            "Without options the window opens with the machine off and the last settings.\n"
            "\n"
            "The machine\n"
@@ -129,7 +102,7 @@ std::string help_text() {
            "                      OpenGL on this computer's graphics card\n"
            "  --roms DIR          folder with all ROM files, under any names; the one the machine\n"
            "                      needs is found by its contents\n"
-           "                      (default: ./roms, else roms in the SiliconGhost folder)\n"
+           "                      (default: ./roms, else roms in the SiliconGhostImproved folder)\n"
            "  --nvram FILE        the machine's settings memory, kept in this file\n"
            "  --console WHERE     graphics or serial: where the PROM talks (default: as in the NVRAM)\n"
            "\n"
@@ -148,7 +121,7 @@ std::string help_text() {
            "  --timing MODE       realtime (default), max (disk and network at full speed),\n"
            "                      cycle (reproducible) or free (no waiting)\n"
            "  --audio MODE        on (default), off or record (also record from this computer)\n"
-           "  --look STYLE        irix (default), native, or imgui for the other window\n"
+           "  --look STYLE        irix (default) or native: how the window is drawn\n"
            "  --headless          no window: the serial ports use this terminal\n"
            "  --screenshot FILE   save the screen as a PPM picture at the end\n"
            "  --log LEVEL         error, warn, info, debug or trace, on this terminal\n"
@@ -215,7 +188,7 @@ bool parse_options(const std::vector<std::string>& args, Options& o, std::string
             continue;
         }
         if (a == "--version") {
-            o.print = "SiliconGhost " SG_VERSION "\n";
+            o.print = "SiliconGhostImproved " SG_VERSION "\n";
             return true;
         }
         if (a == "--headless") {
@@ -227,10 +200,7 @@ bool parse_options(const std::vector<std::string>& args, Options& o, std::string
         static const std::vector<std::string> kOthers = {"--settings", "--cpu",   "--graphics", "--forward", "--share",
                                                          "--audio",    "--look",  "--screenshot", "--debug"};
         if (setting == std::end(kSettings) && std::find(kOthers.begin(), kOthers.end(), a) == kOthers.end()) {
-            error = "unknown option " + a;
-            for (const auto& r : kRenamed)
-                if (a == r.old) error = a + " is now " + r.now;
-            error += " (--help lists the options)";
+            error = "unknown option " + a + " (--help lists the options)";
             return false;
         }
         if (i + 1 >= args.size()) {
@@ -268,8 +238,7 @@ bool parse_options(const std::vector<std::string>& args, Options& o, std::string
             s.audio = v != "off";
             s.audio_in = v == "record";
         } else if (a == "--look") {
-            if (v == "imgui") o.imgui = true;
-            else ok = set_option(s, "look", v, error);
+            ok = set_option(s, "look", v, error);
         } else if (a == "--screenshot") {
             o.screenshot = v;
         } else if (a == "--debug") {
@@ -291,10 +260,7 @@ bool parse_options(const std::vector<std::string>& args, Options& o, std::string
         return true;
     }
 
-    // An Indigo2 given IMPACT graphics is the Indigo2 IMPACT, an R4400SC at a
-    // clock only the module with 2 MiB of cache had is that one. A machine
-    // chosen here without a processor or graphics board gets its own.
-    if (graphics_given || mhz_given) update_names(s);
+    // A machine chosen here without a processor or graphics board gets its own.
     const Platform& platform = platform_of(s);
     if (!cpu_given)
         if (const CpuModel* m = find_cpu_model(s.cpu);

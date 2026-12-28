@@ -114,7 +114,6 @@ TEST(settings_round_trip_and_validation) {
     CHECK(app::set_option(s, "hostfwd", "tcp:2222:22", error));
     CHECK(app::set_option(s, "timing", "cycle", error));
     CHECK(app::set_option(s, "jit", "0", error));
-    CHECK(app::set_option(s, "mouse_auto_capture", "0", error));
     CHECK(app::set_option(s, "wheel_keys", "arrows", error));
     CHECK(!app::set_option(s, "wheel_keys", "1", error));
     CHECK_STR(s.look, std::string("irix"));  // the default
@@ -147,7 +146,6 @@ TEST(settings_round_trip_and_validation) {
     CHECK_EQ(loaded.forwards[0].guest_port, 22);
     CHECK(loaded.timing == Pacer::Mode::Cycle);
     CHECK(!loaded.jit);
-    CHECK(!loaded.mouse_auto_capture);
     CHECK_STR(loaded.wheel_keys, std::string("arrows"));
     CHECK_STR(loaded.look, std::string("native"));
     CHECK_STR(loaded.console, std::string("serial"));
@@ -159,38 +157,6 @@ TEST(settings_round_trip_and_validation) {
     CHECK_EQ(config.prid, 0x0430u);
     CHECK_EQ(config.cpu_hz, 175.0e6);
     CHECK_EQ(config.console, 'd');
-    std::filesystem::remove(path);
-}
-
-// An older file's timed speed and speed limit (no longer settings) are
-// skipped.
-TEST(settings_older_speed_lines_are_skipped) {
-    const std::string path = temp_path("sg_settings_speed.ini");
-    std::string error;
-    {
-        std::ofstream f(path);
-        f << "timing=max\ntimed_speed=1.2\nmax_speed=3\n";
-    }
-    app::Settings loaded;
-    CHECK(app::load_settings(path, loaded, error));
-    CHECK(loaded.timing == Pacer::Mode::Max);
-    app::Settings s;
-    CHECK(!app::set_option(s, "timed_speed", "1.5", error));
-    CHECK(!app::set_option(s, "max_speed", "2", error));
-    std::filesystem::remove(path);
-}
-
-TEST(settings_older_prom_line_is_ignored) {
-    const std::string path = temp_path("sg_settings_prom.ini");
-    std::string error;
-    {
-        std::ofstream f(path);
-        f << "prom=roms/x.bin\nnvram=n.bin\n";
-    }
-    app::Settings loaded;
-    CHECK(app::load_settings(path, loaded, error));
-    CHECK_STR(loaded.nvram, std::string("n.bin"));
-    CHECK(!app::set_option(loaded, "prom", "roms/x.bin", error));
     std::filesystem::remove(path);
 }
 
@@ -333,33 +299,6 @@ TEST(settings_check_hardware_refuses_impossible_combinations) {
     s.graphics = false;
     CHECK(!app::check_hardware(s, false, error));
     CHECK(error.find("always had an IMPACT") != std::string::npos);
-}
-
-TEST(settings_from_before_the_indigo2_impact_still_load) {
-    const std::string path = temp_path("sg_impact_test.ini");
-    std::string error;
-    auto load = [&](const char* text) {
-        std::ofstream(path) << text;
-        app::Settings s;
-        CHECK(app::load_settings(path, s, error));
-        return s;
-    };
-    app::Settings s = load("machine=indigo2\ncpu=r4400sc\ncpu_mhz=250\nram_mb=256\ngraphics=max-impact\n");
-    CHECK_STR(s.machine, std::string("indigo2-impact"));
-    CHECK(app::check_hardware(s, false, error));
-    CHECK_STR(s.cpu, std::string("r4400sc-2mb"));  // (which 250 MHz always was)
-    CHECK_EQ(s.indy_config().scache_bytes, 2u << 20);
-    s = load("machine=indigo2\ncpu=r4400sc\ncpu_mhz=200\ngraphics=xl24\n");
-    CHECK_STR(s.cpu, std::string("r4400sc"));  // both sizes were sold
-    s = load("graphics=max-impact\nmachine=indigo2\n");  // in either order
-    CHECK_STR(s.machine, std::string("indigo2-impact"));
-    s = load("machine=indigo2-r10000\ngraphics=solid-impact\n");
-    CHECK(s.indy_config().graphics_board == ip22::IndyConfig::GraphicsBoard::SolidImpact);
-    CHECK(app::save_settings(path, s, error) && app::load_settings(path, s, error));
-    CHECK_STR(s.graphics_board, std::string("solid-impact"));
-    s = load("machine=indigo2\ngraphics=xl24\n");
-    CHECK_STR(s.machine, std::string("indigo2"));
-    std::filesystem::remove(path);
 }
 
 TEST(proms_are_identified_and_chosen_for_the_machine) {
@@ -508,8 +447,6 @@ TEST(options_describe_a_machine) {
     CHECK(error.find("any-clock") != std::string::npos);
     CHECK(parse({"--cpu", "r4400sc@177", "--debug", "any-clock"}, o));
     CHECK_EQ(o.settings.cpu_mhz, 177.0);
-    CHECK(!parse({"--prom-dir", "x"}, o));
-    CHECK(error.find("--roms DIR") != std::string::npos);
     CHECK(!parse({"--colour", "blue"}, o));
     CHECK(!parse({"--ram"}, o));
     CHECK(!parse({"--audio", "loud"}, o));

@@ -9,10 +9,10 @@
 
 #include <array>
 
-#include "app/display_sdl.h"
 #include "app/qt/emulation.h"
 #include "app/qt/screen_widget.h"
 #include "app/qt/terminal_window_qt.h"
+#include "app/qt/window.h"
 
 namespace sg::app {
 
@@ -20,7 +20,7 @@ class MainWindow : public QMainWindow {
     Q_OBJECT
 
 public:
-    MainWindow(Settings settings, const GuiOptions& options);
+    MainWindow(Settings settings, const WindowOptions& options);
     ~MainWindow() override;
 
     void begin();  // once shown: powers on, or asks for what is missing
@@ -53,7 +53,7 @@ private:
     void original_size();
     void show_text();
 
-    GuiOptions options_;
+    WindowOptions options_;
     Settings settings_;
     QString settings_path_;
     MachineStatus status_;

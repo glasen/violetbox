@@ -7,7 +7,6 @@
 #include <cstdio>
 #include <cstring>
 
-#include "app/sdl_common.h"
 
 namespace sg::app {
 

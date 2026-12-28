@@ -14,7 +14,6 @@ struct Options {
     std::string settings_file, screenshot;
     unsigned long long max_cycles = ~0ull;
     bool headless = false;
-    bool imgui = false;       // the Dear ImGui window rather than the Qt one
     bool foreground = false;  // keep the window's messages on the terminal
     bool trace = false, dump_state = false;
     bool machine_given = false;  // something describes a machine: check it and power it on

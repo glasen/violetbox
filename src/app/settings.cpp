@@ -159,13 +159,6 @@ void make_consistent(Settings& s, bool changed) {
     s.graphics = true;
 }
 
-void update_names(Settings& s) {
-    if (s.machine == "indigo2" && s.graphics && is_impact(s.graphics_board)) s.machine = "indigo2-impact";
-    const Platform& platform = platform_of(s);
-    auto sold = [&](const char* cpu) { return find_cpu_model(cpu)->sold_at(platform, s.cpu_mhz); };
-    if (s.cpu == "r4400sc" && !sold("r4400sc") && sold("r4400sc-2mb")) s.cpu = "r4400sc-2mb";
-}
-
 bool check_hardware(const Settings& s, bool any_clock, std::string& error) {
     const Platform* platform = find_platform(s.machine);
     const CpuModel* cpu = find_cpu_model(s.cpu);
@@ -377,12 +370,9 @@ bool set_option(Settings& s, const std::string& key, const std::string& v, std::
                                    ip22::ram_size_fits(static_cast<unsigned>(n), ip22::Board::Indigo2R10000)) &&
                                   (s.ram_mb = static_cast<unsigned>(n), true);  // checked against the board at power-on
     else if (key == "graphics") {
-        // a board, or none (or 1 and 0)
-        bool on = false;
         if (v == "none") s.graphics = false;
         else if (find_graphics_model(v))
             s.graphics = true, s.graphics_board = v;
-        else if (parse_bool(v, on)) s.graphics = on;
         else ok = false;
     }
     else if (key == "graphics_rev") {
@@ -410,7 +400,6 @@ bool set_option(Settings& s, const std::string& key, const std::string& v, std::
     else if (key == "jit") ok = parse_bool(v, s.jit);
     else if (key == "audio") ok = parse_bool(v, s.audio);
     else if (key == "audio_in") ok = parse_bool(v, s.audio_in);
-    else if (key == "mouse_auto_capture") ok = parse_bool(v, s.mouse_auto_capture);
     else if (key == "wheel_keys") ok = (v == "off" || v == "arrows" || v == "pages") && (s.wheel_keys = v, true);
     else if (key == "look") ok = (v == "irix" || v == "native") && (s.look = v, true);
     else if (key == "log") ok = (v == "trace" || v == "debug" || v == "info" || v == "warn" || v == "error") && (s.log = v, true);
@@ -427,13 +416,13 @@ std::string user_data_folder() {
     PWSTR documents = nullptr;
     std::string folder;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &documents)))
-        folder = (std::filesystem::path(documents) / "SiliconGhost").string();
+        folder = (std::filesystem::path(documents) / "SiliconGhostImproved").string();
     CoTaskMemFree(documents);
     return folder;
 #else
     const char* home = std::getenv("HOME");
     if (!home || !*home) return {};
-    return (std::filesystem::path(home) / "Documents" / "SiliconGhost").string();
+    return (std::filesystem::path(home) / "Documents" / "SiliconGhostImproved").string();
 #endif
 }
 
@@ -445,6 +434,13 @@ void make_user_data_folders() {
         std::filesystem::create_directories(std::filesystem::path(base) / sub, ec);
         if (ec) SG_LOG(Warn, "settings", "cannot make %s/%s: %s", base.c_str(), sub, ec.message().c_str());
     }
+}
+
+std::string user_file(const std::string& name) {
+    const std::string base = user_data_folder();
+    if (base.empty()) return name;
+    make_user_data_folders();
+    return (std::filesystem::path(base) / name).string();
 }
 
 bool load_settings(const std::string& path, Settings& s, std::string& error) {
@@ -461,19 +457,11 @@ bool load_settings(const std::string& path, Settings& s, std::string& error) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.empty() || line[0] == '#') continue;
         const auto eq = line.find('=');
-        // Older files: a PROM chosen by hand, the CPU's speed while the guest
-        // timed it and a cap on it otherwise, all no longer settings.
-        if (line.compare(0, eq, "prom") == 0 || line.compare(0, eq, "timed_speed") == 0 ||
-            line.compare(0, eq, "max_speed") == 0)
-            continue;
         std::string why;
         if (eq == std::string::npos || !set_option(loaded, line.substr(0, eq), line.substr(eq + 1), why)) {
-            // An unknown or bad line is skipped, so a file from another
-            // version still loads.
             SG_LOG(Warn, "settings", "%s:%u: %s", path.c_str(), number, why.empty() ? "not key=value" : why.c_str());
         }
     }
-    update_names(loaded);
     s = std::move(loaded);
     return true;
 }
@@ -482,7 +470,7 @@ bool save_settings(const std::string& path, const Settings& s, std::string& erro
     const std::string tmp = path + ".tmp";
     {
         std::ofstream f(tmp, std::ios::trunc);
-        f << "# SiliconGhost settings\n";
+        f << "# SiliconGhostImproved settings\n";
         f << "prom_dir=" << s.prom_dir << "\nnvram=" << s.nvram << "\ndisk=" << s.disk << "\n";
         for (const auto& c : s.cdroms) f << "cdrom=" << c << "\n";
         f << "machine=" << s.machine << "\ncpu=" << s.cpu << "\ncpu_mhz=" << s.cpu_mhz << "\nram_mb=" << s.ram_mb << "\ngraphics=" << graphics_name(s)
@@ -496,7 +484,7 @@ bool save_settings(const std::string& path, const Settings& s, std::string& erro
         f << "timing=" << timing_name(s.timing) << "\nidle_skip=" << (s.idle_skip ? 1 : 0) << "\nquick_scsi_scan=" << (s.quick_scsi_scan ? 1 : 0)
           << "\nblock_cache=" << (s.block_cache ? 1 : 0) << "\njit=" << (s.jit ? 1 : 0) << "\naudio=" << (s.audio ? 1 : 0)
           << "\naudio_in=" << (s.audio_in ? 1 : 0) << "\nlog=" << s.log
-          << "\nmouse_auto_capture=" << (s.mouse_auto_capture ? 1 : 0) << "\nwheel_keys=" << s.wheel_keys << "\nlook=" << s.look << "\n";
+          << "\nwheel_keys=" << s.wheel_keys << "\nlook=" << s.look << "\n";
         if (!f) {
             error = "cannot write " + tmp;
             return false;

@@ -102,7 +102,6 @@ struct Settings {
     // Realtime or Cycle timing, and with Max timing (or turbo).
     bool quick_scsi_scan = true;
     bool audio = true, audio_in = false;
-    bool mouse_auto_capture = true;  // the window captures the mouse when the pointer moves onto the screen
     // The wheel, for a system whose mouse driver has none (IRIX), as keys:
     // "off" (none), "arrows" (Up and Down) or "pages" (Page Up and Down).
     std::string wheel_keys = "off";
@@ -131,11 +130,6 @@ std::vector<unsigned> ram_sizes(ip22::Board board, const CpuModel* cpu);
 // or processor was just chosen; otherwise a clock that never shipped is kept
 // too, so one chosen with --debug any-clock survives.
 void make_consistent(Settings& s, bool changed);
-// An Indigo2 described with IMPACT graphics is the Indigo2 IMPACT: older
-// settings files and command lines did not tell the two apart. Nor did they
-// tell the two sizes of the R4400SC's secondary cache apart: at a clock only
-// the module with 2 MiB had, it is that one.
-void update_names(Settings& s);
 // Whether the platform takes the processor, the processor its clock and the
 // platform the memory size and graphics board; false with a message saying what would fit. A
 // clock no such machine shipped with is refused unless `any_clock`.
@@ -157,12 +151,14 @@ void apply_log_level(const std::string& level);
 // key is unknown or the value malformed.
 bool set_option(Settings& s, const std::string& key, const std::string& value, std::string& error);
 
-// The user's folder for SiliconGhost: the settings, the log, and roms,
-// diskImages and nvram folders for machine files: SiliconGhost in the
+// The user's folder for SiliconGhostImproved: the settings, the log, and roms,
+// diskImages and nvram folders for machine files: SiliconGhostImproved in the
 // user's Documents folder. Empty if the home folder is unknown.
 std::string user_data_folder();
 // Makes the folder and its subfolders where they are missing.
 void make_user_data_folders();
+// A file in that folder, which is made if it is missing.
+std::string user_file(const std::string& name);
 
 // The settings file: one "key=value" per line, repeated keys for lists.
 bool load_settings(const std::string& path, Settings& s, std::string& error);

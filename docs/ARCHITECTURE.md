@@ -1,9 +1,9 @@
-# SiliconGhost architecture
+# SiliconGhostImproved architecture
 
-SiliconGhost is an emulator for the SGI **Indy (IP22)**: MIPS R4000/R4400 CPU,
+SiliconGhostImproved is an emulator for the SGI **Indy (IP22)**: MIPS R4000/R4400 CPU,
 the MC/HPC3/IOC2 chipset and **Newport (REX3)** graphics. It aims to run the
 original boot PROM and IRIX 5.3/6.5 unmodified at **≥100% of native speed**.
-Linux is the primary host; macOS and Windows are supported targets.
+It runs on Linux.
 
 > Why Indy and not Indigo: Newport/REX3 only exists on IP22 machines (Indy and
 > Indigo²). The R4000 Indigo (IP20) used Express (Elan/XS/XZ) or LG1/LG2
@@ -31,7 +31,7 @@ src/mem/           physical bus (64 KiB page table → host RAM or Device)
 src/cpu/r4000/     R4000/R4400: interpreter, COP0/TLB, disassembler (JIT later: src/cpu/r4000/jit/)
 src/devices/       chipset and peripheral models (stub device for now)
 src/machine/ip22/  IP22 memory map and Indy machine assembly
-src/app/           command-line front end (SDL3 front end in M3)
+src/app/           command line, settings and sound (SDL3); the window (Qt 6) in src/app/qt/
 tests/             dependency-free unit tests + hand assembler
 docs/              this document, hardware notes
 ```
@@ -181,7 +181,7 @@ clock after every 1 ms slice (`--timing`):
 
 ## Front end and host integration
 
-* **SDL3** for window, input, audio and timing (M3). The headless CLI stays for
+* **Qt 6** for the window, **SDL3** for audio and key codes. The headless CLI stays for
   tests and CI.
 * Disks: raw SCSI disk and CD-ROM images of 512-byte blocks (`--disk`,
   `--cdrom`). IRIX CDs are not ISO 9660: they carry an SGI volume header and
@@ -210,6 +210,6 @@ clock after every 1 ms slice (`--timing`):
 
 ## Legal
 
-SiliconGhost is GPL-2.0-or-later. It does not ship SGI PROM images or IRIX;
+SiliconGhostImproved is GPL-2.0-or-later. It does not ship SGI PROM images or IRIX;
 users supply their own dumps and media. GPL-compatible references (Linux,
 NetBSD, MAME's GPL-licensed code) may be consulted and adapted with attribution.
