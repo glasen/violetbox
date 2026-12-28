@@ -183,7 +183,7 @@ void MainWindow::create_menus() {
     });
     help->addAction("About SiliconGhostImproved", this, [this] {
         QMessageBox::about(this, "About SiliconGhostImproved",
-                           QString("<p><b>SiliconGhostImproved %1</b><br>An SGI Indy and Indigo2 emulator</p>"
+                           QString("<p><b>SiliconGhostImproved %1</b><br>An SGI Indy, Indigo2 and Onyx emulator</p>"
                                    "<p>Based on SiliconGhost, Copyright (C) 2026 Andy Taylor<br>GNU General Public License, version 2 or later</p>"
                                    "<p>Window: Qt %2%3</p><p>SGI, Indy and IRIX are trademarks of their owners.</p>")
                                .arg(SG_VERSION, qVersion(),

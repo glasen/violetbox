@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Andy Taylor
 cmake_minimum_required(VERSION 3.21)
-project(SiliconGhostImproved VERSION 1.0.0 DESCRIPTION "SGI Indy and Indigo2 emulator" LANGUAGES CXX)
+project(SiliconGhostImproved VERSION 1.0.0 DESCRIPTION "SGI Indy, Indigo2 and Onyx emulator" LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
