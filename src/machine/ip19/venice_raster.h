@@ -96,7 +96,8 @@ private:
     std::vector<u32> map_;                    // colour maps, 10 bits each of red, green, blue
     std::array<u32, 1024> gamma_{};
     std::array<std::array<u32, 2>, 64> modes_{};  // per window ID: colour map base, depth
-    std::array<std::array<u32, 4>, 1024> cursor_bits_{};  // 64 pixels a row, two bits each
+    static constexpr u32 kGlyphRows = 64;
+    std::array<std::array<u32, 4>, 32 * kGlyphRows> cursor_bits_{};  // 64 pixels a row, two bits each
     std::vector<Context> contexts_;
     std::vector<std::array<u32, 32>> stipples_;
     Context ctx_;

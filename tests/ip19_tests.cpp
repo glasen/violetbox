@@ -216,7 +216,7 @@ struct Board {
         for (const u32 w : words) venice.fifo_write(at, w), at = 0;
         venice.fifo_write(0xFF << 5, 0);
     }
-    void data(std::initializer_list<u32> words) {
+    void data(const std::vector<u32>& words) {
         venice.fifo_write(0x1C0 << 5, static_cast<u32>(words.size()));
         for (const u32 w : words) venice.fifo_write(0, w);
         venice.fifo_write(0xFF << 5, 0);
@@ -334,6 +334,20 @@ TEST(ip19_venice_cursor) {
     CHECK(pixels() == Pixels({0, 0, 0, 0x00FF00}));
     show(3);
     CHECK(pixels() == Pixels({0xFF0000, 0x00FF00, 0x000080, 0}));
+    // A shape has 64 rows; its neighbour, loaded later, must leave all of them alone.
+    const auto tall = [&](u32 n, u32 word) {
+        std::vector<u32> rows(256, 0);
+        for (std::size_t i = 0; i < rows.size(); i += 4) rows[i] = word;
+        b.send(0x136, {n * 8, 0x300, 0});
+        b.data(rows);
+        b.send(0x110, {n});
+    };
+    tall(30, 0x80000000), tall(29, 0x40000000), tall(31, 0x40000000);
+    show(30);
+    std::vector<u32> screen;
+    b.venice.raster().compose(screen);
+    for (std::size_t row = 5; row < 5 + 64; ++row) CHECK(screen[row * 1280 + 300] == 0x00FF00 && screen[row * 1280 + 301] == 0);
+    show(3);
     int x = 0, y = 0;
     CHECK(b.venice.raster().cursor_position(x, y) && x == 300 && y == 5);
     reg(0x58500, 0x80000215);

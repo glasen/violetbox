@@ -187,8 +187,8 @@ void VeniceRaster::data(std::span<const u32> words) {
             for (std::size_t i = 0; i < words.size() && i < gamma_.size(); ++i) gamma_[i] = words[i];
             return;
         case Sink::Cursor:
-            for (std::size_t i = 0; i < words.size(); ++i) cursor_bits_[(at_ + i / 4) & 1023][i & 3] = words[i];
-            glyph_rows_[at_ / 16 & 31] = static_cast<u8>(std::min<std::size_t>(words.size() / 4, 64));
+            for (std::size_t i = 0; i < words.size(); ++i) cursor_bits_[(at_ + i / 4) % cursor_bits_.size()][i & 3] = words[i];
+            glyph_rows_[at_ / kGlyphRows % kNoGlyph] = static_cast<u8>(std::min<std::size_t>(words.size() / 4, kGlyphRows));
             return;
         case Sink::Stipple:
             for (std::size_t i = 0; i < words.size() && i < 32; ++i) stipples_[at_][i] = words[i];
@@ -439,7 +439,7 @@ bool VeniceRaster::command(u32 cmd, std::span<const u32> w) {
             return true;  // the others: clipping by window
         }
         case 0x136:
-            at_ = w[0] * 2;  // in units of 8 words
+            at_ = w[0] * 8;  // in units of 8 rows
             sink_ = Sink::Cursor;
             return true;
         case 0x110: return true;  // the shape is ready; the display board's list shows it
@@ -477,7 +477,7 @@ void VeniceRaster::compose(std::vector<u32>& out) const {
         for (int x = 0; x < 64; ++x) {
             const int px = cursor_x_ + x, py = cursor_y_ + y;
             if (px < 0 || py < 0 || px >= kW || py >= kH) continue;
-            const u32 w = cursor_bits_[(glyph_ * 16 + static_cast<u32>(y)) & 1023][x >> 4];
+            const u32 w = cursor_bits_[glyph_ * kGlyphRows + static_cast<u32>(y)][x >> 4];
             const u32 a = w >> (31 - (x & 7) - (x & 8) * 2) & 1, b = w >> (23 - (x & 7) - (x & 8) * 2) & 1;
             if (a | b) out[static_cast<u32>(py * kW + px)] = cursor_colors_[a + (a & b)];
         }
@@ -495,7 +495,7 @@ u32 VeniceRaster::cursor_shape() const {
     u32 hash = 2166136261u;
     for (const u32 c : cursor_colors_) hash = (hash ^ c) * 16777619u;
     for (u32 y = 0; y < glyph_rows_[glyph_]; ++y)
-        for (const u32 w : cursor_bits_[(glyph_ * 16 + y) & 1023]) hash = (hash ^ w) * 16777619u;
+        for (const u32 w : cursor_bits_[glyph_ * kGlyphRows + y]) hash = (hash ^ w) * 16777619u;
     return hash;
 }
 
