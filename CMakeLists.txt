@@ -209,9 +209,17 @@ add_library(sg_window STATIC
   src/app/qt/window_frame.h
 )
 set_target_properties(sg_window PROPERTIES AUTOMOC ON)
+# (icon.png is icon.svg at 256 x 256.)
+qt_add_resources(sg_window icon PREFIX "/" BASE graphics FILES graphics/icon.png)
 target_compile_definitions(sg_window PRIVATE SG_VERSION="${SG_VERSION}")
 target_link_libraries(sg_window PUBLIC sg_app SDL3::SDL3 Qt6::Widgets Qt6::OpenGLWidgets PRIVATE sg_warnings)
 target_link_libraries(violetbox PRIVATE sg_window)
+
+# With its icon in the desktop's menu and dock (cmake --install build)
+include(GNUInstallDirs)
+install(TARGETS violetbox)
+install(FILES graphics/violetbox.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+install(FILES graphics/icon.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps RENAME violetbox.svg)
 
 if(SG_BUILD_TESTS)
   enable_testing()

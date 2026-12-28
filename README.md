@@ -165,6 +165,8 @@ cmake --build build
 ctest --test-dir build      # unit tests
 ```
 
+`sudo cmake --install build` puts the program and its icon into the desktop's menu.
+
 Check the configure output: it stops if Qt 6 or SDL3 is missing, and says if
 libslirp or Vulkan was not found.
 

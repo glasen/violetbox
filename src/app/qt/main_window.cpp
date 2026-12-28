@@ -7,6 +7,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFileDialog>
+#include <QIcon>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPointer>
@@ -497,6 +498,8 @@ int run_window(Settings settings, const WindowOptions& options, volatile std::si
     static char* argv[] = {name, nullptr};
     QApplication app(argc, argv);
     QApplication::setApplicationName(kName);
+    QGuiApplication::setDesktopFileName(name);  // GNOME takes a window's icon from this .desktop file
+    QApplication::setWindowIcon(QIcon(":/icon.png"));
     QApplication::setQuitOnLastWindowClosed(false);
     if (!options.power_on && options.settings_file.empty()) {
         const std::string path = user_file("settings.ini");
