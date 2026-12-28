@@ -6,12 +6,20 @@
 
 #include <array>
 #include <functional>
+#include <map>
+#include <memory>
 #include <span>
 #include <vector>
 
 #include "core/types.h"
 
 namespace sg::ip19 {
+
+// One level of a texture in the board's texture memory.
+struct VeniceTexels {
+    int width = 0, height = 0;
+    std::vector<u32> texels;  // R in the low byte, then G, B, A
+};
 
 // The pixels all programs share: two colour buffers, depth and stencil. Rows from the top.
 struct VenicePlanes {
@@ -24,6 +32,7 @@ struct VenicePlanes {
     std::array<u8, 256> shown{};  // per window ID: the colour buffer on the screen
     std::array<bool, 256> indexed{};  // per window ID: the buffers hold colour map indices
     u64 changes = 0;
+    std::map<u32, std::shared_ptr<const VeniceTexels>> textures;  // by address; bit 20 is the bank
 };
 
 class VeniceGl {
@@ -96,6 +105,12 @@ private:
         u32 fog_mode = 0x800;
         float fog_density = 1, fog_start = 0, fog_end = 1;
         Vec fog_color{};
+        struct Generator {
+            bool on = false;
+            u32 mode = 0x2400;
+            Vec eye{}, object{};
+        };
+        std::array<Generator, 4> generators{{{false, 0x2400, {1, 0, 0, 0}, {1, 0, 0, 0}}, {false, 0x2400, {0, 1, 0, 0}, {0, 1, 0, 0}}, {}, {}}};
         u32 matrix_mode = 2;  // 1 projection, 2 modelview, 3 texture
     };
 
@@ -120,10 +135,17 @@ private:
     void clear(u32 mask);
     void bitmap(std::span<const u32> rows);
     void get(u32 what);
+    void bind(std::span<const u32> words, bool levels);
+    void load_texture();
+    void generate(Vertex& v, const Vec& object, const std::array<float, 3>& normal);
+    std::array<float, 3> eye_normal();
+    void texture(float s, float t, float rho, float* color) const;
+    Vec sample(const VeniceTexels& image, float s, float t, bool linear) const;
     void light_parameter(std::span<const u32> w, bool integers);
     void material_parameter(std::span<const u32> w, bool integers);
     void limits_changed();
     void target_changed();
+    static Matrix inverse(Matrix m);
     static float dot(const Matrix& m, unsigned row, const Vec& v) {
         return m[row] * v[0] + m[4 + row] * v[1] + m[8 + row] * v[2] + m[12 + row] * v[3];
     }
@@ -150,7 +172,16 @@ private:
     Vertex first_;
     unsigned stipple_at_ = 0;
 
-    enum class Wants { Nothing, Bitmap, Stipple } wants_ = Wants::Nothing;
+    struct Texture {
+        bool on = false, levels = false, mag_linear = false, alpha_kept = false;
+        u32 min_filter = 0, environment = 8;
+        std::array<bool, 2> clamp{};
+        std::vector<std::shared_ptr<const VeniceTexels>> images;
+        Vec color{};  // for the environment
+    } texture_;
+    std::vector<u32> load_, loading_;  // a load command and its data so far
+
+    enum class Wants { Nothing, Bitmap, Stipple, Texture } wants_ = Wants::Nothing;
     std::array<float, 4> tile_{};  // a bitmap's piece: width, height, offsets from the raster position
     int row_words_ = 1;
     u32 row_skip_ = 0;

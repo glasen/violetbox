@@ -69,6 +69,7 @@ private:
     std::vector<std::unique_ptr<Context>> contexts_;
     u32 context_ = 0;
     bool resuming_ = false, flushed_ = false;
+    bool in_list_ = false;  // the command came as a word, not as an address
     std::map<u32, u64> regs_;
     u32 cmd_ = 0, left_ = 0;  // the command being received, and the words it still lacks if it has a count
     std::vector<u32> words_;

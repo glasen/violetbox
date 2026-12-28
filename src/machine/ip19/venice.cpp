@@ -18,16 +18,25 @@ constexpr u32 kSwitchMark = 0x30A;  // the driver's first word when it takes a c
 constexpr u32 kDisplayChain = 4, kDisplayId = 0x01808057;
 }  // namespace
 
-// The words of the commands that have several and come from programs.
+// The number of words of the commands that programs send; 0 for the others.
 static u32 words_wanted(u32 cmd) {
+    if (cmd >= 0x00A && cmd <= 0x013) return 1;
     switch (cmd) {
-        case 0x001: case 0x041: case 0x005: case 0x045: case 0x014: case 0x1B2: case 0x1F2: case 0x0B2: case 0x172: return 2;
+        case 0x003: case 0x043: case 0x007: case 0x0F3: case 0x04A: case 0x0F0: case 0x1C3: case 0x092: case 0x1D3: case 0x10D: case 0x071:
+        case 0x0B1: case 0x109: case 0x1F0: case 0x070: case 0x14C: case 0x18C: case 0x0F1: case 0x031: case 0x009: case 0x1D2: case 0x1B1:
+        case 0x171: case 0x1C9: case 0x133: case 0x1F6: case 0x131: case 0x0B6: case 0x0B3: case 0x192: case 0x1F9: case 0x0CC: return 1;
+        case 0x001: case 0x041: case 0x005: case 0x045: case 0x1B2: case 0x1F2: case 0x0B2: case 0x172: case 0x057: case 0x072:
+        case 0x0D7: case 0x156: case 0x097: case 0x032: case 0x015: return 2;
         case 0x002: case 0x042: case 0x0FC: case 0x034: case 0x03E: case 0x0DB: case 0x07E: case 0x0BE: case 0x0F4: case 0x07C:
-        case 0x0FE: case 0x03C: case 0x0BC: case 0x019: case 0x074: case 0x0B4: case 0x0DA: case 0x11B: return 3;
+        case 0x0FE: case 0x03C: case 0x0BC: case 0x019: case 0x074: case 0x0B4: case 0x0DA: case 0x11B: case 0x13C: case 0x134: return 3;
         case 0x048: case 0x088: case 0x0BD: case 0x0FD: case 0x0B5: case 0x03D: case 0x075: case 0x0F5: case 0x07D: case 0x05C:
-        case 0x09C: case 0x1DC: case 0x0DD: case 0x135: case 0x13D: case 0x1F5: case 0x035: case 0x09D: return 4;
+        case 0x09C: case 0x1DC: case 0x0DD: case 0x135: case 0x13D: case 0x1F5: case 0x035: case 0x09D: case 0x17D: case 0x1BD: return 4;
+        case 0x01E: case 0x05E: case 0x09E: case 0x0DE: case 0x137: case 0x19E: return 5;
+        case 0x19F: case 0x1DF: case 0x01F: case 0x05F: return 6;
+        case 0x126: return 12;
         case 0x168: case 0x1A8: return 16;
-        default: return 1;
+        case 0x12E: return 30;
+        default: return 0;
     }
 }
 
@@ -142,9 +151,18 @@ void Venice::fifo_write(u32 at, u32 v) {
     flushed_ = cmd == 0xFF;
     if (flushed_ && cmd_ && words_.size() < words_wanted(cmd_)) return;
     if (cmd == 0 && !(at & 0x8000)) {
-        if (cmd_) words_.push_back(v);
+        // After the last word of a command, the next one is a command's number: display lists consist of these.
+        const bool image = in_list_ && cmd_ == 0x1C0;
+        const u32 wanted = image && !words_.empty() ? 1 + words_[0] : words_wanted(cmd_);
+        if (wanted && words_.size() >= wanted) {
+            command(cmd_, words_);
+            words_.clear();
+            cmd_ = v & 0x3FF;
+            in_list_ = true;
+        } else if (cmd_) words_.push_back(v);
         return;
     }
+    in_list_ = false;
     if (cmd_) command(cmd_, words_);
     words_.clear();
     cmd_ = 0;
@@ -167,7 +185,7 @@ void Venice::command(u32 cmd, const std::vector<u32>& words) {
         char t[24];
         std::snprintf(t, sizeof t, "%03x %u:", cmd, static_cast<unsigned>(words.size()));
         s += t;
-        for (std::size_t i = 0; i < words.size() && i < 32; ++i) {
+        for (std::size_t i = 0; i < words.size() && i < 40; ++i) {
             std::snprintf(t, sizeof t, " %x", words[i]);
             s += t;
         }
@@ -181,7 +199,7 @@ void Venice::command(u32 cmd, const std::vector<u32>& words) {
                     break;
                 }
                 const auto data = fetch(params_[0x340], words[0]);
-                raster_.data(data);
+                if (!contexts_[context_]->gl->data(data)) raster_.data(data);
                 std::string s = "venice DMA";
                 char t[16];
                 for (u32 i = 0; i < data.size() && i < 64; ++i) {

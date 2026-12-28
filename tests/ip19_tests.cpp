@@ -530,3 +530,56 @@ TEST(ip19_venice_gl_double_buffer) {
     b.send(0x348, {12, 0, 0, 1});
     CHECK_EQ(b.pixel(1, 1), 0x00FF00u);
 }
+
+// In a display list a command is a word like its values, not an address.
+TEST(ip19_venice_gl_display_list) {
+    Board b;
+    b.program();
+    const auto word = [&](u32 v) { b.venice.fifo_write(0, v); };
+    b.venice.fifo_write(0x0DA << 5, 0);  // a normal command that the list follows
+    word(0), word(0);
+    for (const u32 v : {0x011u, 0u, 0x07Eu, Board::f(1), 0u, 0u}) word(v);
+    for (const auto& [x, y] : {std::pair{-1.0f, -1.0f}, {1.0f, -1.0f}, {1.0f, 1.0f}, {-1.0f, 1.0f}}) word(0x001), word(Board::f(x)), word(Board::f(y));
+    word(0x007), word(0);
+    b.venice.fifo_write(0xFF << 5, 0);
+    CHECK_EQ(b.pixel(20, 20), 0xFF0000u);
+}
+
+TEST(ip19_venice_gl_texture) {
+    Board b;
+    b.program();
+    const auto variable = [&](u32 cmd, const std::vector<u32>& words) {
+        b.venice.fifo_write(0x8000 | cmd << 5, static_cast<u32>(words.size()));
+        for (const u32 w : words) b.venice.fifo_write(0, w);
+        b.venice.fifo_write(0xFF << 5, 0);
+    };
+    // Two by two texels of RGB: red, green; blue, white
+    std::vector<u32> load(39);
+    load[2] = 0x100000, load[3] = 0x24, load[5] = 3, load[6] = load[7] = 2, load[8] = 1;
+    for (u32 i = 14; i < 18; ++i) load[i] = Board::f(1);
+    load[29] = 0x80808;
+    variable(0x139, load);
+    b.data({0xFF000000, 0xFF000000, 0xFFFFFFFF});
+    b.send(0x126, {9, Board::f(1), Board::f(1), 4, 0x11, 0, 0, 0, 0x60, 0x100024, 8, 1});
+    const auto quad = [&](float size) {
+        b.send(0x011, {0});
+        for (const auto& [x, y] : {std::pair{0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 1.0f}}) {
+            b.send(0x005, {Board::f(x * size), Board::f(y * size)});
+            b.send(0x001, {Board::f(x * 2 - 1), Board::f(y * 2 - 1)});
+        }
+        b.send(0x007, {0});
+    };
+    quad(1);
+    CHECK_EQ(b.pixel(5, 5), 0xFF0000u);
+    CHECK_EQ(b.pixel(60, 5), 0x00FF00u);
+    CHECK_EQ(b.pixel(5, 30), 0x0000FFu);
+    CHECK_EQ(b.pixel(60, 30), 0xFFFFFFu);
+    quad(2);  // repeated
+    CHECK_EQ(b.pixel(5, 2), 0xFF0000u);
+    CHECK_EQ(b.pixel(37, 2), 0xFF0000u);
+    // Off again; the colour alone
+    b.send(0x0CC, {0});
+    b.send(0x07E, {0, Board::f(1), 0});
+    quad(1);
+    CHECK_EQ(b.pixel(5, 5), 0x00FF00u);
+}
