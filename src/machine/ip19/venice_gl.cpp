@@ -94,13 +94,14 @@ VenicePlanes::VenicePlanes()
     : color{std::vector<u32>(kWidth * kHeight), std::vector<u32>(kWidth * kHeight)},
       depth(kWidth * kHeight, 1.0f), stencil(kWidth * kHeight), window(kWidth * kHeight) {}
 
-VeniceGl::VeniceGl(VenicePlanes& planes, std::function<void(std::span<const u32>)> answer) : planes_(planes), answer_(std::move(answer)) {
+VeniceGl::VeniceGl(VenicePlanes& planes, std::function<void(std::span<const u32>)> answer) : planes_(&planes), answer_(std::move(answer)) {
     for (auto& stack : matrices_) stack.push_back(kIdentity);
     s_.lights[0].diffuse = s_.lights[0].specular = {1, 1, 1, 1};
     s_.polygon_pattern.fill(~0u);
 }
 
-void VeniceGl::set_window(int x, int y, int w, int h, u32 id) {
+void VeniceGl::set_window(VenicePlanes& planes, int x, int y, int w, int h, u32 id) {
+    planes_ = &planes;
     window_x_ = x, window_y_ = y, window_w_ = w, window_h_ = h, window_id_ = id;
     limits_changed();
     card_stale_ = lights_stale_ = true;
@@ -120,21 +121,22 @@ void VeniceGl::limits_changed() {
 }
 
 void VeniceGl::target_changed() {
-    const unsigned front = planes_.shown[window_id_ & 0xFF] & 1;
+    const unsigned front = planes_->shown[window_id_ & 0xFF] & 1;
     target_count_ = 0;
     if (iris_.on) {
-        for (unsigned i = 0; i < 2; ++i) if (iris_.buffers >> i & 1) targets_[target_count_++] = &planes_.color[i];
+        if (!iris_draws()) return;
+        for (unsigned i = 0; i < 2; ++i) if (iris_.buffers >> i & 1) targets_[target_count_++] = &planes_->color[i];
         return;
     }
     switch (s_.draw_buffer) {
         case 0: break;
-        case 0x400: case 0x402: case 0x404: case 0x406: targets_[target_count_++] = &planes_.color[front]; break;
+        case 0x400: case 0x402: case 0x404: case 0x406: targets_[target_count_++] = &planes_->color[front]; break;
         case 0x408: case 0x407:
-            targets_[0] = &planes_.color[0];
-            targets_[1] = &planes_.color[1];
+            targets_[0] = &planes_->color[0];
+            targets_[1] = &planes_->color[1];
             target_count_ = 2;
             break;
-        default: targets_[target_count_++] = &planes_.color[front ^ 1]; break;
+        default: targets_[target_count_++] = &planes_->color[front ^ 1]; break;
     }
 }
 
@@ -364,8 +366,8 @@ void VeniceGl::bind(std::span<const u32> w, bool levels) {
     texture_.images.clear();
     for (u32 i = 0; i <= (levels ? size >> 12 & 15 : 0) && i < 14; ++i) {  // the levels alternate between the banks
         const u32 at = levels ? (w[12 + i] & 0xFFFFF) | ((first ^ i << 20) & 0x100000) : first;
-        const auto found = planes_.textures.find(at);
-        if (found == planes_.textures.end()) break;
+        const auto found = planes_->textures.find(at);
+        if (found == planes_->textures.end()) break;
         texture_.images.push_back(found->second);
     }
 }
@@ -685,7 +687,7 @@ void VeniceGl::end() {
     kept_.clear();
     held_ = 0;
     primitive_ = -1;
-    ++planes_.changes;
+    ++planes_->changes;
 }
 
 namespace {
@@ -983,7 +985,7 @@ void VeniceGl::fragment(int x, int y, float z, const float* given, float distanc
         return;
     }
     const std::size_t at = static_cast<std::size_t>(VenicePlanes::kHeight - 1 - (window_y_ + y)) * VenicePlanes::kWidth + static_cast<std::size_t>(window_x_ + x);
-    if (planes_.window[at] != (window_id_ & 0xFF)) return;
+    if (planes_->window[at] != (window_id_ & 0xFF)) return;
     Vec c{given[0], given[1], given[2], given[3]};
     if (s_.fog) {
         float k = 1;
@@ -995,9 +997,9 @@ void VeniceGl::fragment(int x, int y, float z, const float* given, float distanc
     }
     if (s_.alpha_test && !compare(s_.alpha_func, c[3], s_.alpha_ref)) return;
     z = std::clamp(z, 0.0f, 1.0f);
-    const bool nearer = !s_.depth_test || compare(s_.depth_func, z, planes_.depth[at]);
+    const bool nearer = !s_.depth_test || compare(s_.depth_func, z, planes_->depth[at]);
     if (s_.stencil_test) {
-        u8& value = planes_.stencil[at];
+        u8& value = planes_->stencil[at];
         const bool pass = compare(s_.stencil_func, s_.stencil_ref & s_.stencil_mask & 0xFF, value & s_.stencil_mask & 0xFF);
         u8 next = value;
         switch (s_.stencil_ops[!pass ? 0 : !nearer ? 1 : 2]) {
@@ -1012,7 +1014,7 @@ void VeniceGl::fragment(int x, int y, float z, const float* given, float distanc
         if (!pass) return;
     }
     if (!nearer) return;
-    if (s_.depth_test && s_.depth_write) planes_.depth[at] = z;
+    if (s_.depth_test && s_.depth_write) planes_->depth[at] = z;
     for (unsigned t = 0; t < target_count_; ++t) {
         u32& pixel = (*targets_[t])[at];
         u32 out;
@@ -1052,7 +1054,7 @@ void VeniceGl::clear(u32 mask) {
     const u32 color = indexed() ? static_cast<u32>(static_cast<s32>(s_.clear_index)) & 0xFFF : pack(s_.clear_color.data());
     const u32 writable = indexed() ? s_.index_mask : s_.color_mask;
     if (card_clear(mask, color)) {
-        ++planes_.changes;
+        ++planes_->changes;
         return;
     }
     to_host(y1_, y2_);
@@ -1060,16 +1062,16 @@ void VeniceGl::clear(u32 mask) {
         const std::size_t row = static_cast<std::size_t>(VenicePlanes::kHeight - 1 - (window_y_ + y)) * VenicePlanes::kWidth + static_cast<std::size_t>(window_x_);
         for (int x = x1_; x < x2_; ++x) {
             const std::size_t at = row + static_cast<std::size_t>(x);
-            if (planes_.window[at] != (window_id_ & 0xFF)) continue;
+            if (planes_->window[at] != (window_id_ & 0xFF)) continue;
             if (mask & 0x4000) for (unsigned t = 0; t < target_count_; ++t) {
                 u32& p = (*targets_[t])[at];
                 p = (p & ~writable) | (color & writable);
             }
-            if ((mask & 0x100) && s_.depth_write) planes_.depth[at] = s_.clear_depth;
-            if (mask & 0x400) planes_.stencil[at] = static_cast<u8>((planes_.stencil[at] & ~s_.stencil_write) | (s_.clear_stencil & s_.stencil_write));
+            if ((mask & 0x100) && s_.depth_write) planes_->depth[at] = s_.clear_depth;
+            if (mask & 0x400) planes_->stencil[at] = static_cast<u8>((planes_->stencil[at] & ~s_.stencil_write) | (s_.clear_stencil & s_.stencil_write));
         }
     }
-    ++planes_.changes;
+    ++planes_->changes;
 }
 
 void VeniceGl::raster_position(const Vec& object) {
@@ -1098,7 +1100,7 @@ void VeniceGl::bitmap(std::span<const u32> rows) {
             if (row << i >> 63) fragment(x + i, y + j, s_.raster[2], color.data(), 0);
     }
     spans_end();
-    ++planes_.changes;
+    ++planes_->changes;
 }
 
 bool VeniceGl::data(std::span<const u32> words) {

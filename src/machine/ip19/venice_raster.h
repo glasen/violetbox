@@ -38,9 +38,12 @@ public:
     // Its three colours, red in the lowest byte: of the background, of the foreground, of both.
     void cursor_color(unsigned which, u32 v) { cursor_colors_[which] = (v & 0xFF) << 16 | (v & 0xFF00) | (v >> 16 & 0xFF); ++changes_; }
     // Goes up whenever the picture may have changed.
-    u64 changes() const { return changes_ + planes_gl.changes; }
-    void window_mode(u32 id, u32 mode) { planes_gl.indexed[id & 0xFF] = (mode & 1) && modes_[id & 63][1] - 1 < 12; }
+    u64 changes() const { return changes_ + planes_gl.changes + overlay_gl.changes; }
+    void window_mode(u32 id, u32 mode) { planes_of(id).indexed[id & 0xFF] = (mode & 1) && modes_[id & 63][1] - 1 < 12; }
     VenicePlanes planes_gl;
+    // The second overlay: two bits a pixel, 0 is transparent. IDs 20 to 23 are its windows.
+    VenicePlanes overlay_gl;
+    VenicePlanes& planes_of(u32 window) { return (window & 0x3C) == kOverlayWindow ? overlay_gl : planes_gl; }
     // The picture as a monitor would show it, 0xRRGGBB.
     void compose(std::vector<u32>& out) const;
 
@@ -85,12 +88,11 @@ private:
 
     // What X draws into and reads from: an overlay, or one of the colour buffers (command 095, mode 7).
     void host(int y1, int y2, bool write) const { if (!ctx_.layer) planes_gl.host(buffer_, y1, y2, write); }  // before rows of these are used
-    std::vector<u32>& planes() { return ctx_.layer ? overlays_[ctx_.layer - 1] : planes_gl.color[buffer_]; }
-    const std::vector<u32>& planes() const { return ctx_.layer ? overlays_[ctx_.layer - 1] : planes_gl.color[buffer_]; }
+    std::vector<u32>& planes() { return ctx_.layer == 0 ? planes_gl.color[buffer_] : ctx_.layer == 1 ? menus_ : overlay_gl.color[0]; }
+    const std::vector<u32>& planes() const { return const_cast<VeniceRaster*>(this)->planes(); }
 
-    // Two bits a pixel; where one is 0, what is below shows. The first is for menus, the second for programs and below it.
-    std::array<std::vector<u32>, 2> overlays_;
-    std::vector<u8> overlay_window_;  // which of its four windows owns a pixel of the second
+    static constexpr u32 kMenuWindow = 0x28, kOverlayWindow = 0x20;
+    std::vector<u32> menus_;  // the first overlay, above the other: two bits a pixel, 0 is transparent
     std::vector<u32> map_;                    // colour maps, 10 bits each of red, green, blue
     std::array<u32, 1024> gamma_{};
     std::array<std::array<u32, 2>, 64> modes_{};  // per window ID: colour map base, depth

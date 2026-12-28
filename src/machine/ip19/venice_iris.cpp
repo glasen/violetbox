@@ -147,12 +147,12 @@ void VeniceGl::iris_draw(const Vec& object) {
     line(iris_.here_seen, v);
     iris_.here = object;
     iris_.here_seen = v;
-    ++planes_.changes;
+    ++planes_->changes;
 }
 
 void VeniceGl::iris_clear(std::span<const u32> w) {
     const u32 what = w[0];
-    if (iris_.draw_mode != 0x10) return;  // (there are no overlay planes here)
+    if (!iris_draws()) return;
     const Vec kept = s_.clear_color;
     const float kept_index = s_.clear_index;
     const bool given = what == 4 || w[1] == 1;
@@ -401,7 +401,6 @@ bool VeniceGl::iris_command(u32 cmd, std::span<const u32> w) {
             iris_.buffers = 0;
             for (unsigned i = 0; i < std::min(w[2], 4u); ++i) if (w[3 + i] < 4) iris_.buffers |= 1u << (w[3 + i] & 1);
             iris_.read_buffer = w[7];
-            if (w[1] != 0x10) iris_.buffers = 0;
             break;
         }
 

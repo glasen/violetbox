@@ -170,8 +170,8 @@ std::optional<std::size_t> VeniceGl::place_of(int x, int y) const {
 
 void VeniceGl::write_stencil(int x, int y, u32 value) {
     const auto at = place_of(x, y);
-    if (!at || planes_.window[*at] != (window_id_ & 0xFF)) return;
-    planes_.stencil[*at] = static_cast<u8>((planes_.stencil[*at] & ~s_.stencil_write) | (value & s_.stencil_write));
+    if (!at || planes_->window[*at] != (window_id_ & 0xFF)) return;
+    planes_->stencil[*at] = static_cast<u8>((planes_->stencil[*at] & ~s_.stencil_write) | (value & s_.stencil_write));
 }
 
 // One pixel's value, already changed by the transfer settings, goes on as a fragment.
@@ -221,20 +221,20 @@ void VeniceGl::draw_pixels() {
         draw_value(x, y, image_.format, c);
     });
     spans_end();
-    ++planes_.changes;
+    ++planes_->changes;
 }
 
 const std::vector<u32>& VeniceGl::read_plane() const {
-    if (iris_.on) return planes_.color[iris_.read_buffer & 1];
-    const unsigned front = planes_.shown[window_id_ & 0xFF] & 1;
+    if (iris_.on) return planes_->color[iris_.read_buffer & 1];
+    const unsigned front = planes_->shown[window_id_ & 0xFF] & 1;
     const bool back = read_buffer_ == 0x401 || read_buffer_ == 0x403 || read_buffer_ == 0x405;
-    return planes_.color[back ? front ^ 1 : front];
+    return planes_->color[back ? front ^ 1 : front];
 }
 
 u32 VeniceGl::read_pixel(std::size_t at) const {
     const auto& plane = read_plane();
     const int row = static_cast<int>(at) / VenicePlanes::kWidth;
-    planes_.host(&plane == &planes_.color[1], row, row + 1, false);
+    planes_->host(&plane == &planes_->color[1], row, row + 1, false);
     return plane[at];
 }
 
@@ -244,11 +244,11 @@ VeniceGl::Vec VeniceGl::fetch(int x, int y, u32 format) const {
     const int row = static_cast<int>(*at) / VenicePlanes::kWidth;
     switch (format) {
         case kDepth:
-            planes_.host(2, row, row + 1, false);
-            return {planes_.depth[*at] * transfer_.depth_scale + transfer_.depth_bias, 0, 0, 0};
+            planes_->host(2, row, row + 1, false);
+            return {planes_->depth[*at] * transfer_.depth_scale + transfer_.depth_bias, 0, 0, 0};
         case kStencil:
-            planes_.host(3, row, row + 1, false);
-            return {transferred_index(planes_.stencil[*at], true), 0, 0, 0};
+            planes_->host(3, row, row + 1, false);
+            return {transferred_index(planes_->stencil[*at], true), 0, 0, 0};
         default: break;
     }
     const u32 pixel = read_pixel(*at);
@@ -361,7 +361,7 @@ void VeniceGl::copy_pixels(int width, int height, int x, int y) {
     if (!spans) to_host(row_of(std::min(s_.raster[1], top)) - 1, row_of(std::max(s_.raster[1], top)) + 2, format == kStencil);
     spread(width, height, [&](int px, int py, int i, int j) { draw_value(px, py, format, box[static_cast<std::size_t>(j * width + i)]); });
     spans_end();
-    ++planes_.changes;
+    ++planes_->changes;
 }
 
 bool VeniceGl::pixel_command(u32 cmd, std::span<const u32> w) {
@@ -501,7 +501,7 @@ void VeniceGl::texels_in() {
             for (unsigned i = 0; i < form.words; ++i, at += step) if (at / 2 < loading_.size()) words[i] = loading_[at / 2] >> (at & 1 ? 0 : 16) & 0xFFFF;
             image->texels[texel] = form.join(words);
         });
-        planes_.textures[address] = std::move(image);
+        planes_->textures[address] = std::move(image);
         const u32 blocks = ((width + 1) / 2) * ((height + 1) / 2);
         if (width <= 2 && height <= 2) break;
         first += std::size_t{blocks} * 2 * form.words;
@@ -521,8 +521,8 @@ void VeniceGl::load_texture() {
     const u32 address = (load_[2] & 0x100000) | load_[3];
     auto image = std::make_shared<VeniceTexels>();
     if (part) {
-        const auto there = planes_.textures.find(address);
-        if (there == planes_.textures.end()) return;
+        const auto there = planes_->textures.find(address);
+        if (there == planes_->textures.end()) return;
         *image = *there->second;
     } else {
         image->width = static_cast<int>(load_[6]), image->height = static_cast<int>(load_[7]), image->depth = static_cast<int>(load_[8]);
@@ -541,14 +541,14 @@ void VeniceGl::load_texture() {
         }
     // The driver can ask for the texture in the board's form, also without keeping it here.
     if (to_program) to_program(texels_out(*image, load_[9]));
-    if (!(load_[9] & 0x100)) planes_.textures[address] = std::move(image);
+    if (!(load_[9] & 0x100)) planes_->textures[address] = std::move(image);
 }
 
 // A texture, or a part of one, from the picture
 void VeniceGl::copy_texture(std::span<const u32> w) {
     const u32 width = w[6], height = w[7], from_x = w[11], from_y = w[12], wide = w[25] + 1, high = w[24] + 1, parts = w[20];
     if (width - 1 >= 4096 || height - 1 >= 4096 || wide > width || high > height || from_x + wide > width || from_y + high > height) return;
-    auto& texture = planes_.textures[(w[2] & 0x100000) | w[3]];
+    auto& texture = planes_->textures[(w[2] & 0x100000) | w[3]];
     auto image = std::make_shared<VeniceTexels>();
     if (texture && texture->width == static_cast<int>(width) && texture->height == static_cast<int>(height)) *image = *texture;
     image->width = static_cast<int>(width), image->height = static_cast<int>(height);

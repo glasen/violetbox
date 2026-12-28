@@ -25,7 +25,7 @@ struct VeniceTexels {
     std::vector<u32> texels;  // R in the low byte, then G, B, A
 };
 
-// The pixels all programs share: two colour buffers, depth and stencil. Rows from the top.
+// Pixels that programs share: two colour buffers, depth and stencil. Rows from the top. The normal ones, and an overlay.
 struct VenicePlanes {
     static constexpr int kWidth = 1280, kHeight = 1024;
     VenicePlanes();
@@ -60,6 +60,7 @@ class VeniceGl {
 public:
     using Vec = std::array<float, 4>;
     using Matrix = std::array<float, 16>;  // by columns, as GL has them
+    static constexpr u32 kOverlay = 0x20;  // in the ID of a window: it is in an overlay
     static constexpr Matrix kIdentity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
 
     VeniceGl(VenicePlanes& planes, std::function<void(std::span<const u32>)> answer);
@@ -74,8 +75,8 @@ public:
     bool iris() const { return iris_.on; }
     // Data (command 1C0) for the last command, if that wants some.
     bool data(std::span<const u32> words);
-    // The window: its lower left corner from the screen's lower left, its size, its ID.
-    void set_window(int x, int y, int w, int h, u32 id);
+    // The window: its planes, its lower left corner from the screen's lower left, its size, its ID.
+    void set_window(VenicePlanes& planes, int x, int y, int w, int h, u32 id);
     // Takes what goes into the program's memory: selection, feedback, textures in the board's own form.
     std::function<void(std::span<const u32>)> to_program;
     bool has_window() const { return window_w_ > 0; }
@@ -212,6 +213,7 @@ private:
     void iris_polygon();
     bool iris_pixels(u32 cmd, std::span<const u32> words);
     void iris_clear(std::span<const u32> words);
+    bool iris_draws() const { return iris_.draw_mode == (window_id_ & kOverlay ? 0x40u : 0x10u); }  // in overlays or the normal planes, where the window is
     void iris_light(std::span<const u32> words);
     void iris_material(std::span<const u32> words, bool back);
     bool lit() const;
@@ -279,7 +281,7 @@ private:
     }
     static Vec times(const Matrix& m, const Vec& v) { return {dot(m, 0, v), dot(m, 1, v), dot(m, 2, v), dot(m, 3, v)}; }
 
-    VenicePlanes& planes_;
+    VenicePlanes* planes_;  // that the window is in
     std::function<void(std::span<const u32>)> answer_;
     State s_;
     std::vector<std::pair<u32, State>> saved_;
@@ -292,7 +294,7 @@ private:
     int x1_ = 0, y1_ = 0, x2_ = 0, y2_ = 0;  // where may be drawn, from the window's lower left; ends exclusive
     std::array<std::vector<u32>*, 2> targets_{};
     unsigned target_count_ = 0;
-    bool indexed() const { return planes_.indexed[window_id_ & 0xFF]; }
+    bool indexed() const { return planes_->indexed[window_id_ & 0xFF]; }
     bool textured() const { return texture_.on && !indexed() && !texture_.images.empty(); }
 
     gpu::State card_state_{};

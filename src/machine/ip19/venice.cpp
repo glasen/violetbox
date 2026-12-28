@@ -370,7 +370,7 @@ void Venice::command_now(u32 cmd, const std::vector<u32>& words) {
             if (words.size() < 4) break;
             for (std::size_t i = contexts_.size(); i-- > 0;) {  // (comes before the context itself is loaded)
                 if (contexts_[i]->number != params_[0x3CA]) continue;
-                contexts_[i]->gl->set_window(static_cast<s16>(words[1] >> 16), static_cast<s16>(words[1]), static_cast<int>(words[2] >> 16),
+                contexts_[i]->gl->set_window(raster_.planes_of(words[0] >> 16), static_cast<s16>(words[1] >> 16), static_cast<s16>(words[1]), static_cast<int>(words[2] >> 16),
                                              static_cast<int>(words[2] & 0xFFFF), words[0] >> 16);
                 break;
             }
@@ -378,7 +378,7 @@ void Venice::command_now(u32 cmd, const std::vector<u32>& words) {
         case 0x348:  // the buffer that a window shows, and whether its pixels are indices
             if (words.size() < 2) break;
             raster_.window_mode(words[0], words[1]);
-            raster_.planes_gl.shown[words[0] & 0xFF] = words[1] >> 3 & 1;
+            raster_.planes_of(words[0]).shown[words[0] & 0xFF] = words[1] >> 3 & 1;
             ++raster_.planes_gl.changes;
             break;
         case 0x7F7: program_loaded_ = true; break;  // the command processor's

@@ -129,19 +129,19 @@ void VeniceGl::evaluate(unsigned dimensions, float u, float v) {
 
 void VeniceGl::accumulate(u32 what, float value) {
     if (mode_ != 0x1C00) return;
-    auto& sums = planes_.accumulation;
-    if (sums.empty()) sums.resize(planes_.window.size());
+    auto& sums = planes_->accumulation;
+    if (sums.empty()) sums.resize(planes_->window.size());
     target_changed();
-    if (planes_.gpu) {
+    if (planes_->gpu) {
         const int bottom = VenicePlanes::kHeight - window_y_;
-        if (what == 0x100 || what == 0x101) planes_.host(&read_plane() == &planes_.color[1], bottom - y2_, bottom - y1_, false);
+        if (what == 0x100 || what == 0x101) planes_->host(&read_plane() == &planes_->color[1], bottom - y2_, bottom - y1_, false);
         if (what == 0x102) to_host(y1_, y2_);
     }
     const auto& source = read_plane();
     for (int y = y1_; y < y2_; ++y)
         for (int x = x1_; x < x2_; ++x) {
             const auto at = place_of(x, y);
-            if (!at || planes_.window[*at] != (window_id_ & 0xFF)) continue;
+            if (!at || planes_->window[*at] != (window_id_ & 0xFF)) continue;
             auto& sum = sums[*at];
             switch (what) {
                 case 0x100: case 0x101: {
@@ -165,7 +165,7 @@ void VeniceGl::accumulate(u32 what, float value) {
             }
             if (what != 0x102) for (float& v : sum) v = std::clamp(v, -1.0f, 1.0f);
         }
-    ++planes_.changes;
+    ++planes_->changes;
 }
 
 // ---- Smooth edges: how much of a pixel is covered goes into alpha ----

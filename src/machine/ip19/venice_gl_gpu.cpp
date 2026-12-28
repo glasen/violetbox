@@ -37,11 +37,11 @@ void VenicePlanes::show() const {
 }
 
 VeniceGpu* VeniceGl::card() {
-    if (planes_.gpu && planes_.gpu->failed()) {
-        SG_LOG(Error, "venice", "the graphics card (%s) stopped answering: drawing on the processor from here on", planes_.gpu->device().c_str());
-        planes_.gpu.reset();
+    if (planes_->gpu && planes_->gpu->failed()) {
+        SG_LOG(Error, "venice", "the graphics card (%s) stopped answering: drawing on the processor from here on", planes_->gpu->device().c_str());
+        planes_->gpu.reset();
     }
-    return planes_.gpu.get();
+    return planes_->gpu.get();
 }
 
 // What a fragment can need or change
@@ -50,7 +50,7 @@ u32 VeniceGl::card_planes() const { return card_state_.targets | (s_.depth_test 
 bool VeniceGl::card_state(VeniceGpu& gpu) {
     target_changed();
     u32 targets = 0;
-    for (unsigned t = 0; t < target_count_; ++t) targets |= targets_[t] == &planes_.color[1] ? 2u : 1u;
+    for (unsigned t = 0; t < target_count_; ++t) targets |= targets_[t] == &planes_->color[1] ? 2u : 1u;
     if (!card_stale_ && targets == card_state_.targets && indexed() == ((card_state_.flags & gpu::kIndex) != 0) && card_forgotten_ == gpu.forgotten())
         return card_usable_;
     gpu::State o{};
@@ -155,13 +155,13 @@ bool VeniceGl::card_clear(u32 mask, u32 color) {
 }
 
 void VeniceGl::to_host(int y1, int y2, bool stencil) {
-    if (!planes_.gpu) return;
+    if (!planes_->gpu) return;
     y1 = std::max(y1, y1_), y2 = std::min(y2, y2_);
     if (y1 >= y2) return;
     const int top = VenicePlanes::kHeight - (window_y_ + y2), bottom = VenicePlanes::kHeight - (window_y_ + y1);
-    for (unsigned t = 0; t < target_count_; ++t) planes_.host(targets_[t] == &planes_.color[1], top, bottom, true);
-    if (s_.depth_test) planes_.host(2, top, bottom, true);
-    if (s_.stencil_test || stencil) planes_.host(3, top, bottom, true);
+    for (unsigned t = 0; t < target_count_; ++t) planes_->host(targets_[t] == &planes_->color[1], top, bottom, true);
+    if (s_.depth_test) planes_->host(2, top, bottom, true);
+    if (s_.stencil_test || stencil) planes_->host(3, top, bottom, true);
 }
 
 bool VeniceGl::spans_begin() {

@@ -443,10 +443,10 @@ TEST(ip19_venice_picture) {
     b.venice.raster().compose(picture);
     CHECK_EQ(picture.at(200 * 1280 + 100), 0x0000FFu);
     b.send(0x11F, {0xF8, 0, 0, 0, 1279, 1023});
-    b.send(0x11F, {2, 0, 0, 0, 1279, 1023});
+    b.send(0x11F, {0xD2, 0, 0, 0, 1279, 1023});
     b.venice.raster().compose(picture);
     CHECK_EQ(picture.at(200 * 1280 + 100), 0xFF8040u);
-    // It has four windows with colours of their own; a new one is empty.
+    // It has four windows with colours of their own; giving one a place leaves the pixels.
     b.send(0x05B, {0x22, 0x300, 2});
     b.send(0x0D1, {0x303});
     b.data({0xFFu << 22});
@@ -655,6 +655,31 @@ TEST(ip19_venice_gl_light_and_blend) {
     b.send(0x172, {0x302, 1});
     b.quad(-1, -1, 1, 1, 0);
     CHECK_EQ(b.pixel(5, 5), 0x999999u);
+}
+
+// A program's window in the second overlay: its pixels cover the normal ones, and nothing else of the window changes.
+TEST(ip19_venice_gl_in_the_overlay) {
+    Board b;
+    b.program();
+    b.send(0x01E, {0x4000, Board::f(1), 0, 0, 0});
+    b.send(0x131, {0x4000});
+    CHECK_EQ(b.pixel(3, 3), 0xFF0000u);
+    b.send(0x05B, {0x22, 0x300, 2});
+    b.send(0x0D1, {0x302});
+    b.data({0xFFu << 12});
+    b.send(0x1D1, {0});
+    b.send(0x11F, {2, 2, 100, 200, 131, 231});  // the left half
+    b.send(0x3AF, {0x22 << 16 | 1, 100 << 16 | (1024 - 232), 64 << 16 | 32, 0});
+    b.send(0x01E, {0x10000000, Board::f(2), 0, 0, 0});
+    b.send(0x131, {0x4100});
+    CHECK_EQ(b.pixel(3, 3), 0x00FF00u);
+    CHECK_EQ(b.pixel(40, 3), 0xFF0000u);
+    b.send(0x01E, {0x10000000, 0, 0, 0, 0});  // transparent again
+    b.send(0x131, {0x4000});
+    CHECK_EQ(b.pixel(3, 3), 0xFF0000u);
+    b.send(0x3AF, {12 << 16 | 1, 100 << 16 | (1024 - 232), 64 << 16 | 32, 0});
+    b.send(0x131, {0x4000});
+    CHECK_EQ(b.pixel(3, 3), 0xFF0000u);
 }
 
 TEST(ip19_venice_gl_index_and_bitmap) {
