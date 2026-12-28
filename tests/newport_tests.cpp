@@ -456,6 +456,27 @@ TEST(newport_minus_zero_slope_keeps_alpha) {
     for (int x = 20; x < 24; ++x) CHECK_EQ(read24(t, x, 5), (128u << 16) | 126u);
 }
 
+// IRIX's GL writes colours as floats of 4096 + 512 + the value: the colour is
+// in the low 20 bits, for red as for the others (red's register has 24, for
+// colour indices), and shading that clamps must not see the rest.
+TEST(newport_shades_colours_written_as_floats) {
+    for (const u32 clamp : {0u, 1u << 21}) {
+        Rig t;
+        t.w(kDrawMode1, kRgb24);
+        t.w(kWrMask, 0xFFFFFF);
+        t.w(0x210, 0xC5800000u);  // slopes: -0
+        t.w(0x218, 0xC5800000u);
+        t.w(0x21C, 0xC5800000u);
+        t.w(0x200, 0x45943D40u);
+        t.w(0x208, 0x45943D40u);
+        t.w(0x20C, 0x4595D04Au);
+        t.w(kXYStartI, (20u << 16) | 5u);
+        t.w(kXYEndI, (23u << 16) | 5u);
+        t.w(kDrawMode0 | kGo, 2u | (1u << 5) | (1u << 8) | (1u << 18) | clamp);  // DRAW SPAN DOSETUP STOPX SHADE
+        for (int x = 20; x < 24; ++x) CHECK_EQ(read24(t, x, 5), 0xBA8787u);
+    }
+}
+
 // A_LINE: the two pixels across the exact line, weighted from AWEIGHT and
 // blended by coverage.
 TEST(newport_antialiased_line_coverage) {

@@ -525,6 +525,9 @@ void Newport::execute() {
                  !(drawmode0_ & kDm0ColorHost);
     zfail_ = zfail_next_;
     zfail_next_ = false;
+    // RGB mode takes 20 bits of COLORRED, as of the others (GL writes floats
+    // whose mantissa is the colour: the bits above are not).
+    if (drawmode1_ & kDm1RgbMode) curr_red_ &= 0xFFFFF;
     if (drawmode0_ & kDm0DoSetup) do_setup();
     switch (drawmode0_ & 3) {
         case 0: return;  // NOOP
