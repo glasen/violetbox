@@ -41,7 +41,7 @@ VeniceGpu* VeniceGl::card() {
         SG_LOG(Error, "venice", "the graphics card (%s) stopped answering: drawing on the processor from here on", planes_->gpu->device().c_str());
         planes_->gpu.reset();
     }
-    return planes_->gpu.get();
+    return samples_ ? nullptr : planes_->gpu.get();  // (it knows nothing of samples)
 }
 
 // What a fragment can need or change

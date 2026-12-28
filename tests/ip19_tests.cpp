@@ -1635,6 +1635,55 @@ TEST(ip19_venice_gl_filters_and_counts_images) {
     }
 }
 
+// A window with four samples to a pixel. The board has its colour buffers show the average.
+TEST(ip19_venice_gl_samples) {
+    Board b;
+    b.program();
+    const auto f = Board::f;
+    b.send(0x12B, {1, 0, 0x10, 0, 0, 4, 1, 0x18, 0, 0, 0, 0, 0, 4, 1, 0x18, 0, 0});
+    const auto clear = [&] { b.send(0x131, {0x4500}); };
+    const auto white = [&](float x1, float x2, float z = 0) {  // in pixels of the window, which is 64 wide; all of its height
+        b.send(0x0BD, {f(1), f(1), f(1), f(0.5f)});
+        b.quad(x1 / 32 - 1, -1, x2 / 32 - 1, 1, z);
+        return b.pixel(10, 5);
+    };
+    clear();
+    CHECK_EQ(white(10.5f, 20), 0x808080u);  // two of the samples are further right
+    CHECK_EQ(b.pixel(11, 5), 0xFFFFFFu);
+    CHECK_EQ(b.pixel(9, 5), 0u);
+    CHECK_EQ(white(4, 10.5f), 0xFFFFFFu);  // and its neighbour has the others
+    // Every sample has a depth of its own: what is behind shows only where nothing was.
+    b.send(0x071, {0x0B71});
+    clear();
+    white(10.5f, 20);
+    b.send(0x07E, {f(1), 0, 0});
+    b.quad(-1, -1, 1, 1, 0.5f);
+    CHECK_EQ(b.pixel(10, 5), 0xFF8080u);
+    CHECK_EQ(b.pixel(12, 5), 0xFFFFFFu);
+    CHECK_EQ(b.pixel(3, 5), 0xFF0000u);
+    b.send(0x0B1, {0x0B71});
+    // Alpha, or a value, can choose the samples.
+    clear();
+    b.send(0x071, {0x809E});
+    CHECK_EQ(white(4, 20), 0x808080u);
+    b.send(0x0B1, {0x809E});
+    clear();
+    b.send(0x071, {0x80A0});
+    b.send(0x1BE, {0, f(0.25f), 0});
+    CHECK_EQ(white(4, 20), 0x404040u);
+    b.send(0x1BE, {1, f(0.25f), 0});
+    CHECK_EQ(white(4, 20), 0xFFFFFFu);
+    b.send(0x0B1, {0x80A0});
+    // Other places for them: all in the left half
+    b.send(0x16A, {0, 0, 2, 4, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+    clear();
+    CHECK_EQ(white(10.5f, 20), 0u);
+    // Without them a pixel is one again.
+    b.send(0x0B1, {0x809D});
+    clear();
+    CHECK_EQ(white(10.4f, 20), 0xFFFFFFu);
+}
+
 TEST(ip19_venice_gl_on_the_graphics_card_is_the_same) {
     static constexpr std::array<u32, 15> kScenes{0, kTextures, kTextures | kMipmaps, kTextures | kMipmaps | kMagnifiers, kBlending, kStencils, kFogs, kSmoothEdges, kPatterns, kLogics, kBitmaps,
                                                  kBothBuffers | kLooks, kAlpha | kTextures, kIndices | kPatterns | kSmoothEdges, 0xFFF};
