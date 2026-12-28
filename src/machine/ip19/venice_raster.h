@@ -85,6 +85,7 @@ private:
 
     // Two bits a pixel; where one is 0, what is below shows. The first is for menus, the second for programs and below it.
     std::array<std::vector<u32>, 2> overlays_;
+    std::vector<u8> overlay_window_;  // which of its four windows owns a pixel of the second
     std::vector<u32> map_;                    // colour maps, 10 bits each of red, green, blue
     std::array<u32, 1024> gamma_{};
     std::array<std::array<u32, 2>, 64> modes_{};  // per window ID: colour map base, depth

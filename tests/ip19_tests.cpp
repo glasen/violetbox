@@ -401,6 +401,17 @@ TEST(ip19_venice_picture) {
     b.send(0x11F, {2, 0, 0, 0, 1279, 1023});
     b.venice.raster().compose(picture);
     CHECK_EQ(picture.at(200 * 1280 + 100), 0xFF8040u);
+    // It has four windows with colours of their own; a new one is empty.
+    b.send(0x05B, {0x22, 0x300, 2});
+    b.send(0x0D1, {0x303});
+    b.data({0xFFu << 22});
+    b.send(0x11F, {2, 2, 0, 0, 1279, 1023});
+    b.venice.raster().compose(picture);
+    CHECK_EQ(picture.at(200 * 1280 + 100), 0xFF8040u);
+    b.send(0x111, {2});
+    b.send(0x19D, {100, 200, 101, 201});
+    b.venice.raster().compose(picture);
+    CHECK_EQ(picture.at(200 * 1280 + 100), 0xFF0000u);
 }
 
 TEST(ip19_keyboard_and_mouse) {

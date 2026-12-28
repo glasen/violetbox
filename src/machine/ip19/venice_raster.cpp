@@ -11,7 +11,7 @@ namespace sg::ip19 {
 namespace {
 constexpr int high(u32 v) { return static_cast<s16>(v >> 16); }
 constexpr int low(u32 v) { return static_cast<s16>(v); }
-constexpr std::array<u32, 2> kOverlayModes{0x28, 0x20};  // the overlays' entries in the window modes
+constexpr std::array<u32, 2> kOverlayModes{0x28, 0x20};  // the overlays' entries in the window modes; the second has four, by window
 constexpr int kW = VeniceRaster::kWidth, kH = VeniceRaster::kHeight;
 
 // The X protocol's sixteen ways to combine source and destination.
@@ -43,6 +43,7 @@ VeniceRaster::Box VeniceRaster::Box::cut(const Box& b) const {
 
 VeniceRaster::VeniceRaster() : map_(0x10000), contexts_(512), stipples_(1024) {
     for (auto& o : overlays_) o.resize(kWidth * kHeight);
+    overlay_window_.resize(kWidth * kHeight);
     for (u32 i = 0; i < 1024; ++i) gamma_[i] = (i >> 2) * 0x010101;
 }
 
@@ -241,6 +242,7 @@ bool VeniceRaster::text_screen_command(u32 cmd, std::span<const u32> w) {
             extra_clip_ = {};
             clip_changed();
             for (auto& o : overlays_) std::fill(o.begin(), o.end(), 0u);
+            std::fill(overlay_window_.begin(), overlay_window_.end(), u8{0});
             planes_gl.windows_changing(0, kH);
             std::fill(planes_gl.window.begin(), planes_gl.window.end(), std::decay_t<decltype(planes_gl.window[0])>{});
             planes_gl.shown[0] = 0;
@@ -413,13 +415,16 @@ bool VeniceRaster::command(u32 cmd, std::span<const u32> w) {
         case 0x11F: {  // a box in the planes named by the first word
             if (n < 6) return false;
             const Box b = Box{s(2), s(3), s(4) + 1, s(5) + 1}.cut(Box{});
-            const auto fill = [&](auto& planes) {
+            const auto fill = [&](auto& planes, u32 value) {
                 for (int y = b.y1; y < b.y2 && b.x1 < b.x2; ++y)
-                    std::fill_n(&planes[static_cast<u32>(y * kW + b.x1)], b.x2 - b.x1, static_cast<std::decay_t<decltype(planes[0])>>(w[1] & 63));
+                    std::fill_n(&planes[static_cast<u32>(y * kW + b.x1)], b.x2 - b.x1, static_cast<std::decay_t<decltype(planes[0])>>(value));
             };
-            if (w[0] == 1) planes_gl.windows_changing(b.y1, b.y2), fill(planes_gl.window);
-            else if (w[0] == 0xF8) fill(overlays_[0]);
-            else if (w[0] == 2) fill(overlays_[1]);
+            if (w[0] == 1) planes_gl.windows_changing(b.y1, b.y2), fill(planes_gl.window, w[1] & 63);
+            else if (w[0] == 0xF8) fill(overlays_[0], w[1] & 63);
+            else if (w[0] == 2) {  // a window of the second overlay: empty at first
+                fill(overlay_window_, w[1] & 3);
+                fill(overlays_[1], 0);
+            }
             return true;  // the others: clipping by window
         }
         case 0x136:
@@ -439,7 +444,7 @@ void VeniceRaster::compose(std::vector<u32>& out) const {
     };
     for (u32 i = 0; i < out.size(); ++i) {
         const int over = overlays_[0][i] & 3 ? 0 : overlays_[1][i] & 3 ? 1 : -1;
-        const auto [base, depth] = modes_[over >= 0 ? kOverlayModes[static_cast<u32>(over)] : planes_gl.window[i]];
+        const auto [base, depth] = modes_[over < 0 ? planes_gl.window[i] : kOverlayModes[static_cast<u32>(over)] + (over == 1 ? overlay_window_[i] & 3u : 0u)];
         const u32 v = over >= 0 ? overlays_[static_cast<u32>(over)][i] & 3 : planes_gl.color[planes_gl.shown[planes_gl.window[i]] & 1][i];
         if (depth == 0 || depth > 12 || (over < 0 && !planes_gl.indexed[planes_gl.window[i]])) out[i] = shown((v & 255) * 1023 / 255, (v >> 8 & 255) * 1023 / 255, (v >> 16 & 255) * 1023 / 255);
         else {

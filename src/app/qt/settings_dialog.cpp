@@ -98,7 +98,7 @@ QWidget* SettingsDialog::machine_page() {
     form->addRow("Processor", cpu_ = new QComboBox);
     form->addRow("Clock", clock_ = new QComboBox);
     form->addRow("Processors", processors_ = new QComboBox);
-    processors_->setToolTip("They share one core of this computer: with all of them busy, each runs slower\nthan a single one would.");
+    processors_->setToolTip("Each busy one takes a core of this computer. A single program is\nno faster with several; several programs at once are.");
     form->addRow("Memory", memory_ = new QComboBox);
     form->addRow("Graphics", graphics_ = new QComboBox);
     graphics_gpu_ = new QCheckBox("Draw 3D graphics on this computer's graphics card");
