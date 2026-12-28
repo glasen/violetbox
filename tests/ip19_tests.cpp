@@ -377,6 +377,23 @@ TEST(ip19_venice_picture) {
     b.send(0x11F, {0xF8, 0, 0, 0, 1279, 1023});
     b.venice.raster().compose(picture);
     CHECK_EQ(picture.at(200 * 1280 + 100), 0xFF8040u);
+    // The second overlay has its own colours and is below the first.
+    b.send(0x05B, {0x20, 0x200, 8});
+    b.send(0x0D1, {0x203});
+    b.data({0xFFu << 12});
+    b.send(0x12D, {2, ~0u, 3, 0, 3, 0, 0x12, 100, 200, 0, 0, 0, 0, 0, 0, 0x300000, 3, 0x40, 0, 0,
+                   std::bit_cast<u32>(1280.0f), std::bit_cast<u32>(1024.0f), 0, 0, 0, 0, 0});
+    b.send(0x111, {2});
+    b.send(0x19D, {100, 200, 101, 201});
+    b.venice.raster().compose(picture);
+    CHECK_EQ(picture.at(200 * 1280 + 100), 0x00FF00u);
+    b.send(0x11F, {0xF8, 1, 0, 0, 1279, 1023});
+    b.venice.raster().compose(picture);
+    CHECK_EQ(picture.at(200 * 1280 + 100), 0x0000FFu);
+    b.send(0x11F, {0xF8, 0, 0, 0, 1279, 1023});
+    b.send(0x11F, {2, 0, 0, 0, 1279, 1023});
+    b.venice.raster().compose(picture);
+    CHECK_EQ(picture.at(200 * 1280 + 100), 0xFF8040u);
 }
 
 TEST(ip19_keyboard_and_mouse) {

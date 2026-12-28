@@ -41,7 +41,7 @@ private:
         u32 plane_mask = ~0u, fg = 0, bg = 0, function = 3, line_width = 0, fill = 0;
         int x = 0, y = 0;  // the window
         Box clip;
-        bool overlay = false;  // draws in the overlay planes
+        std::size_t layer = 0;  // 0 the normal planes, else one of the overlays
     };
     enum class Sink { None, ColorMap, Gamma, Cursor, Stipple, Text, Glyph, Bitmap, Image };
 
@@ -57,10 +57,11 @@ private:
     void image(std::span<const u32> words);
     void clip_changed() { limits_ = ctx_.clip.cut(extra_clip_).cut(Box{}); }
 
-    std::vector<u32>& planes() { return ctx_.overlay ? overlay_ : planes_gl.color[0]; }
-    const std::vector<u32>& planes() const { return ctx_.overlay ? overlay_ : planes_gl.color[0]; }
+    std::vector<u32>& planes() { return ctx_.layer ? overlays_[ctx_.layer - 1] : planes_gl.color[0]; }
+    const std::vector<u32>& planes() const { return ctx_.layer ? overlays_[ctx_.layer - 1] : planes_gl.color[0]; }
 
-    std::vector<u32> overlay_;  // where the overlay is 0, the other planes show
+    // Two bits a pixel; where one is 0, what is below shows. The first is for menus, the second for programs and below it.
+    std::array<std::vector<u32>, 2> overlays_;
     std::vector<u32> map_;                    // colour maps, 10 bits each of red, green, blue
     std::array<u32, 1024> gamma_{};
     std::array<std::array<u32, 2>, 64> modes_{};  // per window ID: colour map base, depth
