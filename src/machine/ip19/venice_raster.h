@@ -36,7 +36,7 @@ public:
     // Goes up whenever the picture may have changed.
     u64 changes() const { return changes_ + planes_gl.changes; }
     void window_mode(u32 id, u32 mode) { planes_gl.indexed[id & 0xFF] = (mode & 1) && modes_[id & 63][1] - 1 < 12; }
-    VenicePlanes planes_gl;  // X draws into the first colour buffer
+    VenicePlanes planes_gl;
     // The picture as a monitor would show it, 0xRRGGBB.
     void compose(std::vector<u32>& out) const;
 
@@ -79,9 +79,10 @@ private:
     void letter(std::span<const u32> words);
     void clip_changed() { limits_ = ctx_.clip.cut(extra_clip_).cut(Box{}); }
 
-    void host(int y1, int y2, bool write) const { if (!ctx_.layer) planes_gl.host(0, y1, y2, write); }  // before rows of these are used
-    std::vector<u32>& planes() { return ctx_.layer ? overlays_[ctx_.layer - 1] : planes_gl.color[0]; }
-    const std::vector<u32>& planes() const { return ctx_.layer ? overlays_[ctx_.layer - 1] : planes_gl.color[0]; }
+    // What is drawn into and what copies and readbacks take: an overlay, or one of the colour buffers (command 095, mode 7).
+    void host(int y1, int y2, bool write) const { if (!ctx_.layer) planes_gl.host(write ? draw_buffer_ : read_buffer_, y1, y2, write); }  // before rows of these are used
+    std::vector<u32>& planes() { return ctx_.layer ? overlays_[ctx_.layer - 1] : planes_gl.color[draw_buffer_]; }
+    const std::vector<u32>& source() const { return ctx_.layer ? overlays_[ctx_.layer - 1] : planes_gl.color[read_buffer_]; }
 
     // Two bits a pixel; where one is 0, what is below shows. The first is for menus, the second for programs and below it.
     std::array<std::vector<u32>, 2> overlays_;
@@ -99,6 +100,7 @@ private:
 
     Box extra_clip_, limits_;
     u32 stipple_ = 0;
+    unsigned draw_buffer_ = 0, read_buffer_ = 0;
     int pattern_x_ = 0, pattern_y_ = 0;
     std::array<u32, 256> transfer_{};  // settings of command 114
 

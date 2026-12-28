@@ -336,6 +336,17 @@ TEST(ip19_venice_copies_and_images) {
     CHECK(b.row(109, 210, 7) == Pixels({0, 1, 2, 3, 4, 5, 0}));
     CHECK(b.row(109, 211, 7) == Pixels({0, 0x11, 1, 2, 3, 4, 5}));
     CHECK(b.row(109, 212, 7) == Pixels({0, 0, 0x11, 0x12, 0x13, 0x14, 0x15}));
+    // A window has two buffers, and the X server moves both: mode 7 names the one it reads and draws.
+    const auto move = [&b] { b.send(0x122, {5, 1, 110, 1024 - 211, 112, 1024 - 211, 0, 4}); };
+    b.send(0x095, {7, 0x5000});
+    CHECK(b.row(109, 210, 7) == Pixels({0, 0, 0, 0, 0, 0, 0}));
+    b.send(0x19D, {110, 210, 112, 211});
+    move();
+    CHECK(b.row(109, 210, 7) == Pixels({0, 5, 5, 5, 5, 0, 0}));
+    b.send(0x095, {7, 0});
+    CHECK(b.row(109, 210, 7) == Pixels({0, 1, 2, 3, 4, 5, 0}));
+    move();
+    CHECK(b.row(109, 210, 8) == Pixels({0, 1, 2, 1, 2, 3, 4, 5}));
 }
 
 TEST(ip19_venice_text) {
