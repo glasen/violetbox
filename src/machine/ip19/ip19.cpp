@@ -129,12 +129,6 @@ Machine::Machine(const Config& config)
     cfg_[kIo4Slot][0x05] = 0x0Eu << (8 * kEpcAdapter);
     cfg_[kIo4Slot][0x06] = 0x0Du << (8 * (kS1Adapter - 4));
     if (config_.graphics) cfg_[kIo4Slot][0x06] |= 0x0Fu << (8 * (kGraphicsAdapter - 4));
-    venice_.on_trace = [this](const std::string& s) {
-        if (on_trace) on_trace(s);
-    };
-    s1_.set_trace([this](const std::string& s) {
-        if (on_trace) on_trace(s);
-    });
     for (const Config::Drive& d : config_.drives) {
         auto disk = std::make_unique<ScsiDisk>(d.kind, d.path);
         if (!disk->ok()) throw std::runtime_error("cannot open " + d.path);
@@ -217,12 +211,12 @@ void Machine::run(u64 cycles) {
 }
 
 void Machine::trace(const char* what, u64 where, unsigned size, u64 value, bool write) {
-    if (!on_trace) return;
+    if (!on_trace_) return;
     char s[160];
     std::snprintf(s, sizeof s, "%s: %s%u %09llx %llx pc %llx", what, write ? "write" : "read", size * 8,
                   static_cast<unsigned long long>(where), static_cast<unsigned long long>(value),
                   static_cast<unsigned long long>(cpu_.pc));
-    on_trace(s);
+    on_trace_(s);
 }
 
 // ---- CPU board ------------------------------------------------------------
@@ -245,6 +239,12 @@ bool Machine::local_read(u32 off, unsigned size, u64& v) {
     }
     if (size < 8) v = v >> (8 * (8 - size - (off & 7))) & ((u64{1} << (8 * size)) - 1);
     return true;
+}
+
+void Machine::set_trace(const std::function<void(const std::string&)>& cb) {
+    on_trace_ = cb;
+    venice_.on_trace = cb;
+    s1_.set_trace(cb);
 }
 
 bool Machine::local_write(u32 off, unsigned size, u64 v) {

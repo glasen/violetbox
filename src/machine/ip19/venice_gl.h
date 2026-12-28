@@ -53,6 +53,7 @@ private:
     struct Vertex {
         Vec clip{}, color{}, back{}, tex{}, eye{};
         float x = 0, y = 0, z = 0, q = 1;  // in the window; 1 / w
+        u32 outside = 0;                    // of which clipping planes
     };
     struct Light {
         Vec ambient{0, 0, 0, 1}, diffuse{}, specular{}, position{0, 0, 1, 0}, direction{0, 0, -1, 0};
@@ -127,7 +128,7 @@ private:
     void end();
     void polygon(const Vertex* v, unsigned n, u32 edges, const Vertex& flat);
     void line(Vertex a, Vertex b);
-    void point(Vertex v);
+    void point(const Vertex& v);
     void to_window(Vertex& v) const;
     void triangle(const Vertex& a, const Vertex& b, const Vertex& c, float offset);
     void segment(const Vertex& a, const Vertex& b);

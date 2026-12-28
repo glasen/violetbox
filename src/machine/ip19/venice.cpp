@@ -200,13 +200,14 @@ void Venice::command(u32 cmd, const std::vector<u32>& words) {
                 }
                 const auto data = fetch(params_[0x340], words[0]);
                 if (!contexts_[context_]->gl->data(data)) raster_.data(data);
+                if (!on_trace) break;
                 std::string s = "venice DMA";
                 char t[16];
                 for (u32 i = 0; i < data.size() && i < 64; ++i) {
                     std::snprintf(t, sizeof t, " %x", data[i]);
                     s += t;
                 }
-                if (on_trace) on_trace(s);
+                on_trace(s);
             }
             break;
         case 0x320:

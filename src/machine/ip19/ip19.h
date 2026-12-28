@@ -66,9 +66,11 @@ public:
     std::function<void(unsigned duart, unsigned channel, u8)> on_serial;
     std::function<void(u8)> on_cc_uart;
     std::function<void(const std::string&)> on_panel;  // the front panel's message line
-    std::function<void(const std::string&)> on_trace;  // accesses nothing implements
+    // Reports accesses that nothing implements, and what the devices do. Only set it when needed: it takes time.
+    void set_trace(const std::function<void(const std::string&)>& cb);
 
 private:
+    std::function<void(const std::string&)> on_trace_;
     static constexpr unsigned kCpuSlot = 1, kMemSlot = 2, kIo4Slot = 3;
     static constexpr unsigned kEpcAdapter = 1, kS1Adapter = 4, kGraphicsAdapter = 5;
     static constexpr unsigned kConsoleDuart = 2, kConsoleChannel = 0;

@@ -171,9 +171,9 @@ int main(int argc, char** argv) try {
     };
     std::map<std::string, unsigned> counts;
     if (trace) {
-        machine.on_trace = [&](const std::string& s) {
+        machine.set_trace([&](const std::string& s) {
             if (s.starts_with("venice") || ++counts[s] <= 2) std::fprintf(stderr, "[%8.3f] %s\n", stamp(), s.c_str());
-        };
+        });
         machine.cpu().exception_hook = [&](unsigned code, sg::u64 pc, sg::u64 status) {
             char s[96];
             std::snprintf(s, sizeof s, "exception %u at %llx, status %llx", code, static_cast<unsigned long long>(pc),

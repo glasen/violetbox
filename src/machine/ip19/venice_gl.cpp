@@ -531,11 +531,27 @@ VeniceGl::Vec VeniceGl::light(const Vec& eye, const std::array<float, 3>& n, con
     return c;
 }
 
+namespace {
+
+// How far inside a clipping plane a point is: six of the view volume, then the program's own.
+float inside(unsigned plane, const VeniceGl::Vec& c, const VeniceGl::Vec& eye, const std::array<VeniceGl::Vec, 6>& own) {
+    if (plane < 6) return plane & 1 ? c[3] - c[plane >> 1] : c[3] + c[plane >> 1];
+    const VeniceGl::Vec& p = own[plane - 6];
+    return p[0] * eye[0] + p[1] * eye[1] + p[2] * eye[2] + p[3] * eye[3];
+}
+
+}  // namespace
+
 VeniceGl::Vertex VeniceGl::transform(const Vec& object) {
     Vertex v;
     const Matrix& m = matrices_[1].back();
     v.eye = times(m, object);
     v.clip = times(matrices_[0].back(), v.eye);
+    for (u32 planes = 0x3F | s_.clip_enabled << 6; planes; planes &= planes - 1) {
+        const unsigned p = static_cast<unsigned>(std::countr_zero(planes));
+        if (inside(p, v.clip, v.eye, s_.clip_planes) < 0) v.outside |= 1u << p;
+    }
+    if (!v.outside) to_window(v);
     const bool generated = s_.generators[0].on || s_.generators[1].on || s_.generators[2].on || s_.generators[3].on;
     std::array<float, 3> n{};
     if (s_.lighting || generated) n = eye_normal();
@@ -578,7 +594,7 @@ void VeniceGl::vertex(float x, float y, float z, float w) {
     const Vertex v = transform({x, y, z, w});
     const unsigned n = count_++;
     switch (primitive_) {
-        case 0: point(v); return;
+        case 0: if (!v.outside) point(v); return;
         case 1:
             if (n & 1) stipple_at_ = 0, line(kept_[0], v), kept_.clear();
             else kept_.assign(1, v);
@@ -631,13 +647,6 @@ void VeniceGl::end() {
 
 namespace {
 
-// How far inside a clipping plane a point is: six of the view volume, then the program's own.
-float inside(unsigned plane, const VeniceGl::Vec& c, const VeniceGl::Vec& eye, const std::array<VeniceGl::Vec, 6>& own) {
-    if (plane < 6) return plane & 1 ? c[3] - c[plane >> 1] : c[3] + c[plane >> 1];
-    const VeniceGl::Vec& p = own[plane - 6];
-    return p[0] * eye[0] + p[1] * eye[1] + p[2] * eye[2] + p[3] * eye[3];
-}
-
 template <typename V>
 V between(const V& a, const V& b, float t) {
     V r = a;
@@ -654,29 +663,36 @@ V between(const V& a, const V& b, float t) {
 }  // namespace
 
 void VeniceGl::polygon(const Vertex* v, unsigned n, u32 edges, const Vertex& flat) {
-    std::vector<Vertex> in(v, v + n), out;
+    u32 outside = 0, everywhere = ~0u;
+    for (unsigned i = 0; i < n; ++i) outside |= v[i].outside, everywhere &= v[i].outside;
+    if (everywhere) return;
+    std::array<Vertex, 4> few;
+    std::vector<Vertex> many, out;
+    if (n > few.size() || outside) many.assign(v, v + n);
+    else std::copy_n(v, n, few.begin());
+    std::span<Vertex> in = many.empty() ? std::span(few).first(n) : std::span(many);
     if (!s_.smooth) for (Vertex& x : in) x.color = flat.color, x.back = flat.back;
-    std::vector<bool> edge(n), edge_out;
-    for (unsigned i = 0; i < n; ++i) edge[i] = i > 31 || (edges >> i & 1);  // from this vertex to the next
-    const u32 planes = 0x3F | s_.clip_enabled << 6;
-    for (unsigned p = 0; p < 12; ++p) {
-        if (!(planes >> p & 1)) continue;
-        bool cut = false;
-        for (const Vertex& x : in) cut |= inside(p, x.clip, x.eye, s_.clip_planes) < 0;
-        if (!cut) continue;
+    std::vector<bool> edge, edge_out;
+    if (outside || edges == ~0u) for (unsigned i = 0; i < n; ++i) edge.push_back(i > 31 || (edges >> i & 1));  // from this vertex to the next
+    const auto drawn = [&](std::size_t i) { return edge.empty() ? (edges >> i & 1) != 0 : static_cast<bool>(edge[i]); };
+    for (unsigned p = 0; p < 12 && outside; ++p) {
+        if (!(outside >> p & 1)) continue;
         out.clear();
         edge_out.clear();
-        for (std::size_t i = 0; i < in.size(); ++i) {
-            const std::size_t j = i + 1 == in.size() ? 0 : i + 1;
-            const float a = inside(p, in[i].clip, in[i].eye, s_.clip_planes), b = inside(p, in[j].clip, in[j].eye, s_.clip_planes);
-            if (a >= 0) out.push_back(in[i]), edge_out.push_back(edge[i]);
-            if ((a >= 0) != (b >= 0)) out.push_back(between(in[i], in[j], a / (a - b))), edge_out.push_back(a < 0 && edge[i]);
+        for (std::size_t i = 0; i < many.size(); ++i) {
+            const std::size_t j = i + 1 == many.size() ? 0 : i + 1;
+            const float a = inside(p, many[i].clip, many[i].eye, s_.clip_planes), b = inside(p, many[j].clip, many[j].eye, s_.clip_planes);
+            if (a >= 0) out.push_back(many[i]), edge_out.push_back(edge[i]);
+            if ((a >= 0) != (b >= 0)) out.push_back(between(many[i], many[j], a / (a - b))), edge_out.push_back(a < 0 && edge[i]);
         }
-        in.swap(out);
+        many.swap(out);
         edge.swap(edge_out);
-        if (in.size() < 3) return;
+        if (many.size() < 3) return;
     }
-    for (Vertex& x : in) to_window(x);
+    if (outside) {
+        in = many;
+        for (Vertex& x : in) to_window(x);
+    }
     float area = 0;
     for (std::size_t i = 0; i < in.size(); ++i) {
         const Vertex &a = in[i], &b = in[i + 1 == in.size() ? 0 : i + 1];
@@ -688,12 +704,12 @@ void VeniceGl::polygon(const Vertex* v, unsigned n, u32 edges, const Vertex& fla
     if (back && s_.two_sided) for (Vertex& x : in) x.color = x.back;
     const u32 mode = s_.polygon_mode[back];
     if (mode == 0x1B00) {
-        for (std::size_t i = 0; i < in.size(); ++i) if (edge[i]) point(in[i]);
+        for (std::size_t i = 0; i < in.size(); ++i) if (drawn(i)) point(in[i]);
         return;
     }
     if (mode == 0x1B01) {
         stipple_at_ = 0;
-        for (std::size_t i = 0; i < in.size(); ++i) if (edge[i]) segment(in[i], in[i + 1 == in.size() ? 0 : i + 1]);
+        for (std::size_t i = 0; i < in.size(); ++i) if (drawn(i)) segment(in[i], in[i + 1 == in.size() ? 0 : i + 1]);
         return;
     }
     float offset = 0;
@@ -724,10 +740,7 @@ void VeniceGl::line(Vertex a, Vertex b) {
     segment(a, b);
 }
 
-void VeniceGl::point(Vertex v) {
-    const u32 planes = 0x3F | s_.clip_enabled << 6;
-    for (unsigned p = 0; p < 12; ++p) if ((planes >> p & 1) && inside(p, v.clip, v.eye, s_.clip_planes) < 0) return;
-    to_window(v);
+void VeniceGl::point(const Vertex& v) {
     target_changed();
     const int size = std::max(1, static_cast<int>(s_.point_size + 0.5f));
     const int x = static_cast<int>(std::floor(v.x - (size - 1) * 0.5f)), y = static_cast<int>(std::floor(v.y - (size - 1) * 0.5f));
@@ -800,8 +813,15 @@ void VeniceGl::triangle(const Vertex& a, const Vertex& b0, const Vertex& c0, flo
     for (int y = y1; y < y2; ++y) {
         s64 wa = ea.at, wb = eb.at, wc = ec.at;
         const u32 pattern = s_.stipple_polygons ? s_.polygon_pattern[y & 31] : ~0u;
-        for (int x = x1; x < x2; ++x, wa += ea.dx, wb += eb.dx, wc += ec.dx) {
-            if ((wa | wb | wc) < 0) continue;
+        // The part of the row that is inside all three edges
+        s64 from = 0, to = x2 - x1;
+        for (const Edge& e : {ea, eb, ec}) {
+            if (e.dx > 0) { if (e.at < 0) from = std::max(from, (-e.at + e.dx - 1) / e.dx); }
+            else if (e.at < 0) to = 0;
+            else if (e.dx < 0) to = std::min(to, e.at / -e.dx + 1);
+        }
+        wa += from * ea.dx, wb += from * eb.dx, wc += from * ec.dx;
+        for (int x = x1 + static_cast<int>(from); x < x1 + static_cast<int>(to); ++x, wa += ea.dx, wb += eb.dx, wc += ec.dx) {
             if (!(pattern >> (31 - (x & 31)) & 1)) continue;
             const float u = static_cast<float>(wb) * scale, v = static_cast<float>(wc) * scale;
             const float z = a.z + (b->z - a.z) * u + (c->z - a.z) * v + offset;
@@ -909,8 +929,7 @@ void VeniceGl::clear(u32 mask) {
 
 void VeniceGl::raster_position(const Vec& object) {
     Vertex v = transform(object);
-    s_.raster_valid = true;
-    for (unsigned p = 0; p < 12; ++p) if (((0x3F | s_.clip_enabled << 6) >> p & 1) && inside(p, v.clip, v.eye, s_.clip_planes) < 0) s_.raster_valid = false;
+    s_.raster_valid = !v.outside;
     to_window(v);
     s_.raster = {v.x, v.y, v.z, v.clip[3]};
     s_.raster_color = s_.color;
