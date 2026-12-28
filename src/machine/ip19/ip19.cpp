@@ -152,6 +152,7 @@ Machine::Machine(const Config& config)
     cpu_.set_jit(config_.jit);
     controller_timer_.schedule_in(static_cast<u64>(kCpuHz / 10));
     serial_timer_.schedule_in(static_cast<u64>(kCpuHz / 1000));
+    if (!config_.board_rom.empty()) venice_.set_rom(config_.board_rom);
     if (config_.graphics) venice_.power_on();
 }
 

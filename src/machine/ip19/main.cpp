@@ -6,6 +6,7 @@
 //           [--net]     (Ethernet behind a NAT on the host: the machine is 10.0.2.15, the host 10.0.2.2)
 //           [--forward HOSTPORT:PORT]   (a TCP port of the host leads to the machine; repeatable)
 //           [--graphics [--picture FILE]]   (a RealityEngine2 on the IO4; its picture at the end, as PPM)
+//           [--board-rom FILE]   (the graphics board's own ROM, GE10prom.u; the IO4 PROM of IRIX 5.3 needs it)
 //           [--window]   (shows the picture and takes keyboard and mouse; needs --graphics)
 //           [--at SECONDS ACTION]   (repeatable, in order, by the machine's clock. Actions: "type TEXT",
 //                                    "move RIGHT DOWN", "press N", "release N", "click N" (0 left, 1 middle, 2 right),
@@ -127,6 +128,7 @@ int main(int argc, char** argv) try {
         else if (a == "--stdin") typing = true;
         else if (a == "--net") net = true;
         else if (a == "--graphics") config.graphics = true;
+        else if (a == "--board-rom") config.board_rom = load(next());
         else if (a == "--picture") picture = next();
         else if (a == "--window") window_wanted = true;
         else if (a == "--at") {

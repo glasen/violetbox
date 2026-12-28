@@ -443,7 +443,7 @@ void VeniceRaster::compose(std::vector<u32>& out) const {
     if (arrow_registers_[0] & 0x40)
         for (int y = 0; y < 64; ++y)
             for (int x = 0; x < 64; ++x) {
-                const int px = (arrow_registers_[2] << 8 | arrow_registers_[1]) + x, py = (arrow_registers_[4] << 8 | arrow_registers_[3]) + y;
+                const int px = (arrow_registers_[2] << 8 | arrow_registers_[1]) - arrow_first_pixel + x, py = (arrow_registers_[4] << 8 | arrow_registers_[3]) + y;
                 if (px < 0 || py < 0 || px >= kW || py >= kH || !(arrow_[static_cast<u32>(y * 8 + x / 8)] << (x & 7) & 0x80)) continue;
                 out[static_cast<u32>(py * kW + px)] = 0xFF0000;
             }

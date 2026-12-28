@@ -40,6 +40,7 @@ struct Config {
     };
     std::vector<Drive> drives;
     bool graphics = false;      // a RealityEngine2 on the IO4
+    std::vector<u8> board_rom;  // its ROM; empty: a plain one
     net::NetBackend* network = nullptr;  // null: no cable
 };
 

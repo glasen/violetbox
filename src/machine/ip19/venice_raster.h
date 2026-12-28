@@ -26,6 +26,7 @@ public:
     void end_text_screen() { text_screen_ = false; arrow_registers_[0] = 0; }
     // The IO4 PROM's cursor is in a chip of its own (like a Bt431): address low, high, shape, registers.
     void arrow_register(unsigned which, u8 value);
+    int arrow_first_pixel = 0;
     bool text_screen_command(u32 cmd, std::span<const u32> words);
     // Data for the last command that wants some: through command 1C0, or by DMA.
     void data(std::span<const u32> words);

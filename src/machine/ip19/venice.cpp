@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <stdexcept>
 #include <utility>
 
 namespace sg::ip19 {
@@ -21,7 +22,15 @@ constexpr u32 kDisplayChain = 4, kDisplayId = 0x01808057;
 // The board's ROM holds a table of programs for its engines and logic chips, which the IO4 PROM loads. Ours has only
 // empty ones, as nothing here runs them: mark, size, checksum, protocol, table's address in the IO4 PROM's memory.
 // One entry is a video format, of which we need just the size of the picture.
-const std::vector<u8>& board_rom() {
+// The sum of all bytes after the header
+void seal(std::vector<u8>& rom) {
+    u32 sum = 0;
+    for (std::size_t i = 0x10; i < rom.size(); ++i) sum += rom[i];
+    for (u32 i = 0; i < 4; ++i) rom[8 + i] = static_cast<u8>(sum >> (24 - 8 * i));
+}
+
+// A ROM of our own with nothing in it but a video format: enough for the IO4 PROM of IRIX 6.5.
+const std::vector<u8>& plain_rom() {
     static const std::vector<u8> rom = [] {
         constexpr u32 kSize = 0x2000, kPrograms = 24, kAt = 0x81700000, kVideoFormat = 20, kFormat = 0x100;
         std::array<u32, kSize / 4> words{0x11EE, kSize, 0, 0xD};
@@ -33,15 +42,24 @@ const std::vector<u8>& board_rom() {
         std::vector<u8> bytes;
         const auto put = [&](u32 w) { for (int shift = 24; shift >= 0; shift -= 8) bytes.push_back(static_cast<u8>(w >> shift)); };
         for (const u32 w : words) put(w);
-        u32 sum = 0;
-        for (u32 i = 0x10; i < kSize; ++i) sum += bytes[i];
-        for (u32 i = 0; i < 4; ++i) bytes[8 + i] = static_cast<u8>(sum >> (24 - 8 * i));
+        seal(bytes);
         return bytes;
     }();
     return rom;
 }
 
 }  // namespace
+
+// SGI's file is shorter than the ROM it names and has no checksum yet.
+void Venice::set_rom(std::vector<u8> rom) {
+    if (rom.size() < 0x20 || rom[2] != 0x11 || rom[3] != 0xEE) throw std::runtime_error("this is not a ROM of the graphics board");
+    const u32 size = static_cast<u32>(rom[4]) << 24 | static_cast<u32>(rom[5]) << 16 | static_cast<u32>(rom[6]) << 8 | rom[7];
+    if (size > 0x80000) throw std::runtime_error("the ROM of the graphics board is too large");
+    rom.resize(size);
+    seal(rom);
+    rom_ = std::move(rom);
+    raster_.arrow_first_pixel = kFirstPixel;  // (its video format has the blank start of a line, the plain one has not)
+}
 
 // The number of words of the commands that programs send; 0 for the others.
 static u32 words_wanted(u32 cmd) {
@@ -397,7 +415,8 @@ bool Venice::window_read(u32 off, unsigned size, u64& v) {
     if (off < 0x10000) return read(off, size, v);
     const auto it = regs_.find(off);
     v = it == regs_.end() ? 0 : it->second;
-    if (off >= kRom && off / 8 - kRom / 8 < board_rom().size()) v = board_rom()[(off - kRom) / 8];
+    const std::vector<u8>& rom = rom_.empty() ? plain_rom() : rom_;
+    if (off >= kRom && off / 8 - kRom / 8 < rom.size()) v = rom[(off - kRom) / 8];
     if (off == kVideo + 0xA630 * 8) v = 0xF;  // the display board's four programmable chips are loaded
     if (off == kVideo + 0xA430 * 8) v = 0x8;  // and the fifth
     if (off == kVideo + 0xA130 * 8) v = 0x0;  // four raster memory boards (a bit is 0 for each)

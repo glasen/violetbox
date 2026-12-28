@@ -23,6 +23,9 @@ public:
     Venice(Scheduler& scheduler, double cpu_hz, Bus& bus, const std::vector<u8>& map_ram, std::function<void(u32)> interrupt);
     void power_on() { retrace_timer_.schedule_in(frame_); }
 
+    // The board's own ROM: SGI's GE10prom.u. Without it there is a plain one, which the IO4 PROM of IRIX 5.3 cannot use.
+    void set_rom(std::vector<u8> rom);
+
     // A word for the command FIFO. `at`: the offset in the FIFO's window, which names the command.
     void fifo_write(u32 at, u32 v);
 
@@ -38,6 +41,7 @@ public:
     std::function<void(const std::string&)> on_trace;
 
 private:
+    std::vector<u8> rom_;
     void trace(const char* what, u32 off, unsigned size, u64 v);
     void retrace();
     void command(u32 cmd, const std::vector<u32>& words);

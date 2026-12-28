@@ -491,6 +491,33 @@ TEST(ip19_venice_prom_screen) {
     CHECK_EQ(out[5 * 1280 + 300], 0xFF0000u);
 }
 
+// A ROM from a file: filled up to the size it names, with the sum it lacks; the arrow then counts the blank start of a line too.
+TEST(ip19_venice_rom_file) {
+    Board b{false};
+    std::vector<u8> rom(0x20);
+    rom[2] = 0x11, rom[3] = 0xEE, rom[6] = 0x01, rom[0x10] = 200, rom[0x1F] = 100;
+    b.venice.set_rom(rom);
+    const auto byte = [&](u32 at) {
+        u64 v = 0;
+        b.venice.window_read((b.reg(0x8000) & 0xFFFFFF) * 8 + at * 8, 8, v);
+        return static_cast<u32>(v);
+    };
+    CHECK_EQ(byte(3), 0xEEu);
+    CHECK_EQ(byte(10) << 8 | byte(11), 300u);
+    CHECK_EQ(byte(0xFF), 0u);
+    const auto arrow = [&](u32 reg, u32 v) { b.venice.window_write(0x856000 + 8 * reg, 4, v * 0x101); };
+    arrow(0, 0), arrow(1, 0), arrow(2, 0x80);
+    arrow(0, 0), arrow(1, 0);
+    for (const u32 v : {0x48u, 0x54u, 1u, 5u, 0u}) arrow(3, v);  // 340, 5
+    std::vector<u32> screen;
+    b.venice.raster().compose(screen);
+    CHECK((screen[5 * 1280 + 10] & 0xFFFFFF) != 0);
+    CHECK_EQ(screen[5 * 1280 + 340] & 0xFFFFFF, 0u);
+    bool refused = false;
+    try { b.venice.set_rom(std::vector<u8>(0x100)); } catch (const std::runtime_error&) { refused = true; }
+    CHECK(refused);
+}
+
 TEST(ip19_venice_switches_contexts) {
     Board b;
     b.program();
