@@ -8,6 +8,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -17,7 +18,7 @@ namespace sg::ip19 {
 
 // One level of a texture in the board's texture memory.
 struct VeniceTexels {
-    int width = 0, height = 0;
+    int width = 0, height = 0, depth = 1;
     std::vector<u32> texels;  // R in the low byte, then G, B, A
 };
 
@@ -39,6 +40,7 @@ class VeniceGl {
 public:
     using Vec = std::array<float, 4>;
     using Matrix = std::array<float, 16>;  // by columns, as GL has them
+    static constexpr Matrix kIdentity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
 
     VeniceGl(VenicePlanes& planes, std::function<void(std::span<const u32>)> answer);
 
@@ -48,6 +50,11 @@ public:
     bool data(std::span<const u32> words);
     // The window: its lower left corner from the screen's lower left, its size, its ID.
     void set_window(int x, int y, int w, int h, u32 id);
+    // Takes a texture in the board's own form, when the driver wants it back.
+    std::function<void(std::span<const u32>)> on_texels;
+    bool has_window() const { return window_w_ > 0; }
+    // The pixels of a box of the window, from its lower left, in the form that command 114 has set.
+    std::vector<u32> read_pixels(u32 width, u32 height, int x, int y) const;
 
 private:
     struct Vertex {
@@ -115,6 +122,37 @@ private:
         u32 matrix_mode = 2;  // 1 projection, 2 modelview, 3 texture
     };
 
+    // How a program's image lies in the words that arrive
+    struct Image {
+        u32 width = 0, height = 0, type = 0, format = 2;
+        std::array<u32, 4> at{}, size{};  // the bits of R, G, B, A in a pixel; size 0: not there
+        u32 pixel = 0;                    // bits from one pixel to the next
+        // Bits from row to row, when the image has this many words in all
+        std::size_t row(u32 words) const {
+            const std::size_t tight = std::size_t{width} * pixel;
+            return (tight * height + 31) / 32 >= words || height == 0 ? tight : std::size_t{words} / height * 32;
+        }
+        Vec operator()(std::span<const u32> words, std::size_t bit) const;
+    };
+    static Image described(u32 width, u32 height, u32 type, bool reversed, u32 sizes, u32 steps);
+    static Image named(u32 width, u32 height, u32 format, u32 type);
+    bool pixel_command(u32 cmd, std::span<const u32> words);
+    void draw_pixels();
+    void copy_pixels(int width, int height, int x, int y);
+    void copy_texture(std::span<const u32> words);
+    static std::vector<u32> texels_out(const VeniceTexels& image, u32 format);
+    void texels_in();
+    template <typename F>
+    void spread(int width, int height, F&& draw);
+    void draw_value(int x, int y, u32 format, const Vec& c);
+    void write_stencil(int x, int y, u32 value);
+    std::optional<std::size_t> place_of(int x, int y) const;
+    const std::vector<u32>& read_plane() const;
+    Vec fetch(int x, int y, u32 format) const;
+    Vec transferred(Vec c) const;
+    float transferred_index(float index, bool stencil) const;
+    Vec from_index(float index) const;
+
     Matrix& matrix();
     void restore(u32 groups, const State& old);
     void multiply(const Matrix& m);
@@ -140,8 +178,8 @@ private:
     void load_texture();
     void generate(Vertex& v, const Vec& object, const std::array<float, 3>& normal);
     std::array<float, 3> eye_normal();
-    void texture(float s, float t, float rho, float* color) const;
-    Vec sample(const VeniceTexels& image, float s, float t, bool linear) const;
+    void texture(const std::array<float, 3>& at, float rho, float* color) const;
+    Vec sample(const VeniceTexels& image, const std::array<float, 3>& at, bool linear) const;
     void light_parameter(std::span<const u32> w, bool integers);
     void material_parameter(std::span<const u32> w, bool integers);
     void limits_changed();
@@ -156,7 +194,7 @@ private:
     std::function<void(std::span<const u32>)> answer_;
     State s_;
     std::vector<std::pair<u32, State>> saved_;
-    std::array<std::vector<Matrix>, 3> matrices_;
+    std::array<std::vector<Matrix>, 4> matrices_;  // projection, modelview, texture, colour
     std::array<float, 9> normal_matrix_{};
     bool normal_stale_ = true;
 
@@ -166,6 +204,7 @@ private:
     std::array<std::vector<u32>*, 2> targets_{};
     unsigned target_count_ = 0;
     bool indexed() const { return planes_.indexed[window_id_ & 0xFF]; }
+    bool textured() const { return texture_.on && !indexed() && !texture_.images.empty(); }
 
     int primitive_ = -1;
     unsigned count_ = 0;
@@ -176,17 +215,32 @@ private:
     struct Texture {
         bool on = false, levels = false, mag_linear = false, alpha_kept = false;
         u32 min_filter = 0, environment = 8;
-        std::array<bool, 2> clamp{};
+        std::array<bool, 3> clamp{};
         std::vector<std::shared_ptr<const VeniceTexels>> images;
         Vec color{};  // for the environment
     } texture_;
     std::vector<u32> load_, loading_;  // a load command and its data so far
 
-    enum class Wants { Nothing, Bitmap, Stipple, Texture } wants_ = Wants::Nothing;
+    enum class Wants { Nothing, Bitmap, Stipple, Texture, Texels, Pixels } wants_ = Wants::Nothing;
     std::array<float, 4> tile_{};  // a bitmap's piece: width, height, offsets from the raster position
     int row_words_ = 1;
     u32 row_skip_ = 0;
     u32 error_ = 0;
+
+    std::array<u32, 16> settings_{};  // of command 114
+    struct {
+        Vec scale{1, 1, 1, 1}, bias{};
+        float depth_scale = 1, depth_bias = 0, shift = 0, offset = 0;
+        Vec matrix_scale{1, 1, 1, 1}, matrix_bias{};  // after the colour matrix
+        bool map_color = false, map_stencil = false;
+    } transfer_;
+    std::array<std::vector<float>, 10> maps_{};  // in the order of GL's names, from I_TO_I to A_TO_A
+    std::size_t map_ = 0, map_at_ = 0;
+    std::array<float, 2> zoom_{1, 1};
+    u32 read_buffer_ = 0x404;
+    Image image_;  // being drawn
+    u32 waiting_words_ = 0;
+    std::vector<u32> pixels_;
 };
 
 }  // namespace sg::ip19

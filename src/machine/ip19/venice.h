@@ -66,6 +66,7 @@ private:
     void add_context();
     void save_context();
     void load_context(u32 number);
+    void feed(std::span<const u32> words);
     std::vector<std::unique_ptr<Context>> contexts_;
     u32 context_ = 0;
     bool resuming_ = false, flushed_ = false;
@@ -80,6 +81,7 @@ private:
     bool mail_out_ = false;
     std::array<u32, 0x400> params_{};  // the last first word of each command
     u32 scanned_ = 0, scan_data_ = 0;  // the test port: bits shifted in this scan, the last ones out
+    u32 feed_ = 0, feed_words_ = 0;  // the program's memory for many pixels
     u32 sequence_ = 0;  // becomes visible at the next retrace
 };
 

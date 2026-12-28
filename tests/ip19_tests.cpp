@@ -562,6 +562,67 @@ TEST(ip19_venice_gl_display_list) {
     CHECK_EQ(b.pixel(20, 20), 0xFF0000u);
 }
 
+TEST(ip19_venice_gl_pixels) {
+    Board b;
+    b.program();
+    const auto words = [&](u32 n) {
+        std::vector<u32> out;
+        for (u32 i = 0; i < n; ++i) out.push_back(b.word(0x62004 + 4 * i));
+        return out;
+    };
+    // Three by two pixels of RGB, a byte each and without gaps, from the lower left; zoomed
+    b.send(0x1F2, {0, 0});
+    b.send(0x035, {0, 0, 64, 32});
+    b.send(0x074, {Board::f(-1), Board::f(-1), 0});
+    b.send(0x1D4, {Board::f(2), Board::f(3)});
+    b.send(0x114, {0xB, 3});
+    b.send(0x114, {0xC, 2});
+    const auto draw = [&] {
+        b.send(0x028, {3, 2, 0, 0, 3, 0, 0, 0xF00FFFF, 0x18, 0x18, 0, 0, 5, 1, 2, 0});
+        // In two bursts, as the library sends long ones
+        b.venice.fifo_write(0x1C0 << 5, 5);
+        for (const u32 w : {0xFF000000u, 0xFF000000u}) b.venice.fifo_write(0, w);
+        b.venice.fifo_write(0xFF << 5, 0);
+        for (const u32 w : {0xFFFFFFFFu, 0x80402010u, 0x20300000u}) b.venice.fifo_write(0, w);
+        b.venice.fifo_write(0xFF << 5, 0);
+    };
+    draw();
+    CHECK_EQ(b.pixel(0, 0), 0xFF0000u);
+    CHECK_EQ(b.pixel(3, 2), 0x00FF00u);
+    CHECK_EQ(b.pixel(5, 0), 0x0000FFu);
+    CHECK_EQ(b.pixel(0, 3), 0xFFFFFFu);
+    CHECK_EQ(b.pixel(3, 5), 0x804020u);
+    CHECK_EQ(b.pixel(4, 3), 0x102030u);
+    CHECK_EQ(b.pixel(6, 0), 0u);
+    // Read as RGB bytes: rows are filled up to whole words
+    b.send(0x114, {0xD, 3});
+    b.send(0x114, {0xE, 2});
+    b.send(0x086, {3, 1, 2, 3, 0, 2});
+    CHECK(words(3) == (Pixels{0x80402080, 0x40201020, 0x30000000}));
+    // As luminance, in floating point: the sum, at most 1
+    b.send(0x114, {0xD, 4});
+    b.send(0x114, {0xE, 9});
+    b.send(0x0E1, {2, 1, 5, 2, 4, 0, 0, 1});
+    CHECK(words(2) == (Pixels{Board::f(1), 0}));
+    // Copied with red halved and green raised
+    b.send(0x1D4, {Board::f(1), Board::f(1)});
+    b.send(0x074, {Board::f(0), Board::f(0), 0});
+    b.send(0x094, {1, Board::f(0.5f)});
+    b.send(0x094, {4, Board::f(0.2f)});
+    b.send(0x122, {1, 1, 0, 0, 0, 0, 0, 0});
+    CHECK_EQ(b.pixel(32, 16), 0x803300u);
+    b.send(0x094, {1, Board::f(1)});
+    b.send(0x094, {4, 0});
+    // Many pixels go to an address of the program's; the driver hears how much was left
+    b.send(0x358, {0, 0x70000, 8});
+    b.send(0x114, {0xD, 2});
+    b.send(0x114, {0xE, 2});
+    b.send(0x086, {2, 2, 0, 2, 1, 1});
+    CHECK_EQ(b.word(0x70000), 0xFF0000FFu);
+    CHECK_EQ(b.word(0x70008), 0xFFFFFFFFu);
+    CHECK_EQ(b.word(0x70010), 0u);
+}
+
 TEST(ip19_venice_gl_texture) {
     Board b;
     b.program();
@@ -574,7 +635,7 @@ TEST(ip19_venice_gl_texture) {
     std::vector<u32> load(39);
     load[2] = 0x100000, load[3] = 0x24, load[5] = 3, load[6] = load[7] = 2, load[8] = 1;
     for (u32 i = 14; i < 18; ++i) load[i] = Board::f(1);
-    load[29] = 0x80808;
+    load[23] = 3, load[25] = 2, load[29] = load[30] = 0x80808, load[35] = 3;
     variable(0x139, load);
     b.data({0xFF000000, 0xFF000000, 0xFFFFFFFF});
     b.send(0x126, {9, Board::f(1), Board::f(1), 4, 0x11, 0, 0, 0, 0x60, 0x100024, 8, 1});

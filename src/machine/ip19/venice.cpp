@@ -26,15 +26,18 @@ static u32 words_wanted(u32 cmd) {
         case 0x0B1: case 0x109: case 0x1F0: case 0x070: case 0x14C: case 0x18C: case 0x0F1: case 0x031: case 0x009: case 0x1D2: case 0x1B1:
         case 0x171: case 0x1C9: case 0x133: case 0x1F6: case 0x131: case 0x0B6: case 0x0B3: case 0x192: case 0x1F9: case 0x0CC: return 1;
         case 0x001: case 0x041: case 0x005: case 0x045: case 0x1B2: case 0x1F2: case 0x0B2: case 0x172: case 0x057: case 0x072:
-        case 0x0D7: case 0x156: case 0x097: case 0x032: case 0x015: return 2;
+        case 0x0D7: case 0x156: case 0x097: case 0x032: case 0x015: case 0x114: case 0x1D4: case 0x094: return 2;
         case 0x002: case 0x042: case 0x0FC: case 0x034: case 0x03E: case 0x0DB: case 0x07E: case 0x0BE: case 0x0F4: case 0x07C:
-        case 0x0FE: case 0x03C: case 0x0BC: case 0x019: case 0x074: case 0x0B4: case 0x0DA: case 0x11B: case 0x13C: case 0x134: return 3;
+        case 0x0FE: case 0x03C: case 0x0BC: case 0x019: case 0x074: case 0x0B4: case 0x0DA: case 0x11B: case 0x13C: case 0x134: case 0x1B4: case 0x358: case 0x398: return 3;
         case 0x048: case 0x088: case 0x0BD: case 0x0FD: case 0x0B5: case 0x03D: case 0x075: case 0x0F5: case 0x07D: case 0x05C:
         case 0x09C: case 0x1DC: case 0x0DD: case 0x135: case 0x13D: case 0x1F5: case 0x035: case 0x09D: case 0x17D: case 0x1BD: return 4;
-        case 0x01E: case 0x05E: case 0x09E: case 0x0DE: case 0x137: case 0x19E: return 5;
-        case 0x19F: case 0x1DF: case 0x01F: case 0x05F: return 6;
+        case 0x01E: case 0x05E: case 0x09E: case 0x0DE: case 0x137: case 0x19E: case 0x077: return 5;
+        case 0x19F: case 0x1DF: case 0x01F: case 0x05F: case 0x086: return 6;
+        case 0x0E1: case 0x122: return 8;
         case 0x126: return 12;
-        case 0x168: case 0x1A8: return 16;
+        case 0x168: case 0x1A8: case 0x028: return 16;
+        case 0x12C: return 19;
+        case 0x138: return 26;
         case 0x12E: return 30;
         default: return 0;
     }
@@ -52,7 +55,16 @@ void Venice::add_context() {
         store(context->return_area + 4, {values.begin(), values.end()});
         store(context->return_area, {1});
     });
+    context->gl->on_texels = [this](std::span<const u32> texels) { feed(texels); };
     context_ = static_cast<u32>(contexts_.size() - 1);
+}
+
+void Venice::feed(std::span<const u32> words) {
+    words = words.first(std::min<std::size_t>(words.size(), feed_words_));
+    if (words.empty()) return;
+    store(feed_, {words.begin(), words.end()});
+    feed_ += static_cast<u32>(words.size()) * 4;
+    feed_words_ -= static_cast<u32>(words.size());
 }
 
 void Venice::retrace() {
@@ -149,7 +161,8 @@ void Venice::fifo_write(u32 at, u32 v) {
         return;
     }
     flushed_ = cmd == 0xFF;
-    if (flushed_ && cmd_ && words_.size() < words_wanted(cmd_)) return;
+    const u32 whole = cmd_ == 0x1C0 && !words_.empty() ? 1 + words_[0] : words_wanted(cmd_);  // (long images come in several bursts)
+    if (flushed_ && cmd_ && words_.size() < whole) return;
     if (cmd == 0 && !(at & 0x8000)) {
         // After the last word of a command, the next one is a command's number: display lists consist of these.
         const bool image = in_list_ && cmd_ == 0x1C0;
@@ -248,10 +261,27 @@ void Venice::command(u32 cmd, const std::vector<u32>& words) {
             contexts_[context_]->fcg_area = params_[0x3C2];
             break;
         case 0x380: resuming_ = true; break;  // the last command of a switch
-        case 0x086:
+        case 0x086: case 0x0E1: {
             if (words.size() < 4) break;
-            store(contexts_[context_]->return_area + 4, raster_.read_back(words));
-            store(contexts_[context_]->return_area, {1});
+            const Context& c = *contexts_[context_];
+            auto pixels = c.gl->has_window() ? c.gl->read_pixels(words[0], words[1], static_cast<s32>(words[2]), static_cast<s32>(words[3])) : raster_.read_back(words);
+            if (feed_words_) {  // many go directly to the program's memory
+                feed(pixels);
+                break;
+            }
+            store(c.return_area + 4, pixels);
+            store(c.return_area, {1});
+            break;
+        }
+        case 0x358:  // where answers go until 398: address and words
+            if (words.size() < 3) break;
+            feed_ = words[1];
+            feed_words_ = words[2];
+            break;
+        case 0x398:  // the driver wants to hear how many words were not needed
+            if (words.size() < 3) break;
+            mail_.push_back({words[0], {words[1], words[2], std::exchange(feed_words_, 0)}});
+            notify();
             break;
         case 0x3AF:
             if (words.size() < 4) break;
