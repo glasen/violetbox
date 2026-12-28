@@ -93,8 +93,8 @@ Violetbox is under active development. What works today:
   holds.
 - **Onyx (IP19):** with `--machine onyx`, one, two or four R4400 at 150 MHz, 128 MB and
   RealityEngine² graphics. IRIX 6.5.22 and 5.3 run to the desktop, with
-  keyboard, mouse, SCSI disk and CD-ROM and networking. OpenGL and IRIS GL programs draw through
-  the board, textures and multisampling included. Still missing: sound. See [The Onyx](#the-onyx).
+  keyboard, mouse, SCSI disk and CD-ROM and networking, 5.3 also with sound. OpenGL and IRIS GL programs draw through
+  the board, textures and multisampling included. See [The Onyx](#the-onyx).
 - **CPU:** the full R4000/R4400 and R4600 (MIPS III) and R5000 (MIPS IV)
   integer and floating-point instruction sets, TLB, exceptions, 32/64-bit
   addressing and cache tag operations, with or without a secondary cache.
@@ -264,6 +264,15 @@ PROM is back, use *Machine > Power Off Now*.
 It has one processor unless told otherwise (`--cpu 2x`, `--cpu 4x`, or
 *Processors* in the settings). While two or more have work, each runs on its
 own thread of the host; otherwise they take turns on one.
+
+It has the *Audio/Serial Option*, a sound board like the Indy's (without its
+serial ports). IRIX's driver for it was on a CD of its own, "Audio/Serial
+Option"; the IRIX 6.5.22 discs have only an update to it. For IRIX 5.3 the whole driver
+is in SGI's patch 1342, but `inst` refuses the patch without that CD. By
+hand: put the patch's `kdsp_a2.o` for IP19 into `/usr/cpu/sysgen/IP19boot`,
+replace `dcsoRND` with `cso` in `/var/sysgen/master.d/kdsp_a2`, write the line
+`VECTOR: module=kdsp_a2` into `/var/sysgen/system/audio.sm`, run `autoconfig
+-f`, shut down with `init 0` and start again.
 
 ### The window
 

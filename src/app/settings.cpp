@@ -226,7 +226,7 @@ std::vector<std::string> configuration_notes(const Settings& s) {
     const CpuModel* cpu = find_cpu_model(s.cpu);
     char text[160];
     if (!platform.board) {
-        notes.push_back("IRIX 6.5 runs, up to 6.5.22, and IRIX 5.3 with SGI's patches for the Onyx. No sound yet.");
+        notes.push_back("IRIX 6.5 runs, up to 6.5.22, and IRIX 5.3 with SGI's patches for the Onyx. Sound needs the driver of the Audio/Serial Option.");
     } else if (platform.board == ip22::Board::Indigo2R10000) {
         notes.push_back("IRIX 6.5 runs, up to 6.5.22, the last release for this machine.");
     } else if (platform.board == ip22::Board::Indigo2 && !platform.headless) {

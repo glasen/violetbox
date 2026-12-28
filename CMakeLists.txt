@@ -67,6 +67,7 @@ add_library(sg_emu STATIC
   src/devices/wd33c93.cpp
   src/devices/wd95a.cpp
   src/devices/z85230.cpp
+  src/machine/ip19/audio_board.cpp
   src/machine/ip19/enet.cpp
   src/machine/ip19/ip19.cpp
   src/machine/ip19/s1.cpp

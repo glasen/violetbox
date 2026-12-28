@@ -17,6 +17,7 @@
 #include "core/types.h"
 #include "cpu/r4000/r4000.h"
 #include "devices/scsi_disk.h"
+#include "machine/ip22/hpc3.h"
 
 namespace sg {
 
@@ -95,6 +96,10 @@ public:
     enum class PanelButton { Power, VolumeUp, VolumeDown };
     virtual bool has_panel() const { return false; }
     virtual void press_panel(PanelButton, bool /*down*/) {}
+
+    // Where the sound goes, and where what the machine records comes from
+    // (see Hpc3; either may be null).
+    virtual void set_audio(ip22::Hpc3::AudioSink sink, ip22::Hpc3::AudioSource source) = 0;
 
     // The host side of the Ethernet port (null: unplugged); it must outlive
     // the machine or be detached first.

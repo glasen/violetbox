@@ -253,24 +253,22 @@ private:
 
 class AudioOut final : public AudioOutput {
 public:
-    AudioOut(ip22::Indy& machine, AudioOptions options) : machine_(machine) {
+    AudioOut(Machine& machine, AudioOptions options) : machine_(machine) {
         if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
             SG_LOG(Warn, "audio", "no audio: %s", SDL_GetError());
             return;
         }
         ok_ = true;
+        ip22::Hpc3::AudioSink sink;
+        ip22::Hpc3::AudioSource source;
         if (options.output)
-            machine_.hpc3().set_audio_sink([this](const s16* s, std::size_t frames, unsigned voices, double rate) {
-                play(s, frames, voices, rate);
-            });
+            sink = [this](const s16* s, std::size_t frames, unsigned voices, double rate) { play(s, frames, voices, rate); };
         if (options.input)
-            machine_.hpc3().set_audio_source([this](s16* s, std::size_t frames, unsigned voices, double rate) {
-                record(s, frames, voices, rate);
-            });
+            source = [this](s16* s, std::size_t frames, unsigned voices, double rate) { record(s, frames, voices, rate); };
+        machine_.set_audio(std::move(sink), std::move(source));
     }
     ~AudioOut() override {
-        machine_.hpc3().set_audio_sink(nullptr);
-        machine_.hpc3().set_audio_source(nullptr);
+        machine_.set_audio(nullptr, nullptr);
         playback_.reset();
         recording_.reset();
         if (ok_) SDL_QuitSubSystem(SDL_INIT_AUDIO);
@@ -372,7 +370,7 @@ private:
         std::fill(reinterpret_cast<u8*>(samples) + got, reinterpret_cast<u8*>(samples) + bytes, u8{0});
     }
 
-    ip22::Indy& machine_;
+    Machine& machine_;
     bool ok_ = false;
     std::mutex mutex_;              // pending_ and the playback state, shared with the device's thread
     std::deque<s16> pending_;       // samples played but not yet taken by the device
@@ -389,8 +387,7 @@ private:
 }  // namespace
 
 std::unique_ptr<AudioOutput> start_audio(Machine& machine, AudioOptions options) {
-    auto* indy = dynamic_cast<ip22::Indy*>(&machine);
-    return indy ? std::make_unique<AudioOut>(*indy, options) : nullptr;
+    return std::make_unique<AudioOut>(machine, options);
 }
 
 }  // namespace sg::app

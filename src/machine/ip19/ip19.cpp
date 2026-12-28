@@ -42,7 +42,7 @@ constexpr u16 kLocalReadCycles = 75;
 // EPC registers
 enum : u32 {
     kEpcStatus = 0xA100, kEpcMaskSet = 0xA108, kEpcMaskClear = 0xA110, kEpcVector0 = 0xA118, kEpcVector12 = 0xA120,
-    kEpcVectorEnet = 0xA128,
+    kEpcVectorEnet = 0xA128, kEpcVectorClock = 0xA130,
     kEpcReset = 0xA400, kEpcResetSet = 0xA408, kEpcResetClear = 0xA410, kEpcError = 0xA418, kEpcErrorClear = 0xA420,
 };
 
@@ -90,6 +90,13 @@ Machine::Machine(const Config& config)
       }),
       serial_timer_(scheduler_, [this] {
           if (feed_serial(duarts_[kConsoleDuart], 1)) serial_timer_.schedule_in(static_cast<u64>(kCpuHz / 1000));
+      }),
+      // The kernel's fast clock (IRIX plays sound with it). Each tick is a
+      // pulse: the kernel never acknowledges it at the chip.
+      rtc_timer_(scheduler_, [this] {
+          set_epc_source(8, true);
+          set_epc_source(8, false);
+          schedule_rtc();
       }),
       map_ram_(0x10000),
       duarts_{Z85230(scheduler_, kCharCycles, kCpuHz / 3.672e6), Z85230(scheduler_, kCharCycles, kCpuHz / 3.672e6),
@@ -150,6 +157,8 @@ void Machine::reset() {
     rtc_index_ = xram_page_ = 0;
     describe_boards();
 
+    rtc_regs_[0x0B] &= 0x8F;  // no interrupts
+    rtc_timer_.cancel();
     serial_timer_.cancel();  // run() starts it again while input is queued
     s1_.emplace(scheduler_, kCpuHz / 1e6, bus_, [this](u32 vector) { send_interrupt(vector); });
     for (std::size_t i = 0; i < disks_.size(); ++i) {
@@ -167,6 +176,8 @@ void Machine::reset() {
                       [this](u8 b) { return to_input_port(kMouseChannel, b); });
     if (std::string error; config_.graphics && config_.graphics_gpu && !venice_->use_gpu(error))
         SG_LOG(Warn, "venice", "drawing on the processor: %s", error.c_str());
+    audio_.emplace(scheduler_, kCpuHz, bus_);
+    set_audio(audio_sink_, audio_source_);
     buttons_ = 0;
     if (on_trace_) set_trace(on_trace_);
     for (Z85230& d : duarts_) d.reset();
@@ -176,6 +187,12 @@ void Machine::reset() {
     for (auto& p : cpus_) p->reset();
     controller_timer_.schedule_in(static_cast<u64>(kCpuHz / 10));
     reset_pending_ = started_all_ = threads_next_ = false;
+}
+
+void Machine::set_audio(ip22::Hpc3::AudioSink sink, ip22::Hpc3::AudioSource source) {
+    audio_sink_ = std::move(sink), audio_source_ = std::move(source);
+    audio_->hpc3().set_audio_sink(audio_sink_);  // (a reset makes the board anew)
+    audio_->hpc3().set_audio_source(audio_source_);
 }
 
 // What the PROMs read about the boards: the configuration registers.
@@ -205,7 +222,7 @@ void Machine::describe_boards() {
     cfg_[kCpuSlot][0x01] = 1;
     for (unsigned i = 0; i < processors(); ++i) cfg_[kCpuSlot][i * 0x40 + 0x19] = 0x1E;  // cache controller revision 2
     // IO4: the adapter types, one byte each.
-    cfg_[kIo4Slot][0x05] = 0x0Eu << (8 * kEpcAdapter);
+    cfg_[kIo4Slot][0x05] = 0x0Eu << (8 * kEpcAdapter) | AudioBoard::kAdapterType << (8 * kAudioAdapter);
     cfg_[kIo4Slot][0x06] = 0x0Du << (8 * (kS1Adapter - 4));
     if (config_.graphics) cfg_[kIo4Slot][0x06] |= 0x0Fu << (8 * (kGraphicsAdapter - 4));
 }
@@ -785,6 +802,10 @@ bool Machine::small_read(u32 off, unsigned size, u64& v) {
     const unsigned window = off >> 19 & 0xFF, adapter = off >> 16 & 7;
     const bool io4 = window && window == (cfg_[kIo4Slot][0x01] & 0xFF);
     if (io4 && config_.graphics && adapter == kGraphicsAdapter) return venice_->read(off & 0xFFFF, size, v);
+    if (io4 && adapter == kAudioAdapter) {
+        v = audio_->read(off & 0xFFFF, size);
+        return true;
+    }
     const bool present = io4 && (adapter == kEpcAdapter || adapter == kS1Adapter);
     if (present && (adapter == kEpcAdapter ? epc_read(off & 0xFFF8, v) : s1_->read(off & 0xFFF8, v))) {
         if (size < 8) v = v >> (8 * (8 - size - (off & 7))) & ((u64{1} << (8 * size)) - 1);
@@ -800,6 +821,10 @@ bool Machine::small_write(u32 off, unsigned size, u64 v) {
     const unsigned window = off >> 19 & 0xFF, adapter = off >> 16 & 7;
     const bool io4 = window && window == (cfg_[kIo4Slot][0x01] & 0xFF);
     if (io4 && config_.graphics && adapter == kGraphicsAdapter) return venice_->write(off & 0xFFFF, size, v);
+    if (io4 && adapter == kAudioAdapter) {
+        audio_->write(off & 0xFFFF, size, v);
+        return true;
+    }
     const bool present = io4 && (adapter == kEpcAdapter || adapter == kS1Adapter);
     if (present && (adapter == kEpcAdapter ? epc_write(off & 0xFFF8, v) : s1_->write(off & 0xFFF8, v))) return true;
     if (io4 && !present) bad_adapter();
@@ -816,6 +841,10 @@ bool Machine::large_read(u32 off, unsigned size, u64& v) {
             return true;
         }
         if (config_.graphics && adapter == kGraphicsAdapter && at < 0x1000000) return venice_->window_read(at, size, v);
+        if (adapter == kAudioAdapter) {
+            v = audio_->window_read(at, size);
+            return true;
+        }
         // The flash is two chips' worth of 512 KiB, 1 MiB apart.
         if (adapter == kEpcAdapter && at < 0x200000) {
             v = at & 0x80000 ? ~u64{0} >> (64 - 8 * size)
@@ -835,8 +864,19 @@ bool Machine::large_write(u32 off, unsigned size, u64 v) {
     if (config_.graphics && (off >> 30) + 1 == (cfg_[kIo4Slot][0x00] & 0x3FF) && (off >> 27 & 7) == kGraphicsAdapter &&
         (off & 0x7FFFFFF) < 0x1000000)
         return venice_->window_write(off & 0x7FFFFFF, size, v);
+    if ((off >> 30) + 1 == (cfg_[kIo4Slot][0x00] & 0x3FF) && (off >> 27 & 7) == kAudioAdapter) {
+        audio_->window_write(off & 0x7FFFFFF, size, v);
+        return true;
+    }
     trace("large window", kLargeWindows + off, size, v, true);
     return true;
+}
+
+// The periodic interrupt: 8192 Hz at rate 3, half as often with each step up.
+void Machine::schedule_rtc() {
+    const unsigned rate = rtc_regs_[0x0A] & 0xF;
+    if (!(rtc_regs_[0x0B] & 0x40) || rate == 0) return rtc_timer_.cancel();
+    rtc_timer_.schedule_in(static_cast<u64>(kCpuHz / 65536 * (1u << (rate < 3 ? rate + 7 : rate))));
 }
 
 // Starts at the host's time and then goes with the machine, whose speed differs: IRIX 5.3 compares the two clocks.
@@ -904,7 +944,10 @@ bool Machine::epc_write(u32 off, u64 v) {
     switch (off >> 12) {
         case 0x3:
             if (off == 0x3200) rtc_index_ = b & 0x7F;
-            else if (off == 0x3208) rtc_regs_[rtc_index_] = b;
+            else if (off == 0x3208) {
+                rtc_regs_[rtc_index_] = b;
+                if (rtc_index_ == 0x0A || rtc_index_ == 0x0B) schedule_rtc();
+            }
             else if (off == 0x3100) xram_page_ = b;
             else if (off < 0x3100) {
                 u8& cell = nvram_[(xram_page_ & 0x7F) << 5 | (off >> 3 & 0x1F)];
@@ -954,6 +997,7 @@ void Machine::epc_changed(u32 before) {
     if (raised & 1) send_interrupt(static_cast<u32>(epc_regs_[kEpcVector0]));
     if (raised & 2) send_interrupt(static_cast<u32>(epc_regs_[kEpcVector12]));
     if (raised & 4) send_interrupt(static_cast<u32>(epc_regs_[kEpcVectorEnet]));
+    if (raised & 8) send_interrupt(static_cast<u32>(epc_regs_[kEpcVectorClock]));
 }
 
 }  // namespace sg::ip19

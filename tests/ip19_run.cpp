@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -98,6 +99,7 @@ constexpr char kUsage[] =
     "  --net MODE          user (NAT: the machine is 10.0.2.15, this computer 10.0.2.2) or none (default)\n"
     "  --forward [udp:]HOSTPORT:PORT   lead a port of this computer to the machine; may be repeated\n"
     "  --screenshot FILE   save the screen as a PPM picture at the end\n"
+    "  --sound FILE        save what the machine plays (WAV; with several formats the last one); it records a 440 Hz tone\n"
     "  --stdin             type what arrives on stdin at the serial console\n"
     "For tests:\n"
     "  --seconds N         stop after N seconds of the machine's time (default: 60)\n"
@@ -110,7 +112,7 @@ constexpr char kUsage[] =
 
 int main(int argc, char** argv) try {
     sg::ip19::Config config;
-    std::string nvram_path, picture;
+    std::string nvram_path, picture, sound;
     std::string rom_folder = "roms", io4_version;
     double seconds = 0, charge = 1;
     bool net = false;
@@ -131,6 +133,7 @@ int main(int argc, char** argv) try {
         }
         if (a == "--roms") rom_folder = next();
         else if (a == "--io4-prom") io4_version = next();
+        else if (a == "--sound") sound = next();
         else if (a == "--nvram") {
             nvram_path = next();
             if (std::ifstream(nvram_path)) config.nvram = load(nvram_path);
@@ -214,6 +217,24 @@ int main(int argc, char** argv) try {
         std::fflush(stdout);
         std::fprintf(stderr, "[%8.3f panel] %s\n", stamp(), s.c_str());
     };
+    std::vector<sg::s16> played;
+    unsigned voices_played = 0, rate_played = 0;
+    double phase = 0;
+    if (!sound.empty())
+        machine.set_audio(
+            [&](const sg::s16* s, std::size_t frames, unsigned voices, double rate) {
+                if (const auto r = static_cast<unsigned>(std::lround(rate)); voices != voices_played || r != rate_played) {
+                    std::fprintf(stderr, "[%8.3f] sound: %u voices at %u Hz\n", stamp(), voices, r);
+                    played.clear(), voices_played = voices, rate_played = r;
+                }
+                played.insert(played.end(), s, s + frames * voices);
+            },
+            [&](sg::s16* s, std::size_t frames, unsigned voices, double rate) {
+                for (std::size_t i = 0; i < frames; ++i) {
+                    phase = std::fmod(phase + 440 / rate, 1.0);
+                    std::fill_n(s + i * voices, voices, static_cast<sg::s16>(8000 * std::sin(phase * 2 * 3.14159265358979)));
+                }
+            });
     std::map<std::string, unsigned> counts;
     if (trace) {
         machine.set_trace([&](const std::string& s) {
@@ -275,6 +296,14 @@ int main(int argc, char** argv) try {
         f.write(reinterpret_cast<const char*>(machine.nvram().data()), static_cast<std::streamsize>(machine.nvram().size()));
     }
     if (!picture.empty()) save_picture(picture);
+    if (!sound.empty()) {
+        std::ofstream f(sound, std::ios::binary);
+        const auto number = [&f](sg::u32 v, unsigned bytes) { for (; bytes; --bytes, v >>= 8) f.put(static_cast<char>(v)); };
+        const auto size = static_cast<sg::u32>(played.size() * 2);
+        f << "RIFF", number(36 + size, 4), f << "WAVEfmt ", number(16, 4), number(1, 2), number(voices_played, 2), number(rate_played, 4);
+        number(rate_played * voices_played * 2, 4), number(voices_played * 2, 2), number(16, 2), f << "data", number(size, 4);
+        for (const sg::s16 v : played) number(static_cast<sg::u16>(v), 2);
+    }
     return step == script.size() ? 0 : 1;
 } catch (const std::exception& e) {
     std::fprintf(stderr, "sg_ip19: %s\n", e.what());

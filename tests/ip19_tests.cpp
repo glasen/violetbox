@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "core/scheduler.h"
+#include "machine/ip19/audio_board.h"
 #include "machine/ip19/enet.h"
 #include "machine/ip19/ip19.h"
 #include "machine/ip19/keyboard.h"
@@ -1749,4 +1750,119 @@ TEST(ip19_venice_gl_on_the_graphics_card_is_the_same) {
         CHECK(drawn > 50000);
         CHECK(differ < 100 && far < 60 && depth < 30 && stencil < 30 && samples < 200);
     }
+}
+
+// The kernel's fast clock: the clock chip's periodic interrupt at 1024 Hz. The program counts 100 of them and turns it off.
+TEST(ip19_clock_chip_interrupts_at_its_rate) {
+    Program p;
+    p.add({LUI(t0, 0xB800), ORI(t1, t0, 0x9800), ORI(t2, zero, 1), SD(t2, 8, t1)});  // the IO4, in slot 3, is small window 1
+    p.add({LUI(s2, 0xB009), ORI(s5, s2, 0xA100)});                                    // and the EPC its adapter 1
+    p.add({ORI(t2, zero, 0x2504), SD(t2, 0x30, s5), ORI(t2, zero, 8), SD(t2, 8, s5)});  // level 0x25 to processor 0; enabled
+    p.add({ORI(t2, zero, 0x0A), SD(t2, 0x3200, s2), ORI(t2, zero, 0x26), SD(t2, 0x3208, s2)});
+    p.add({ORI(t2, zero, 0x0B), SD(t2, 0x3200, s2), ORI(t2, zero, 0x40), SD(t2, 0x3208, s2)});
+    p.add({ORI(t4, zero, 0x25), ORI(t5, zero, 100)});
+    const std::size_t loop = p.code.size();
+    p.add({LD(s3, 0x800, t0)});
+    p.add({BEQ(s3, zero, p.to(loop)), NOP, SD(t4, 0x830, t0), ADDIU(s4, s4, 1)});
+    p.add({BNE(s4, t5, p.to(loop)), NOP, SD(zero, 0x3208, s2)});
+    p.add({BEQ(zero, zero, p.to(loop)), NOP});
+    ip19::Machine m(p.config(1, true));
+    m.run(static_cast<u64>(ip19::Machine::kCpuHz * 50.5 / 1024));
+    CHECK_EQ(m.cpu().gpr[s4], 50u);
+    m.run(static_cast<u64>(ip19::Machine::kCpuHz * 100 / 1024));
+    CHECK_EQ(m.cpu().gpr[s4], 100u);
+}
+
+namespace {
+
+// The Audio/Serial Option, used as IRIX 5.3's kernel and driver do.
+struct SoundRig {
+    static constexpr double kHz = 100e6;
+    static constexpr u32 kHpc3 = 0x3B80000, kHal2 = kHpc3 + 0x58000, kDma = kHpc3;  // within the large window
+    u64 now = 0;
+    Scheduler sched;
+    std::vector<u8> ram = std::vector<u8>(1u << 20);
+    Bus bus;
+    ip19::AudioBoard board{sched, kHz, bus};
+
+    SoundRig() {
+        sched.set_clock([this] { return now; });
+        bus.map_ram(0, ram.size(), ram.data());
+        board.write(0x18, 8, 7);  // GIO addresses from 0x1C000000
+    }
+    void pass(double seconds) {
+        const u64 end = now + static_cast<u64>(seconds * kHz);
+        while (sched.next_event() <= end) now = sched.next_event(), sched.run_due(now);
+        now = end;
+    }
+    void w(u32 at, u32 v) { board.window_write(at, 4, v); }
+    u32 r(u32 at) { return static_cast<u32>(board.window_read(at, 4)); }
+    u32 device(u32 at) { return r(at), r(kHal2 + 0x1000); }  // with the empty address the driver reads next
+    void hal2(u32 reg, u32 v) { w(kHal2 + 0x40, v & 0xFFFF), w(kHal2 + 0x50, v >> 16), w(kHal2 + 0x30, reg); }
+    void ram_word(u32 at, u32 v) {
+        for (u32 i = 0; i < 4; ++i) ram[at + i] = static_cast<u8>(v >> (24 - 8 * i));
+    }
+};
+
+}  // namespace
+
+TEST(ip19_audio_board_is_found) {
+    SoundRig t;
+    CHECK_EQ(t.board.read(0, 8) >> 8 & 0xF, 2u);  // the chip's version
+    // As the kernel looks for graphics boards on the GIO bus: nobody is at 0x1F400000.
+    t.board.write(0x20, 8, 0);
+    t.board.read(0x8000 | (0x1F400000 >> 22 & 0xF) << 11, 4);
+    CHECK_EQ(t.board.read(0x1800, 8), 0x2000u);
+    t.board.write(0x70, 8, 0x2000);
+    CHECK_EQ(t.board.read(0x1800, 8), 0u);
+    // As the driver looks for the HPC3, and the HAL2's revision through both windows.
+    t.w(SoundRig::kHpc3 + 0x30004, 0xDEADBEEF);
+    CHECK_EQ(t.r(SoundRig::kHpc3 + 0x30004), 3u);
+    CHECK_EQ(t.device(SoundRig::kHal2 + 0x20) & 0xFFFF, 0x4010u);
+    CHECK_EQ(t.board.read(0x1800, 8), 0u);
+    constexpr u32 kRevision = 0x1FBD8020;
+    t.board.write(0x20, 8, kRevision >> 11 & 0x7FF);
+    t.board.read(0x8000 | (kRevision >> 22 & 0xF) << 11 | (kRevision & 0x7FF), 4);
+    CHECK_EQ(t.r(SoundRig::kHal2 + 0x1000) & 0xFFFF, 0x4010u);
+}
+
+// A device whose even byte is on the upper half of its bus (the digital receiver's channel) answers with its bytes exchanged.
+TEST(ip19_audio_board_byte_lanes) {
+    SoundRig t;
+    t.w(SoundRig::kHpc3 + 0x5D000, 0);
+    t.w(SoundRig::kHpc3 + 0x5D100, 0x80000);
+    t.w(SoundRig::kHal2 + 0x40C, 0xAB);
+    CHECK_EQ(t.device(SoundRig::kHal2 + 0x40C) & 0xFFFF, 0xAB00u);
+    t.w(SoundRig::kHpc3 + 0x5D100, 0);
+    CHECK_EQ(t.device(SoundRig::kHal2 + 0x40C) & 0xFFFF, 0xABu);
+}
+
+TEST(ip19_audio_board_plays) {
+    SoundRig t;
+    std::vector<s16> played;
+    t.board.hpc3().set_audio_sink([&](const s16* s, std::size_t frames, unsigned voices, double rate) {
+        CHECK_EQ(voices, 2u);
+        CHECK(rate == 44100.0);
+        played.insert(played.end(), s, s + frames * voices);
+    });
+    constexpr u32 kDesc = 0x1000, kBuf = 0x2000, kFrames = 441;  // 10 ms, a word for each voice
+    for (u32 i = 0; i < 2 * kFrames; ++i) t.ram_word(kBuf + 4 * i, static_cast<u32>(static_cast<s32>(i * 30 - 9000)) << 8);
+    t.ram_word(kDesc, kBuf), t.ram_word(kDesc + 4, 1u << 31 | 8 * kFrames), t.ram_word(kDesc + 8, 0);
+    t.w(SoundRig::kHpc3 + 0x5C000, 0x08248844);
+    t.w(SoundRig::kHal2 + 0x10, 0x18);
+    t.hal2(0x2104, 1);      // generator 1: 44.1 kHz
+    t.hal2(0x2108, 0);
+    t.hal2(0x1404, 0x208);  // DAC: PBUS channel 0, clock 1, stereo
+    t.hal2(0x9104, 0x08);
+    t.w(SoundRig::kHal2 + 0x800, 0xFF);
+    t.w(SoundRig::kHal2 + 0x804, 0xFF);
+    t.w(SoundRig::kDma + 4, kDesc);
+    t.w(SoundRig::kDma + 0x1000, 0x30);
+    t.pass(0.009);
+    CHECK(played.empty());
+    t.pass(0.002);
+    CHECK_EQ(played.size(), 2 * kFrames);
+    bool same = true;
+    for (u32 i = 0; i < played.size(); ++i) same &= played[i] == static_cast<s16>(i * 30 - 9000);
+    CHECK(same);
 }

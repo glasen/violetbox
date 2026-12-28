@@ -115,6 +115,10 @@ public:
     void load_nvram_image(const std::vector<u8>& image) override;
     u64 nvram_changes() const override { return hpc3_.rtc().nvram_changes() + hpc3_.eeprom().changes(); }
     Hpc3& hpc3() { return hpc3_; }
+    void set_audio(Hpc3::AudioSink sink, Hpc3::AudioSource source) override {
+        hpc3_.set_audio_sink(std::move(sink));
+        hpc3_.set_audio_source(std::move(source));
+    }
     // The host side of the Ethernet port (null: unplugged); it must outlive
     // the machine or be detached first.
     void set_network(net::NetBackend* backend) override { hpc3_.set_network(backend); }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Minimal Everest machine: one IP19 board with up to four R4400s, one MC3 memory
 // board and one IO4 board with its EPC (serial ports, clock, NVRAM, flash,
-// Ethernet) and S1 (SCSI).
+// Ethernet), S1 (SCSI) and the audio option.
 // Serial console, SCSI disks and network; optionally RealityEngine2 with keyboard and mouse.
 #pragma once
 
@@ -23,6 +23,7 @@
 #include "cpu/r4000/r4000.h"
 #include "devices/scsi_disk.h"
 #include "devices/z85230.h"
+#include "machine/ip19/audio_board.h"
 #include "machine/ip19/enet.h"
 #include "machine/ip19/keyboard.h"
 #include "machine/ip19/s1.h"
@@ -94,6 +95,7 @@ public:
     double cycles_per_second() const override { return kCpuHz; }
     Display* graphics() override { return config_.graphics ? &venice_->raster() : nullptr; }
     void mouse_motion(int right, int up, unsigned buttons, int wheel = 0) override;
+    void set_audio(ip22::Hpc3::AudioSink sink, ip22::Hpc3::AudioSource source) override;
     void set_network(net::NetBackend* backend) override { enet_->connect(config_.network = backend); }
     std::size_t nvram_size() const override { return nvram_.size(); }
     std::vector<u8> nvram_image() override { return nvram_; }
@@ -125,7 +127,7 @@ private:
     std::function<void(const std::string&)> on_trace_;
     static constexpr unsigned kNvramVersion = 1, kNvramConsole = 2, kNvramNonstop = 0x113, kNvramChecksum = 0x368;
     static constexpr unsigned kCpuSlot = 1, kMemSlot = 2, kIo4Slot = 3;
-    static constexpr unsigned kEpcAdapter = 1, kS1Adapter = 4, kGraphicsAdapter = 5;
+    static constexpr unsigned kEpcAdapter = 1, kAudioAdapter = 2, kS1Adapter = 4, kGraphicsAdapter = 5;
     static constexpr unsigned kConsoleDuart = 2, kConsoleChannel = 0;
     static constexpr unsigned kKeyboardDuart = 0, kKeyboardChannel = 0, kMouseChannel = 1;
 
@@ -208,6 +210,7 @@ private:
     bool epc_read(u32 off, u64& v);
     bool epc_write(u32 off, u64 v);
     u8 rtc_read(unsigned reg);
+    void schedule_rtc();
     void bad_adapter();
     bool to_input_port(unsigned channel, u8 b);
     void describe_boards();
@@ -228,6 +231,8 @@ private:
     void trace(const char* what, u64 where, unsigned size, u64 value, bool write);
 
     Config config_;
+    ip22::Hpc3::AudioSink audio_sink_;
+    ip22::Hpc3::AudioSource audio_source_;
     std::vector<u8> ram_, nvram_;
     Bus bus_;
     Scheduler scheduler_;
@@ -250,7 +255,7 @@ private:
     // CPU board
     u64 rtc_start_ = 0;  // the bus clock counter starts at a reset; the PROM checks that
     std::array<std::array<u64, 256>, 16> cfg_{};
-    Timer controller_timer_, serial_timer_;
+    Timer controller_timer_, serial_timer_, rtc_timer_;
 
     // System controller, at the other end of the processors' ports
     unsigned asked_ = 0;  // the processor last asked to be the boot master
@@ -260,10 +265,11 @@ private:
     // IO4
     std::vector<u8> map_ram_;
     std::array<Z85230, 3> duarts_;
-    std::optional<S1> s1_;  // these four are made anew at a reset
+    std::optional<S1> s1_;  // these five are made anew at a reset
     std::optional<Enet> enet_;
     std::optional<Venice> venice_;
     std::optional<Keyboard> keyboard_;
+    std::optional<AudioBoard> audio_;
     std::vector<std::unique_ptr<ScsiDisk>> disks_;
     std::map<u32, u64> epc_regs_;
     u32 epc_status_ = 0, epc_mask_ = 0, epc_reset_ = 0;
