@@ -64,6 +64,7 @@ add_library(sg_emu STATIC
   src/machine/ip19/s1.cpp
   src/machine/ip19/keyboard.cpp
   src/machine/ip19/venice.cpp
+  src/machine/ip19/venice_gl.cpp
   src/machine/ip19/venice_raster.cpp
   src/machine/ip22/hal2.cpp
   src/machine/ip22/hpc3.cpp

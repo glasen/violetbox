@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// OpenGL on RealityEngine2. The library sends its calls nearly unchanged: one
+// command a call, with GL's own enums and floats. The board transforms, lights,
+// clips and draws. Here all of that is done in software.
+#pragma once
+
+#include <array>
+#include <functional>
+#include <span>
+#include <vector>
+
+#include "core/types.h"
+
+namespace sg::ip19 {
+
+// The pixels all programs share: two colour buffers, depth and stencil. Rows from the top.
+struct VenicePlanes {
+    static constexpr int kWidth = 1280, kHeight = 1024;
+    VenicePlanes();
+    std::array<std::vector<u32>, 2> color;  // R in the low byte, then G, B, A; or an index
+    std::vector<float> depth;
+    std::vector<u8> stencil;
+    std::vector<u8> window;  // the ID of the window that owns the pixel
+    std::array<u8, 256> shown{};  // per window ID: the colour buffer on the screen
+    std::array<bool, 256> indexed{};  // per window ID: the buffers hold colour map indices
+    u64 changes = 0;
+};
+
+class VeniceGl {
+public:
+    using Vec = std::array<float, 4>;
+    using Matrix = std::array<float, 16>;  // by columns, as GL has them
+
+    VeniceGl(VenicePlanes& planes, std::function<void(std::span<const u32>)> answer);
+
+    // Carries out a command; false if it is not one of OpenGL's.
+    bool command(u32 cmd, std::span<const u32> words);
+    // Data (command 1C0) for the last command, if that wants some.
+    bool data(std::span<const u32> words);
+    // The window: its lower left corner from the screen's lower left, its size, its ID.
+    void set_window(int x, int y, int w, int h, u32 id);
+
+private:
+    struct Vertex {
+        Vec clip{}, color{}, back{}, tex{}, eye{};
+        float x = 0, y = 0, z = 0, q = 1;  // in the window; 1 / w
+    };
+    struct Light {
+        Vec ambient{0, 0, 0, 1}, diffuse{}, specular{}, position{0, 0, 1, 0}, direction{0, 0, -1, 0};
+        float exponent = 0, cutoff = 180;
+        std::array<float, 3> attenuation{1, 0, 0};
+        bool on = false;
+    };
+    struct Material {
+        Vec ambient{0.2f, 0.2f, 0.2f, 1}, diffuse{0.8f, 0.8f, 0.8f, 1}, specular{0, 0, 0, 1}, emission{0, 0, 0, 1};
+        float shininess = 0;
+    };
+    // What glPushAttrib keeps
+    struct State {
+        Vec color{1, 1, 1, 1}, normal{0, 0, 1, 0}, tex{0, 0, 0, 1};
+        Vec raster{0, 0, 0, 1}, raster_color{1, 1, 1, 1};
+        bool raster_valid = true;
+        float index = 1, raster_index = 1, clear_index = 0;
+        u32 index_mask = ~0u;
+        std::array<Light, 8> lights;
+        std::array<Material, 2> materials;
+        Vec scene_ambient{0.2f, 0.2f, 0.2f, 1};
+        bool local_viewer = false, two_sided = false;
+        bool lighting = false, normalize = false, color_material = false;
+        u32 color_material_face = 0x408, color_material_mode = 0x1602;
+        std::array<Vec, 6> clip_planes{};
+        u32 clip_enabled = 0;
+        std::array<float, 4> viewport{};
+        float near = 0, far = 1;
+        std::array<int, 4> scissor{};
+        bool scissor_on = false, smooth = true, cull = false, stipple_polygons = false, stipple_lines = false;
+        u32 cull_face = 0x405, front_face = 0x901;
+        std::array<u32, 2> polygon_mode{0x1B02, 0x1B02};
+        float line_width = 1, point_size = 1;
+        u32 line_factor = 1, line_pattern = 0xFFFF;
+        std::array<u32, 32> polygon_pattern{};
+        bool offset_on = false;
+        float offset_factor = 0, offset_bias = 0;
+        bool depth_test = false, depth_write = true, stencil_test = false, alpha_test = false, blend = false, logic = false, fog = false;
+        bool dither = true;
+        u32 depth_func = 1, stencil_func = 7, stencil_ref = 0, stencil_mask = ~0u, stencil_write = ~0u;
+        std::array<u32, 3> stencil_ops{0x1E00, 0x1E00, 0x1E00};
+        u32 alpha_func = 7, blend_source = 1, blend_dest = 0, blend_equation = 0x8006, logic_op = 0x1503;
+        float alpha_ref = 0;
+        Vec blend_color{};
+        u32 color_mask = ~0u;
+        u32 draw_buffer = 0x404;
+        Vec clear_color{};
+        float clear_depth = 1;
+        u32 clear_stencil = 0;
+        u32 fog_mode = 0x800;
+        float fog_density = 1, fog_start = 0, fog_end = 1;
+        Vec fog_color{};
+        u32 matrix_mode = 2;  // 1 projection, 2 modelview, 3 texture
+    };
+
+    Matrix& matrix();
+    void restore(u32 groups, const State& old);
+    void multiply(const Matrix& m);
+    void enable(u32 what, bool on);
+    bool enabled(u32 what) const;
+    void vertex(float x, float y, float z, float w);
+    Vertex transform(const Vec& object);
+    Vec light(const Vec& eye, const std::array<float, 3>& normal, const Material& m) const;
+    void set_color(const Vec& c);
+    void raster_position(const Vec& object);
+    void end();
+    void polygon(const Vertex* v, unsigned n, u32 edges, const Vertex& flat);
+    void line(Vertex a, Vertex b);
+    void point(Vertex v);
+    void to_window(Vertex& v) const;
+    void triangle(const Vertex& a, const Vertex& b, const Vertex& c, float offset);
+    void segment(const Vertex& a, const Vertex& b);
+    void fragment(int x, int y, float z, const float* color, float fog);
+    void clear(u32 mask);
+    void bitmap(std::span<const u32> rows);
+    void get(u32 what);
+    void light_parameter(std::span<const u32> w, bool integers);
+    void material_parameter(std::span<const u32> w, bool integers);
+    void limits_changed();
+    void target_changed();
+    static float dot(const Matrix& m, unsigned row, const Vec& v) {
+        return m[row] * v[0] + m[4 + row] * v[1] + m[8 + row] * v[2] + m[12 + row] * v[3];
+    }
+    static Vec times(const Matrix& m, const Vec& v) { return {dot(m, 0, v), dot(m, 1, v), dot(m, 2, v), dot(m, 3, v)}; }
+
+    VenicePlanes& planes_;
+    std::function<void(std::span<const u32>)> answer_;
+    State s_;
+    std::vector<std::pair<u32, State>> saved_;
+    std::array<std::vector<Matrix>, 3> matrices_;
+    std::array<float, 9> normal_matrix_{};
+    bool normal_stale_ = true;
+
+    int window_x_ = 0, window_y_ = 0, window_w_ = 0, window_h_ = 0;
+    u32 window_id_ = 0;
+    int x1_ = 0, y1_ = 0, x2_ = 0, y2_ = 0;  // where may be drawn, from the window's lower left; ends exclusive
+    std::array<std::vector<u32>*, 2> targets_{};
+    unsigned target_count_ = 0;
+    bool indexed() const { return planes_.indexed[window_id_ & 0xFF]; }
+
+    int primitive_ = -1;
+    unsigned count_ = 0;
+    std::vector<Vertex> kept_;
+    Vertex first_;
+    unsigned stipple_at_ = 0;
+
+    enum class Wants { Nothing, Bitmap, Stipple } wants_ = Wants::Nothing;
+    std::array<float, 4> tile_{};  // a bitmap's piece: width, height, offsets from the raster position
+    int row_words_ = 1;
+    u32 row_skip_ = 0;
+    u32 error_ = 0;
+};
+
+}  // namespace sg::ip19

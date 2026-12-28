@@ -259,7 +259,7 @@ bool Machine::local_write(u32 off, unsigned size, u64 v) {
     else if (off >= 0x300000 && off < 0x310000 && config_.graphics) {
         // The write gatherer collects words into blocks for the graphics board; here each goes straight on.
         if (size == 8) venice_.fifo_write(off & 0xFFFF, static_cast<u32>(v >> 32));
-        venice_.fifo_write(off & 0xFFFF, static_cast<u32>(v));
+        venice_.fifo_write(size == 8 ? 0 : off & 0xFFFF, static_cast<u32>(v));
     }
     else trace("local", kLocal + u64{off}, size, v, true);
     return true;

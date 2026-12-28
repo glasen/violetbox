@@ -7,6 +7,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -52,13 +53,29 @@ private:
     u64 frame_;  // CPU cycles between two retraces
     Timer retrace_timer_;
     VeniceRaster raster_;
-    u32 return_area_ = 0;  // answers go here: a word that says they are there, then the data
+    // A program's drawing state. The driver has it saved to and loaded from
+    // memory; what is kept there is only the state's number in contexts_.
+    struct Context {
+        u32 return_area = 0;  // answers go here: a word that says they are there, then the data
+        u32 save_area = 0, fcg_area = 0;
+        u32 cmd = 0;  // a command the program was interrupted in
+        std::vector<u32> words;
+        std::unique_ptr<VeniceGl> gl;
+        u32 number = 0;  // the driver's
+    };
+    void add_context();
+    void save_context();
+    void load_context(u32 number);
+    std::vector<std::unique_ptr<Context>> contexts_;
+    u32 context_ = 0;
+    bool resuming_ = false, flushed_ = false;
     std::map<u32, u64> regs_;
     u32 cmd_ = 0, left_ = 0;  // the command being received, and the words it still lacks if it has a count
     std::vector<u32> words_;
     // The geometry engines' messages to the driver: one at a time in a buffer in memory, each with an interrupt.
-    u32 mailbox_ = 0, mail_vector_ = 0;
-    std::deque<std::array<u32, 3>> mail_;
+    u32 mailbox_ = 0, mail_vector_ = 0, mail_target_ = 0;
+    struct Mail { u32 target; std::vector<u32> words; };
+    std::deque<Mail> mail_;
     bool mail_out_ = false;
     std::array<u32, 0x400> params_{};  // the last first word of each command
     u32 scanned_ = 0, scan_data_ = 0;  // the test port: bits shifted in this scan, the last ones out

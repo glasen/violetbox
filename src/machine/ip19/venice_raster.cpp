@@ -41,7 +41,7 @@ VeniceRaster::Box VeniceRaster::Box::cut(const Box& b) const {
     return {std::max(x1, b.x1), std::max(y1, b.y1), std::min(x2, b.x2), std::min(y2, b.y2)};
 }
 
-VeniceRaster::VeniceRaster() : color_(kWidth * kHeight), overlay_(kWidth * kHeight), window_id_(kWidth * kHeight), map_(0x10000), contexts_(512), stipples_(1024) {
+VeniceRaster::VeniceRaster() : overlay_(kWidth * kHeight), map_(0x10000), contexts_(512), stipples_(1024) {
     for (u32 i = 0; i < 1024; ++i) gamma_[i] = (i >> 2) * 0x010101;
 }
 
@@ -331,6 +331,7 @@ bool VeniceRaster::command(u32 cmd, std::span<const u32> w) {
         case 0x05B:
             if (n < 3) return false;
             modes_[w[0] & 63] = {w[1], w[2]};
+            planes_gl.indexed[w[0] & 63] = w[2] != 0 && w[2] <= 12;
             return true;
         case 0x11F: {  // a box in the planes named by the first word
             if (n < 6) return false;
@@ -339,7 +340,7 @@ bool VeniceRaster::command(u32 cmd, std::span<const u32> w) {
                 for (int y = b.y1; y < b.y2 && b.x1 < b.x2; ++y)
                     std::fill_n(&planes[static_cast<u32>(y * kW + b.x1)], b.x2 - b.x1, static_cast<std::decay_t<decltype(planes[0])>>(w[1] & 63));
             };
-            if (w[0] == 1) fill(window_id_);
+            if (w[0] == 1) fill(planes_gl.window);
             else if (w[0] == 0xF8) fill(overlay_);
             return true;  // the others: clipping by window
         }
@@ -359,8 +360,8 @@ void VeniceRaster::compose(std::vector<u32>& out) const {
     };
     for (u32 i = 0; i < out.size(); ++i) {
         const bool over = overlay_[i] & 3;
-        const auto [base, depth] = modes_[over ? kOverlayMode : window_id_[i]];
-        const u32 v = over ? overlay_[i] : color_[i];
+        const auto [base, depth] = modes_[over ? kOverlayMode : planes_gl.window[i]];
+        const u32 v = over ? overlay_[i] : planes_gl.color[planes_gl.shown[planes_gl.window[i]] & 1][i];
         if (depth == 0 || depth > 12) out[i] = shown((v & 255) * 1023 / 255, (v >> 8 & 255) * 1023 / 255, (v >> 16 & 255) * 1023 / 255);
         else {
             const u32 c = map_[(base + (v & ((1u << depth) - 1))) & 0xFFFF];

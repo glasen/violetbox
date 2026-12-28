@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "core/types.h"
+#include "machine/ip19/venice_gl.h"
 
 namespace sg::ip19 {
 
@@ -24,7 +25,8 @@ public:
     // The cursor's position on the screen (of its hot spot's glyph origin).
     void move_cursor(int x, int y) { cursor_x_ = x; cursor_y_ = y; ++changes_; }
     // Goes up whenever the picture may have changed.
-    u64 changes() const { return changes_; }
+    u64 changes() const { return changes_ + planes_gl.changes; }
+    VenicePlanes planes_gl;  // X draws into the first colour buffer
     // The picture as a monitor would show it, 0xRRGGBB.
     void compose(std::vector<u32>& out) const;
     // The contents of a box, for reading back: rows from the top, packed as images are.
@@ -55,11 +57,10 @@ private:
     void image(std::span<const u32> words);
     void clip_changed() { limits_ = ctx_.clip.cut(extra_clip_).cut(Box{}); }
 
-    std::vector<u32>& planes() { return ctx_.overlay ? overlay_ : color_; }
-    const std::vector<u32>& planes() const { return ctx_.overlay ? overlay_ : color_; }
+    std::vector<u32>& planes() { return ctx_.overlay ? overlay_ : planes_gl.color[0]; }
+    const std::vector<u32>& planes() const { return ctx_.overlay ? overlay_ : planes_gl.color[0]; }
 
-    std::vector<u32> color_, overlay_;  // where the overlay is 0, the other planes show
-    std::vector<u8> window_id_;
+    std::vector<u32> overlay_;  // where the overlay is 0, the other planes show
     std::vector<u32> map_;                    // colour maps, 10 bits each of red, green, blue
     std::array<u32, 1024> gamma_{};
     std::array<std::array<u32, 2>, 64> modes_{};  // per window ID: colour map base, depth

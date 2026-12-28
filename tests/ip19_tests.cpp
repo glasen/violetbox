@@ -174,6 +174,34 @@ struct Board {
         for (u32 i = 0; i < 512; ++i) bus.write(u64{kTable + 4 * i}, i);
         send(0x320, {0, kMail, 0x400, 4, 0x3F, 0, 1});
         send(0x382, {0, kReturn, 0x1000});
+        venice.write(0x9900, 4, 0);  // the driver has read the message that the geometry engines are ready
+        interrupts.clear();
+    }
+    static u32 f(float v) { return std::bit_cast<u32>(v); }
+    // A program's context: number 1, with a window at 100, 200 (from the top), 64 wide and 32 high.
+    void program(bool indexed = false) {
+        send(0x3CA, {1});
+        send(0x3C2, {0, 0x60000, 0x1330});
+        send(0x318, {0, 0x61000, 0x4000});
+        send(0x382, {0, 0x62000, 0x1000});
+        send(0x05B, {12, indexed ? 0x1000u : 0u, indexed ? 12u : 0u});
+        send(0x11F, {1, 12, 100, 200, 163, 231});
+        send(0x3AF, {12 << 16 | 1, 100 << 16 | (1024 - 232), 64 << 16 | 32, 0});
+        send(0x035, {0, 0, 64, 32});
+    }
+    // The pixel of the window, from its lower left corner
+    u32 pixel(u32 x, u32 y) {
+        std::vector<u32> picture;
+        venice.raster().compose(picture);
+        return picture.at((231 - y) * 1280 + 100 + x);
+    }
+    void quad(float x1, float y1, float x2, float y2, float z) {
+        send(0x011, {0});
+        send(0x002, {f(x1), f(y1), f(z)});
+        send(0x002, {f(x2), f(y1), f(z)});
+        send(0x002, {f(x2), f(y2), f(z)});
+        send(0x002, {f(x1), f(y2), f(z)});
+        send(0x007, {0});
     }
     void send(u32 cmd, std::initializer_list<u32> words) {
         u32 at = cmd << 5;
@@ -197,7 +225,6 @@ struct Board {
     }
     // Context 1: colours 5 on 9, the window at 100, 200, 50 wide and 40 high.
     void context(u32 function, u32 fill) {
-        const auto f = [](float v) { return std::bit_cast<u32>(v); };
         send(0x12D, {1, ~0u, 5, 9, function, 0, 0, 100, 200, 0, 0, fill, 0, 0, 0, 0, 0, 0, 0,
                      f(99), f(150), f(1024 - 200), f(1023 - 240), 0, 0, 0, 0});
         send(0x111, {1});
@@ -214,6 +241,13 @@ struct Board {
 using Pixels = std::vector<u32>;
 
 }  // namespace
+
+TEST(ip19_venice_ready) {
+    Board b;
+    b.send(0x320, {0, Board::kMail, 0x400, 4, 0x3F, 0, 1});
+    CHECK_EQ(b.interrupts.size(), 1u);
+    CHECK_EQ(b.word(Board::kMail), 0u);
+}
 
 TEST(ip19_venice_messages) {
     Board b;
@@ -376,4 +410,105 @@ TEST(ip19_keyboard_and_mouse) {
     kb.button(0, false);
     pass(100'000);
     CHECK(mouse == Pixels({0x83, 0, 0, 0, 0, 0x87, 0, 0, 0, 0}));
+}
+
+// The driver takes one program's state off the board and puts another's on it. The
+// window arrives before the state that it belongs to.
+TEST(ip19_venice_switches_contexts) {
+    Board b;
+    b.program();
+    b.send(0x07E, {Board::f(1), 0, 0});
+    // The program is interrupted after the first word of a command.
+    b.venice.fifo_write(0x002 << 5, Board::f(7));
+    b.venice.fifo_write(0xFF << 5, 0);
+    b.venice.fifo_write(0, 0x30A);
+    b.venice.write(0x8A00, 4, 0xFEE);
+    b.send(0x342, {4, 2, 1});
+    CHECK_EQ(b.reg(0x8A00) & 0x800, 0u);
+    CHECK_EQ(b.word(Board::kMail), 2u);
+    CHECK_EQ(b.word(0x60000 + 8), 4u);
+    b.venice.write(0x9900, 4, 0);
+    // A second program sets a colour of its own.
+    b.send(0x3CA, {2});
+    b.send(0x3C2, {0, 0x70000, 0x1330});
+    b.send(0x318, {0, 0x71000, 0x4000});
+    b.send(0x382, {0, 0x72000, 0x1000});
+    b.send(0x07E, {0, Board::f(1), 0});
+    b.send(0x342, {4, 2, 2});
+    b.venice.write(0x9900, 4, 0);
+    // Back to the first
+    b.interrupts.clear();
+    b.send(0x3CA, {1});
+    b.send(0x340, {0, 0, 0x61000});
+    b.send(0x040, {0x4000, 0, 0});
+    CHECK_EQ(b.interrupts.size(), 1u);
+    CHECK_EQ(b.word(Board::kMail), 10u);
+    b.send(0x380, {0});
+    b.send(0x1F3, {0xBABEFEED});
+    CHECK_EQ(b.word(0x62000), 1u);
+    CHECK_EQ(b.word(0x62008), Board::f(1));
+    CHECK_EQ(b.word(0x6200C), 0u);
+}
+
+TEST(ip19_venice_gl_triangles) {
+    Board b;
+    b.program();
+    b.send(0x01E, {0x4000, 0, 0, Board::f(1), 0});
+    b.send(0x131, {0x4100});
+    CHECK_EQ(b.pixel(0, 0), 0x0000FFu);
+    CHECK_EQ(b.pixel(63, 31), 0x0000FFu);
+    CHECK_EQ(b.pixel(64, 0), 0u);
+    // The left half, then one behind it that shows only on the right.
+    b.send(0x071, {0xB71});
+    b.send(0x07E, {Board::f(1), 0, 0});
+    b.quad(-1, -1, 0, 1, 0);
+    b.send(0x07E, {0, Board::f(1), 0});
+    b.quad(-1, -1, 1, 1, 0.5f);
+    CHECK_EQ(b.pixel(31, 16), 0xFF0000u);
+    CHECK_EQ(b.pixel(32, 16), 0x00FF00u);
+    CHECK_EQ(b.pixel(63, 31), 0x00FF00u);
+    // Cut off by the scissor
+    b.send(0x09D, {10, 10, 1, 1});
+    b.send(0x071, {0xC11});
+    b.send(0x131, {0x4000});
+    CHECK_EQ(b.pixel(10, 10), 0x0000FFu);
+    CHECK_EQ(b.pixel(11, 10), 0xFF0000u);
+}
+
+TEST(ip19_venice_gl_light_and_blend) {
+    Board b;
+    b.program();
+    // One white light from the viewer on a grey surface; then half of it again on top.
+    b.send(0x071, {0xB50});
+    b.send(0x071, {0x4000});
+    b.send(0x05E, {0xB53, 0, 0, 0, Board::f(1)});
+    b.send(0x01F, {0x408, 0x1201, Board::f(0.4f), Board::f(0.4f), Board::f(0.4f), Board::f(0.5f)});
+    b.quad(-1, -1, 1, 1, 0);
+    CHECK_EQ(b.pixel(5, 5), 0x666666u);
+    b.send(0x071, {0xBE2});
+    b.send(0x172, {0x302, 1});
+    b.quad(-1, -1, 1, 1, 0);
+    CHECK_EQ(b.pixel(5, 5), 0x999999u);
+}
+
+TEST(ip19_venice_gl_index_and_bitmap) {
+    Board b;
+    b.program(true);
+    b.send(0x0D1, {0x1007});
+    b.data({0xFFu << 22, 0xFFu << 12});
+    b.send(0x1D1, {0});
+    b.send(0x01E, {0x10000000, Board::f(7), 0, 0, 0});
+    b.send(0x131, {0x4000});
+    CHECK_EQ(b.pixel(3, 3), 0xFF0000u);
+    b.send(0x003, {8});
+    b.send(0x1B2, {Board::f(-1), Board::f(-1)});
+    b.send(0x1F9, {0});
+    b.send(0x1BD, {8, 2, Board::f(2), 0});
+    b.data({0x80000000, 0x40000000});
+    b.send(0x097, {Board::f(9), 0});
+    CHECK_EQ(b.pixel(2, 0), 0x00FF00u);
+    CHECK_EQ(b.pixel(3, 0), 0xFF0000u);
+    CHECK_EQ(b.pixel(3, 1), 0x00FF00u);
+    b.send(0x1F3, {0xBABEFEED});
+    CHECK_EQ(b.word(0x62008 + 0x54), Board::f(9));
 }

@@ -3,20 +3,48 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <utility>
 
 namespace sg::ip19 {
 
 namespace {
 // Registers of the FCG that do something here.
-constexpr u32 kSequence = 0x8010, kOdmaCount = 0x9000, kInterruptTarget = 0x9800, kVideoInterrupt = 0x98A0,
+constexpr u32 kSequence = 0x8010, kSwitchControl = 0x8A00, kOdmaCount = 0x9000, kInterruptTarget = 0x9800, kVideoInterrupt = 0x98A0,
               kMailTaken = 0x9900, kScanControl = 0xA800, kScanData = 0xA808, kScanMode = 0xA810, kScanStatus = 0xA818;
 constexpr u32 kVideo = 0x800000;  // in the large window: the video board's 16-bit registers, one per doubleword
 constexpr int kFirstPixel = 330;  // of a line, as the cursor counts (1280x1024 at 60 Hz)
+constexpr u32 kContextMark = 0x53474354;  // what a saved context begins with
+constexpr u32 kSwitchMark = 0x30A;  // the driver's first word when it takes a context off the board
 constexpr u32 kDisplayChain = 4, kDisplayId = 0x01808057;
 }  // namespace
 
+// The words of the commands that have several and come from programs.
+static u32 words_wanted(u32 cmd) {
+    switch (cmd) {
+        case 0x001: case 0x041: case 0x005: case 0x045: case 0x014: case 0x1B2: case 0x1F2: case 0x0B2: case 0x172: return 2;
+        case 0x002: case 0x042: case 0x0FC: case 0x034: case 0x03E: case 0x0DB: case 0x07E: case 0x0BE: case 0x0F4: case 0x07C:
+        case 0x0FE: case 0x03C: case 0x0BC: case 0x019: case 0x074: case 0x0B4: case 0x0DA: case 0x11B: return 3;
+        case 0x048: case 0x088: case 0x0BD: case 0x0FD: case 0x0B5: case 0x03D: case 0x075: case 0x0F5: case 0x07D: case 0x05C:
+        case 0x09C: case 0x1DC: case 0x0DD: case 0x135: case 0x13D: case 0x1F5: case 0x035: case 0x09D: return 4;
+        case 0x168: case 0x1A8: return 16;
+        default: return 1;
+    }
+}
+
 Venice::Venice(Scheduler& scheduler, double cpu_hz, Bus& bus, const std::vector<u8>& map_ram, std::function<void(u32)> interrupt)
-    : bus_(bus), map_ram_(map_ram), interrupt_(std::move(interrupt)), frame_(static_cast<u64>(cpu_hz / 60)), retrace_timer_(scheduler, [this] { retrace(); }) {}
+    : bus_(bus), map_ram_(map_ram), interrupt_(std::move(interrupt)), frame_(static_cast<u64>(cpu_hz / 60)), retrace_timer_(scheduler, [this] { retrace(); }) {
+    add_context();
+}
+
+void Venice::add_context() {
+    contexts_.push_back(std::make_unique<Context>());
+    Context* const context = contexts_.back().get();
+    context->gl = std::make_unique<VeniceGl>(raster_.planes_gl, [this, context](std::span<const u32> values) {
+        store(context->return_area + 4, {values.begin(), values.end()});
+        store(context->return_area, {1});
+    });
+    context_ = static_cast<u32>(contexts_.size() - 1);
+}
 
 void Venice::retrace() {
     retrace_timer_.schedule_in(frame_);
@@ -59,23 +87,45 @@ void Venice::store(u32 dma, const std::vector<u32>& data) {
 
 void Venice::notify() {
     if (mail_out_ || mail_.empty()) return;
-    const auto [target, message, value] = mail_.front();
+    const Mail mail = mail_.front();
     mail_.pop_front();
     u64 at;
     if (!translate(mailbox_, at)) {
         if (on_trace) on_trace("venice: no mailbox");
         return;
     }
-    bus_.write(at, message);
-    bus_.write(at + 4, value);
+    for (const u32 word : mail.words) {
+        bus_.write(at, word);
+        at += 4;
+    }
     mail_out_ = true;
-    interrupt_(mail_vector_ << 8 | target);
+    interrupt_(mail_vector_ << 8 | mail.target);
+}
+
+void Venice::save_context() {
+    const Context& context = *contexts_[context_];
+    store(context.save_area, {kContextMark, context_});
+    // The FCG's part: the sizes of the parts in words, how many words were left
+    // in the FIFO (and four more), and no command or transfer under way.
+    std::vector<u32> fcg(16);
+    fcg[0] = 16;
+    fcg[1] = 0x4000;
+    fcg[2] = 4;
+    store(context.fcg_area, fcg);
+}
+
+void Venice::load_context(u32 number) {
+    if (number < contexts_.size()) context_ = number;
+    mail_.push_back({mail_target_, {10, 0}});
+    notify();
 }
 
 // A command's first word goes to the address that names it. The words after it
 // go to address 0, so the command is complete when the next one begins; every
 // writer ends with 0FF, which empties the write gatherer. Commands of variable
-// length start with the number of words to come.
+// length start with the number of words to come. The driver can interrupt a
+// program within a command to switch contexts; the rest of it comes when the
+// program goes on.
 void Venice::fifo_write(u32 at, u32 v) {
     const u32 cmd = at >> 5 & 0x3FF;
     if (left_) {
@@ -83,6 +133,14 @@ void Venice::fifo_write(u32 at, u32 v) {
         --left_;
         return;
     }
+    if (flushed_ && cmd == 0 && v == kSwitchMark) {
+        Context& context = *contexts_[context_];
+        context.cmd = std::exchange(cmd_, 0);
+        context.words = std::exchange(words_, {});
+        return;
+    }
+    flushed_ = cmd == 0xFF;
+    if (flushed_ && cmd_ && words_.size() < words_wanted(cmd_)) return;
     if (cmd == 0 && !(at & 0x8000)) {
         if (cmd_) words_.push_back(v);
         return;
@@ -96,6 +154,10 @@ void Venice::fifo_write(u32 at, u32 v) {
     } else if (cmd != 0x0FF) {
         cmd_ = cmd;
         words_.push_back(v);
+    } else if (std::exchange(resuming_, false)) {
+        Context& context = *contexts_[context_];
+        cmd_ = std::exchange(context.cmd, 0);
+        words_ = std::exchange(context.words, {});
     }
 }
 
@@ -114,6 +176,10 @@ void Venice::command(u32 cmd, const std::vector<u32>& words) {
     switch (cmd) {
         case 0x040:
             if (words.size() == 3) {
+                if (const auto mark = fetch(params_[0x340], 2); mark[0] == kContextMark) {
+                    load_context(mark[1]);
+                    break;
+                }
                 const auto data = fetch(params_[0x340], words[0]);
                 raster_.data(data);
                 std::string s = "venice DMA";
@@ -129,32 +195,65 @@ void Venice::command(u32 cmd, const std::vector<u32>& words) {
             if (words.size() < 5) break;
             mailbox_ = words[1];
             mail_vector_ = words[4];
+            mail_target_ = words[3];
+            mail_.push_back({mail_target_, {0, 0, 0, 0}});  // the geometry engines are ready (and have no memory to give away)
+            notify();
             break;
         case 0x340:
             if (words.size() == 3) params_[cmd] = words[2];
             break;
         case 0x342:
             if (words.size() < 3) break;
-            mail_.push_back({words[0], words[1], words[2]});
+            if (words[1] == 2) {
+                save_context();
+                regs_[kSwitchControl] = 0;
+            }
+            mail_.push_back({words[0], {words[1], words[2]}});
             notify();
+            break;
+        case 0x3CA:  // the number of the context that the following is for
+            params_[cmd] = words[0];
+            break;
+        case 0x3C2:
+            if (words.size() == 3) params_[cmd] = words[1];
             break;
         case 0x080: case 0x0C0: case 0x140: break;  // the course of a transfer
         case 0x382:
-            if (words.size() == 3) return_area_ = words[1];
+            if (words.size() == 3) contexts_[context_]->return_area = words[1];
             break;
+        case 0x318:  // a new context, and where to save it
+            if (words.size() < 3) break;
+            add_context();
+            contexts_[context_]->number = params_[0x3CA];
+            contexts_[context_]->save_area = words[1];
+            contexts_[context_]->fcg_area = params_[0x3C2];
+            break;
+        case 0x380: resuming_ = true; break;  // the last command of a switch
         case 0x086:
             if (words.size() < 4) break;
-            store(return_area_ + 4, raster_.read_back(words));
-            store(return_area_, {1});
+            store(contexts_[context_]->return_area + 4, raster_.read_back(words));
+            store(contexts_[context_]->return_area, {1});
+            break;
+        case 0x3AF:
+            if (words.size() < 4) break;
+            for (std::size_t i = contexts_.size(); i-- > 0;) {  // (comes before the context itself is loaded)
+                if (contexts_[i]->number != params_[0x3CA]) continue;
+                contexts_[i]->gl->set_window(static_cast<s16>(words[1] >> 16), static_cast<s16>(words[1]), static_cast<int>(words[2] >> 16),
+                                             static_cast<int>(words[2] & 0xFFFF), words[0] >> 16);
+                break;
+            }
             break;
         case 0x308: regs_[kOdmaCount] = words[0]; break;
         case 0x3D2: sequence_ = words[0]; break;
         case 0x1C0:
             // (words for the FCG itself, about a transfer that follows, can stand after the data)
-            if (words.size() > 1) raster_.data(std::span(words).subspan(1, std::min<std::size_t>(words[0], words.size() - 1)));
+            if (words.size() > 1) {
+                const auto data = std::span(words).subspan(1, std::min<std::size_t>(words[0], words.size() - 1));
+                if (!contexts_[context_]->gl->data(data)) raster_.data(data);
+            }
             break;
         default:
-            if (!raster_.command(cmd, words) && on_trace) on_trace("venice: unknown command");
+            if (!contexts_[context_]->gl->command(cmd, words) && !raster_.command(cmd, words) && on_trace) on_trace("venice: unknown command");
             break;
     }
 }
