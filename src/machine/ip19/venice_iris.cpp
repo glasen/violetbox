@@ -47,7 +47,7 @@ u32 VeniceGl::iris_words(u32 cmd) {
         case 0x008: case 0x01C: case 0x0C8: case 0x0DC: case 0x11C: case 0x19C: case 0x15C: return 4;
         case 0x177: return 5;
         case 0x006: case 0x046: case 0x146: case 0x186: case 0x1C6: return 6;
-        case 0x1A0: return 7;
+        case 0x1A0: case 0x0E0: return 7;
         case 0x021: case 0x061: case 0x1E1: case 0x161: case 0x1E2: case 0x0A1: return 8;
         case 0x125: return 10;
         case 0x0A8: return 16;
@@ -481,7 +481,15 @@ bool VeniceGl::iris_command(u32 cmd, std::span<const u32> w) {
             mode_command(0x0B0, std::array<u32, 1>{!w.empty() && w[0] ? 0x1C02u : 0x1C00u});
             names_.clear();
             break;
-        case 0x049: case 0x10C: case 0x1CB: case 0x1DB: case 0x16A: case 0x0E0: case 0x1CC: case 0x15B: break;
+        case 0x0E0:  // on?, 0, what alpha does (choose the samples; the same, and become 1; nothing), the mask (negative: its opposite), samples
+            if (w.size() < 5) break;
+            if (samples_ != w[4]) sample_window(w[4]);
+            s_.multisample = w[0] != 0;
+            s_.alpha_to_mask = w[2] < 2, s_.alpha_to_one = w[2] == 1;
+            s_.sample_mask = true, s_.mask_value = std::abs(r(3)), s_.mask_inverted = std::signbit(r(3));
+            break;
+        case 0x16A: sample_positions(w.subspan(1)); break;
+        case 0x049: case 0x10C: case 0x1CB: case 0x1DB: case 0x1CC: case 0x15B: break;
         case 0x0A8: case 0x054: break;
         default: return iris_pixels(cmd, w);
     }

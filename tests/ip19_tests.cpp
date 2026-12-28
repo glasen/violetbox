@@ -990,6 +990,23 @@ TEST(ip19_venice_iris_gl_shapes) {
     CHECK_EQ(b.pixel(5, 5), 0x00FF00u);
 }
 
+TEST(ip19_venice_iris_gl_samples) {
+    IrisBoard b;
+    const auto f = Board::f;
+    const auto set = [&](u32 on, u32 alpha, float mask, u32 samples) { b.send(0x0E0, {on, 0, alpha, f(mask), samples, 0x20, 0}); };
+    const auto white = [&] {
+        b.send(0x0C7, {0xFFFFFFFF});
+        b.box(2, 2, 10, 10);
+        return b.pixel(5, 5);
+    };
+    set(1, 2, 0.25f, 4);
+    CHECK_EQ(white(), 0x404040u);
+    set(1, 2, -0.25f, 4);  // the others
+    CHECK_EQ(white(), 0xFFFFFFu);
+    set(1, 2, 1, 0);
+    CHECK_EQ(white(), 0xFFFFFFu);
+}
+
 TEST(ip19_venice_iris_gl_concave_polygon) {
     IrisBoard b;
     b.send(0x093, {1});

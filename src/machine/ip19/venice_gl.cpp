@@ -1177,7 +1177,8 @@ void VeniceGl::sample_window(unsigned count) {
     // The library's own places, which it does not always send
     static constexpr std::array<u32, 4> kFour{0x2F, 0x19, 0x0D, 0x3B};
     static constexpr std::array<u32, 8> kEight{0x3F, 0x1A, 0x0C, 0x20, 0x2D, 0x01, 0x16, 0x33};
-    sample_positions(samples_ > 4 ? std::span<const u32>(kEight) : std::span<const u32>(kFour));
+    static constexpr std::array<u32, 16> kSixteen{0x01, 0x25, 0x14, 0x2B, 0x1A, 0x3E, 0x0F, 0x30, 0x11, 0x2E, 0x0D, 0x32, 0x03, 0x3C, 0x1F, 0x20};
+    sample_positions(samples_ > 8 ? std::span<const u32>(kSixteen) : samples_ > 4 ? std::span<const u32>(kEight) : std::span<const u32>(kFour));
 }
 
 // x and y in 1/8 of a pixel, three bits each

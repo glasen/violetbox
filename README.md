@@ -102,7 +102,7 @@ SiliconGhostImproved is under active development. What works today:
 - **Onyx (IP19):** with `--machine onyx`, one, two or four R4400 at 150 MHz, 128 MB and
   RealityEngine² graphics. IRIX 6.5.22 and 5.3 run to the desktop, with
   keyboard, mouse, SCSI disk and CD-ROM and networking. OpenGL and IRIS GL programs draw through
-  the board, textures included. Still missing: sound and multisampling. See [The Onyx](#the-onyx).
+  the board, textures and multisampling included. Still missing: sound. See [The Onyx](#the-onyx).
 - **CPU:** the full R4000/R4400 and R4600 (MIPS III) and R5000 (MIPS IV)
   integer and floating-point instruction sets, TLB, exceptions, 32/64-bit
   addressing and cache tag operations, with or without a secondary cache.
