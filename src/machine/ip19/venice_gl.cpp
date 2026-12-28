@@ -178,6 +178,10 @@ void VeniceGl::enable(u32 what, bool on) {
             limits_changed();
             break;
         case 0x8037: s_.offset_on = on; break;
+        case 0x8011: s_.filter = on; break;
+        case 0x8012: s_.filter_parted = on; break;
+        case 0x8024: s_.histogram = on; break;
+        case 0x802E: s_.extremes = on; break;
         default:
             if (what >= 0x3000 && what < 0x3006) s_.clip_enabled = on ? s_.clip_enabled | 1u << (what & 7) : s_.clip_enabled & ~(1u << (what & 7));
             if (what >= 0x0C60 && what < 0x0C64) s_.generators[what & 3].on = on;
@@ -207,6 +211,10 @@ bool VeniceGl::enabled(u32 what) const {
         case 0x0BF1: return s_.logic;
         case 0x0C11: return s_.scissor_on;
         case 0x8037: return s_.offset_on;
+        case 0x8011: return s_.filter;
+        case 0x8012: return s_.filter_parted;
+        case 0x8024: return s_.histogram;
+        case 0x802E: return s_.extremes;
         default:
             if (what >= 0x3000 && what < 0x3006) return s_.clip_enabled >> (what & 7) & 1;
             if (what >= 0x0C60 && what < 0x0C64) return s_.generators[what & 3].on;
@@ -305,6 +313,7 @@ void VeniceGl::restore(u32 groups, const State& old) {
     if (groups & 0x4) copy(&S::line_width, &S::smooth_lines, &S::stipple_lines, &S::line_factor, &S::line_pattern);
     if (groups & 0x8) copy(&S::smooth_polygons, &S::cull, &S::cull_face, &S::front_face, &S::polygon_mode, &S::stipple_polygons, &S::offset_on, &S::offset_factor, &S::offset_bias);
     if (groups & 0x10) copy(&S::polygon_pattern);
+    if (groups & 0x2020) copy(&S::filter, &S::filter_parted, &S::histogram, &S::extremes);
     if (groups & 0x40)
         copy(&S::lights, &S::materials, &S::scene_ambient, &S::local_viewer, &S::two_sided, &S::lighting, &S::color_material,
              &S::color_material_face, &S::color_material_mode, &S::smooth);
@@ -358,7 +367,8 @@ void VeniceGl::bind(std::span<const u32> w, bool levels) {
     texture_.on = true;
     texture_.levels = levels;
     texture_.min_filter = filter & 3;
-    texture_.mag_linear = filter >> 2 & 1;
+    magnifier(filter);
+    texture_.table_on = w[levels ? 1 : 0] & 0x30;
     texture_.clamp = {wraps[0] != 0, wraps[1] != 0, wraps[2] != 0};
     texture_.environment = w[levels ? 28 : 10];
     texture_.alpha_kept = w[levels ? 29 : 11] != 0;
@@ -370,16 +380,44 @@ void VeniceGl::bind(std::span<const u32> w, bool levels) {
         if (found == planes_->textures.end()) break;
         texture_.images.push_back(found->second);
     }
+    texture_.detail.reset();
+    if (!levels || texture_.more != Texture::More::Detail) return;
+    const auto found = planes_->textures.find((w[26] & 0xFFFFF) | (~first & 0x100000));  // in the other bank
+    if (found != planes_->textures.end()) texture_.detail = found->second;
 }
 
-// Command 139: the program's own image follows, which the board converts.
-VeniceGl::Vec VeniceGl::sample(const VeniceTexels& image, const std::array<float, 3>& at, bool linear) const {
+// How a texture is magnified: bits 2 to 6 say with what, 9 to 11 the size of the detail image's texels.
+void VeniceGl::magnifier(u32 filter) {
+    using More = Texture::More;
+    texture_.more = filter & 0x10 ? More::Detail : filter & 0x08 ? More::Sharpen : More::Nothing;
+    texture_.mag_linear = texture_.more != More::Nothing || (filter >> 2 & 1);
+    texture_.more_color = (filter & 0x60) != 0x40, texture_.more_alpha = (filter & 0x60) != 0x20;
+    texture_.detail_adds = filter & 4;
+    texture_.detail_repeats = static_cast<float>(1u << (4 - std::min(filter >> 9 & 7, 4u)));
+}
+
+// Commands 1AF and 16F: 16 pairs of words with two values of 12 bits each. The upper eight pairs are for the first four halvings of
+// a texel's size, from the end of each: the low half of the first word, its high half, then the second word. A value has eight bits
+// and, in the lowest two of the others, its magnitude. The board scales the distance from the middle grey with a detail curve, and
+// the distance to the next level with a sharpen curve.
+void VeniceGl::curve(std::span<const u32> w, bool detail) {
+    if (w.size() < 32) return;
+    const auto value = [&](unsigned pair, unsigned level) {
+        const u32 v = w[pair * 2 + level / 2] >> (level & 1) * 12;
+        return static_cast<float>(static_cast<s8>(v >> 4)) * static_cast<float>(1u << (v & 3)) / 128;
+    };
+    Strengths& c = detail ? detail_ : sharpen_;
+    for (unsigned i = 0; i < 32; ++i) c[i] = value(15 - i % 8, i / 8);
+    c[32] = value(0, 3);
+}
+
+VeniceGl::Vec VeniceGl::sample(const VeniceTexels& image, const std::array<float, 3>& at, bool linear, const std::array<bool, 3>& clamps) const {
     const std::array<int, 3> size{image.width, image.height, image.depth};
     std::array<int, 3> x{}, next{};  // the nearest texels, and how much of the next ones
     std::array<float, 3> part{};
     const unsigned dimensions = image.depth > 1 ? 3 : 2;
     for (unsigned i = 0; i < dimensions; ++i) {
-        const bool clamp = texture_.clamp[i];
+        const bool clamp = clamps[i];
         const auto wrap = [&](int v) { return clamp ? std::clamp(v, 0, size[i] - 1) : v & (size[i] - 1); };
         const float v = (clamp ? std::clamp(at[i], 0.0f, 1.0f) : at[i] - std::floor(at[i])) * static_cast<float>(size[i]);
         if (!linear) {
@@ -408,18 +446,39 @@ VeniceGl::Vec VeniceGl::sample(const VeniceTexels& image, const std::array<float
 void VeniceGl::texture(const std::array<float, 3>& at, float rho, float* color) const {
     if (texture_.images.empty() || !std::isfinite(at[0]) || !std::isfinite(at[1]) || !std::isfinite(at[2])) return;
     Vec c;
-    if (rho <= 1) c = sample(*texture_.images[0], at, texture_.mag_linear);
-    else if (!texture_.levels) c = sample(*texture_.images[0], at, texture_.min_filter != 0);
+    const auto& clamp = texture_.clamp;
+    if (rho <= 1) {
+        c = sample(*texture_.images[0], at, texture_.mag_linear, clamp);
+        const bool sharpen = texture_.more == Texture::More::Sharpen && texture_.images.size() > 1, detail = texture_.more == Texture::More::Detail && texture_.detail;
+        if (rho < 1 && (sharpen || detail)) {
+            const float far = rho > 0 ? std::min(-std::log2(rho) * 8, 32.0f) : 32;
+            const float strength = (sharpen ? sharpen_ : detail_)[static_cast<std::size_t>(far)];
+            Vec other;
+            if (sharpen) other = sample(*texture_.images[1], at, true, clamp);
+            else {
+                const std::array<float, 3> there{at[0] * static_cast<float>(texture_.images[0]->width) * texture_.detail_repeats / static_cast<float>(texture_.detail->width),
+                                                 at[1] * static_cast<float>(texture_.images[0]->height) * texture_.detail_repeats / static_cast<float>(texture_.detail->height), 0};
+                other = sample(*texture_.detail, there, true, {});
+            }
+            for (unsigned i = 0; i < 4; ++i) {
+                if (!(i < 3 ? texture_.more_color : texture_.more_alpha)) continue;
+                const float change = sharpen ? other[i] - c[i] : texture_.detail_adds ? other[i] - 0.5f : c[i] * (other[i] - 0.5f);
+                c[i] = std::clamp(c[i] + strength * change, 0.0f, 1.0f);
+            }
+        }
+    } else if (!texture_.levels) c = sample(*texture_.images[0], at, texture_.min_filter != 0, clamp);
     else {
         const float last = static_cast<float>(texture_.images.size() - 1), level = std::min(std::log2(rho), last);
-        if (texture_.min_filter < 2) c = sample(*texture_.images[static_cast<std::size_t>(level + 0.5f)], at, texture_.min_filter == 1);
+        if (texture_.min_filter < 2) c = sample(*texture_.images[static_cast<std::size_t>(level + 0.5f)], at, texture_.min_filter == 1, clamp);
         else {
             const std::size_t low = static_cast<std::size_t>(level), high = std::min(low + 1, texture_.images.size() - 1);
             const float part = level - static_cast<float>(low);
-            const Vec a = sample(*texture_.images[low], at, true), b = sample(*texture_.images[high], at, true);
+            const Vec a = sample(*texture_.images[low], at, true, clamp), b = sample(*texture_.images[high], at, true, clamp);
             for (unsigned i = 0; i < 4; ++i) c[i] = a[i] + (b[i] - a[i]) * part;
         }
     }
+    if (texture_.table_on && texture_.table)
+        for (unsigned i = 0; i < 4; ++i) c[i] = unpack(texture_.table->texels[static_cast<std::size_t>(c[i] * 255 + 0.5f)])[i];
     const float alpha = texture_.alpha_kept ? 1 : c[3];
     switch (texture_.environment) {
         case 0x1C: for (unsigned i = 0; i < 3; ++i) color[i] = c[i]; return;  // DECAL with three components, and with four
@@ -1354,8 +1413,27 @@ bool VeniceGl::command(u32 cmd, std::span<const u32> w) {
             if (at(0) < 2) texture_.clamp[at(0)] = at(1) != 0;
             if (at(0) == 4) texture_.clamp[2] = at(1) != 0;
             if (at(0) == 2) texture_.min_filter = at(1) & 3;
-            if (at(0) == 3) texture_.mag_linear = at(1) >> 2 & 1;
+            if (at(0) == 3) magnifier(at(1));
             break;
+        case 0x1AF: curve(w, true); break;
+        case 0x16F: curve(w, false); break;
+        case 0x076: case 0x1CD: break;  // (the ends of these)
+        case 0x12F: table_loading_.insert(table_loading_.end(), w.begin(), w.end()); break;
+        case 0x18D: {  // the end of a table: 256 times red and alpha, then green and blue, two entries in a word with the first one low
+            if (table_loading_.size() >= 256) {
+                auto table = std::make_shared<VeniceTexels>();
+                table->width = 256, table->height = 1;
+                table->texels.resize(256);
+                for (std::size_t i = 0; i < 256; ++i) {
+                    const auto half = [&](std::size_t k) { return table_loading_[k / 2] >> (k & 1 ? 16 : 0); };
+                    const u32 ra = half(i), gb = half(256 + i);
+                    table->texels[i] = (ra & 0xFF) | (ra & 0xFF00) << 16 | (gb & 0xFFFF) << 8;
+                }
+                texture_.table = std::move(table);
+            }
+            table_loading_.clear();
+            break;
+        }
         case 0x032: texture_.environment = at(0), texture_.alpha_kept = at(1) != 0; break;
         case 0x015:  // a register of the raster memory
             if (at(0) >= 0x2D && at(0) <= 0x2F) texture_.color[at(0) - 0x2D] = integer(at(1)) / 4095;
@@ -1414,7 +1492,7 @@ bool VeniceGl::command(u32 cmd, std::span<const u32> w) {
             break;
         case 0x0B3: if (error_ == 0) error_ = at(0); break;  // an error that the library found
         case 0x0B6: if (at(0)) answer_({}); break;  // wait until all is drawn
-        case 0x053: case 0x04B: case 0x1FE: case 0x132: break;  // settings that change nothing here
+        case 0x053: case 0x04B: case 0x132: break;  // settings that change nothing here
         default: return window_w_ > 0 && (pixel_command(cmd, w) || mode_command(cmd, w));  // (the X server has its own ways with images)
     }
     return true;

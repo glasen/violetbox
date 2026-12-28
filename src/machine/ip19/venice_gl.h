@@ -150,6 +150,7 @@ private:
         };
         std::array<Generator, 4> generators{{{false, 0x2400, {1, 0, 0, 0}, {1, 0, 0, 0}}, {false, 0x2400, {0, 1, 0, 0}, {0, 1, 0, 0}}, {}, {}}};
         u32 matrix_mode = 2;  // 1 projection, 2 modelview, 3 texture
+        bool filter = false, filter_parted = false, histogram = false, extremes = false;  // for images
     };
 
     // How a program's image lies in the words that arrive
@@ -181,8 +182,13 @@ private:
     std::optional<std::size_t> place_of(int x, int y) const;
     const std::vector<u32>& read_plane() const;
     u32 read_pixel(std::size_t at) const;  // of that
-    Vec fetch(int x, int y, u32 format) const;
-    Vec transferred(Vec c) const;
+    Vec fetch(int x, int y, u32 format, bool whole = false) const;  // whole: only as far as before a filter
+    Vec transferred(Vec c) const { return after_filter(before_filter(c)); }
+    Vec before_filter(Vec c) const;
+    Vec after_filter(Vec c) const;
+    // An image as a whole goes through the filter and is counted; false if that was all.
+    bool whole_images() const { return s_.filter || s_.filter_parted || s_.histogram || s_.extremes; }
+    bool through(std::vector<Vec>& image, int& width, int& height);
     float transferred_index(float index, bool stencil) const;
     Vec from_index(float index) const;
 
@@ -270,7 +276,9 @@ private:
     void generate(Vertex& v, const Vec& object, const std::array<float, 3>& normal);
     std::array<float, 3> eye_normal();
     void texture(const std::array<float, 3>& at, float rho, float* color) const;
-    Vec sample(const VeniceTexels& image, const std::array<float, 3>& at, bool linear) const;
+    Vec sample(const VeniceTexels& image, const std::array<float, 3>& at, bool linear, const std::array<bool, 3>& clamp) const;
+    void magnifier(u32 filter);
+    void curve(std::span<const u32> words, bool detail);
     void light_parameter(std::span<const u32> w, bool integers);
     void material_parameter(std::span<const u32> w, bool integers);
     void limits_changed();
@@ -331,7 +339,18 @@ private:
         std::vector<std::shared_ptr<const VeniceTexels>> images;
         Vec color{};  // for the environment
         std::array<float, 2> used{1, 1};  // the part of the image that the coordinates 0 to 1 cover
+        // Magnified textures can get more contrast from the level below, or a second image that repeats on them.
+        enum class More : u32 { Nothing = 0, Sharpen = 1, Detail = 2 } more = More::Nothing;
+        bool more_color = true, more_alpha = true, detail_adds = false;
+        float detail_repeats = 1;  // texels of the detail image to one of the other
+        std::shared_ptr<const VeniceTexels> detail;
+        bool table_on = false;
+        std::shared_ptr<const VeniceTexels> table;  // 256 colours: a filtered texel's parts each look up their own
     } texture_;
+    // How strong these are, by an eighth of a halving of the texel's size on the screen, and beyond four halvings
+    using Strengths = std::array<float, gpu::kCurve>;
+    Strengths sharpen_{}, detail_{};
+    std::vector<u32> table_loading_;
     std::vector<u32> load_, loading_;  // a load command and its data so far
 
     enum class Wants { Nothing, Bitmap, Stipple, Texture, Texels, Pixels } wants_ = Wants::Nothing;
@@ -345,8 +364,29 @@ private:
         Vec scale{1, 1, 1, 1}, bias{};
         float depth_scale = 1, depth_bias = 0, shift = 0, offset = 0;
         Vec matrix_scale{1, 1, 1, 1}, matrix_bias{};  // after the colour matrix
+        Vec filter_scale{1, 1, 1, 1}, filter_bias{};  // after a filter
         bool map_color = false, map_stencil = false;
     } transfer_;
+    struct Filter {
+        int width = 0, height = 0;
+        u32 format = 0;  // GL's
+        std::vector<float> weights;  // as they arrive; width times height, or a row and a column
+        std::vector<Vec> by_part;    // for R, G, B, A, once all are there
+        bool alpha() const { return format == 0x1908 || format == 0x190A || format == 0x8049; }  // else that stays as it is
+    };
+    std::array<Filter, 2> filters_;  // the plain one, and the one of a row and a column
+    void filter_words(std::span<const u32> words);
+    struct {
+        u32 width = 0;
+        std::vector<u8> parts;    // which of R, G, B, A are counted
+        std::vector<u32> counts;  // all of the first part, then the next
+        bool sink = false;        // the image ends here
+    } histogram_;
+    struct {
+        std::vector<u8> parts;
+        Vec low{}, high{};
+        bool sink = false;
+    } extremes_;
     std::array<std::vector<float>, 10> maps_{};  // in the order of GL's names, from I_TO_I to A_TO_A
     std::size_t map_ = 0, map_at_ = 0;
     std::array<float, 2> zoom_{1, 1};

@@ -1351,7 +1351,8 @@ namespace {
 // What a scene of many shapes at random uses besides colours and depth
 enum Feature : u32 {
     kTextures = 1, kBlending = 2, kStencils = 4, kFogs = 8, kSmoothEdges = 16, kPatterns = 32, kLogics = 64, kBitmaps = 128, kBothBuffers = 256,
-    kLooks = 512, kAlpha = 1024, kMipmaps = 2048, kIndices = 4096
+    kLooks = 512, kAlpha = 1024, kMipmaps = 2048, kIndices = 4096,
+    kMagnifiers = 8192
 };
 
 void random_scene(Board& b, u32 uses, unsigned shapes) {
@@ -1386,6 +1387,20 @@ void random_scene(Board& b, u32 uses, unsigned shapes) {
     };
     if (uses & kTextures)
         for (u32 l = 0; l < 6; ++l) texture((l & 1) ? 0 : 0x100000, 0x400 * (l + 1), 32 >> l);
+    if (uses & kMagnifiers) {
+        texture(0, 0x4000, 256);
+        for (const u32 cmd : {0x16Fu, 0x1AFu}) {  // curves as the library makes them, then a table
+            b.venice.fifo_write(cmd << 5, 0);
+            for (u32 i = 1; i < 32; ++i) b.venice.fifo_write(0, cmd == 0x16F ? 0xE01001 + i * 0x20020 : 0x101001 + i * 0x10020);
+            b.venice.fifo_write(0xFF << 5, 0);
+        }
+        for (u32 k = 0; k < 8; ++k) {
+            b.venice.fifo_write(0x12F << 5, next());
+            for (u32 i = 1; i < 32; ++i) b.venice.fifo_write(0, next() << 16 | next());
+            b.venice.fifo_write(0xFF << 5, 0);
+        }
+        b.send(0x18D, {0x100});
+    }
     for (unsigned k = 0; k < shapes; ++k) {
         if (k % 7 == 0) {
             b.send(0x009, {0x200 + next() % 8});
@@ -1395,11 +1410,14 @@ void random_scene(Board& b, u32 uses, unsigned shapes) {
         if (k % 5 == 0) b.send(0x109, {next() % 3 != 0});
         if (uses & kTextures && k % 6 == 0) {
             static constexpr std::array<u32, 4> kWays{0x60, 0x68, 0x1C, 0x54};
-            const u32 way = kWays[next() % 4], clamp = next() % 2, filter = next() % 8;
+            u32 clamp = next() % 2, filter = next() % 8;
+            const u32 way = kWays[next() % 4], table = uses & kMagnifiers && next() % 3 == 0 ? 0x30 : 0;
+            if (uses & kMagnifiers) filter = (filter & 7) | std::array<u32, 7>{0x60, 0x10, 0x30, 0x50, 0x08, 0x28, 0x48}[next() % 7] | (next() % 5) << 9;
             for (u32 i = 0; i < 3; ++i) b.send(0x015, {0x2D + i, next() & 0xFFF});
             if (uses & kMipmaps) {
                 std::vector<u32> w(30);
-                w[0] = 4, w[2] = w[3] = f(1), w[5] = 5 << 12 | 0x55, w[8] = clamp, w[9] = next() % 2, w[11] = filter, w[28] = way, w[29] = next() % 2;
+                w[0] = 4, w[1] = 7 | table, w[2] = w[3] = f(1), w[5] = 5 << 12 | 0x55, w[8] = clamp, w[9] = next() % 2, w[11] = filter, w[28] = way, w[29] = next() % 2;
+                w[26] = 0x4000;  // the detail image
                 for (u32 l = 0; l < 6; ++l) w[12 + l] = 0x400 * (l + 1) | (l == 0 ? 0x100000 : 0);
                 b.venice.fifo_write(0x12E << 5, w[0]);
                 for (u32 i = 1; i < 30; ++i) b.venice.fifo_write(0, w[i]);
@@ -1495,8 +1513,130 @@ TEST(ip19_venice_gl_on_its_own_thread_is_the_same) {
 
 // The host's graphics card draws the picture that the processor does; a card may round a colour the other way now and then.
 // Without a card that can there is nothing to test.
+// Textures that get finer when they are magnified, and with a table of colours; by the numbers that IRIX 6.5's library sends
+TEST(ip19_venice_gl_magnified_textures) {
+    Board b;
+    b.program();
+    const auto f = Board::f;
+    const auto block = [&](u32 cmd, const std::vector<u32>& words) {
+        b.venice.fifo_write(cmd << 5, words[0]);
+        for (std::size_t i = 1; i < words.size(); ++i) b.venice.fifo_write(0, words[i]);
+        b.venice.fifo_write(0xFF << 5, 0);
+    };
+    const auto texture = [&](u32 bank, u32 at, u32 size, auto&& texel) {
+        std::vector<u32> load(39);
+        load[2] = bank, load[3] = at, load[5] = 3, load[6] = load[7] = size, load[8] = 1;
+        for (u32 i = 14; i < 18; ++i) load[i] = f(1);
+        load[23] = 4, load[25] = 2, load[29] = load[30] = 0x8080808, load[35] = size * size;
+        b.venice.fifo_write(0x8000 | 0x139 << 5, 39);
+        for (const u32 w : load) b.venice.fifo_write(0, w);
+        b.venice.fifo_write(0xFF << 5, 0);
+        std::vector<u32> texels{size * size};
+        for (u32 i = 0; i < size * size; ++i) texels.push_back(texel(i % size) * 0x1010100 | 0xFF);
+        block(0x1C0, texels);
+    };
+    const auto quad = [&](u32 filter, u32 format) {  // four texels over 64 pixels: 16 times as large, along x
+        std::vector<u32> w(30);
+        w[0] = 1, w[1] = format, w[2] = w[3] = f(1), w[4] = 4, w[5] = 0x1022, w[11] = filter, w[12] = 0x100004, w[13] = 0xC, w[26] = 0x40, w[28] = 8;
+        block(0x12E, w);
+        b.send(0x07E, {f(1), f(1), f(1)});
+        b.send(0x013, {0});
+        for (const auto& [x, y] : {std::pair{0, 0}, {1, 0}, {1, 1}, {0, 1}}) b.send(0x005, {f(static_cast<float>(x)), f(static_cast<float>(y) / 2)}), b.send(0x001, {f(static_cast<float>(2 * x - 1)), f(static_cast<float>(2 * y - 1))});
+        b.send(0x007, {0});
+        return b.pixel(5, 9);
+    };
+    const auto near = [](u32 is, u32 grey) { return std::abs(static_cast<int>(is & 0xFF) - static_cast<int>(grey)) < 5 && (is & 0xFF) * 0x10101 == is; };
+    texture(0x100000, 4, 4, [](u32) { return 0x80u; });
+    texture(0, 0xC, 2, [](u32) { return 0x40u; });
+    texture(0, 0x40, 256, [](u32 x) { return x & 8 ? 0u : 0xFFu; });
+    block(0x16F, {0x1001, 0xE02001, 0x1001, 0xE02001, 0x1001, 0xE02001, 0x1001, 0xE02001, 0x1001, 0xE02001, 0x1001, 0xE02001, 0x1001, 0xE02001, 0x1001, 0xE02001,
+                  0xE09F05, 0xC21D11, 0xE29F25, 0xC41D31, 0xE49F45, 0xC61D51, 0xE69F65, 0xC81D71, 0xE89F85, 0xCA1D91, 0xEA9FA5, 0xCC1DB1, 0xEC9FC5, 0xCE1DD1, 0xEE9FE5, 0xD01DF1});
+    CHECK(near(quad(0x66, 7), 0x80));
+    CHECK(near(quad(0x0A, 7), 0xC0));  // as far from the next level again
+    CHECK(near(quad(0x2A, 7), 0xC0));
+    CHECK(near(quad(0x4A, 7), 0x80));  // only the alpha part
+    block(0x1AF, {0x1001, 0x401001, 0x1001, 0x401001, 0x1001, 0x401001, 0x1001, 0x401001, 0x1001, 0x401001, 0x1001, 0x401001, 0x1001, 0x401001, 0x1001, 0x401001,
+                  0x1F90FD, 0x3E12F1, 0x1D90DD, 0x3C12D1, 0x1B90BD, 0x3A12B1, 0x19909D, 0x381291, 0x17907D, 0x361271, 0x15905D, 0x341251, 0x13903D, 0x321231, 0x11901D, 0x301211});
+    CHECK(near(quad(0x12, 7), 0xBF));  // half as bright again where the detail is white
+    CHECK(near(quad(0x16, 7), 0xFF));
+    CHECK(near(b.pixel(12, 9), 0));
+    // A table that turns red around, keeps green and halves blue
+    for (u32 k = 0; k < 8; ++k) {
+        std::vector<u32> w;
+        for (u32 i = 0; i < 32; ++i) {
+            const u32 low = (k & 3) * 64 + i * 2, high = low + 1;
+            w.push_back(k < 4 ? (0xFFFF - high) << 16 | (0xFFFF - low) : (high / 2 << 8 | high) << 16 | (low / 2 << 8 | low));
+        }
+        block(0x12F, w);
+    }
+    b.send(0x18D, {0x100});
+    CHECK_EQ(quad(0x66, 0x37), 0x7F8040u);
+    // An interrupt can part a command from the rest of its words.
+    for (u32 k = 0; k < 8; ++k) {
+        b.venice.fifo_write(0x12F << 5, 0);
+        b.venice.fifo_write(0xFF << 5, 0);
+        for (u32 i = 1; i < 32; ++i) b.venice.fifo_write(0, 0);
+        b.venice.fifo_write(0xFF << 5, 0);
+    }
+    b.send(0x18D, {0x100});
+    CHECK_EQ(quad(0x66, 0x37), 0u);
+    CHECK(near(quad(0x66, 7), 0x80));
+}
+
+// Images through a filter, and counted: how many pixels have which value, and the lowest and highest
+TEST(ip19_venice_gl_filters_and_counts_images) {
+    Board b;
+    b.program();
+    const auto f = Board::f;
+    const u32 third = f(1.0f / 9);
+    b.send(0x1F2, {0, 0});
+    b.send(0x035, {0, 0, 64, 32});
+    b.send(0x074, {f(-1), f(-1), 0});
+    const auto draw = [&] {  // six by three pixels, black and white by halves
+        b.send(0x12C, {6, 3, 0, 0, 4, 2, 1, 0, 0x3000FFFF, 0x8080808, 0x8080808, 0x1111, 0x1111, 0x1111, 0x1111, 18, 5, 2, 0});
+        b.venice.fifo_write(0x1C0 << 5, 18);
+        for (u32 i = 0; i < 18; ++i) b.venice.fifo_write(0, i % 6 < 3 ? 0xFF : ~0u);
+        b.venice.fifo_write(0xFF << 5, 0);
+    };
+    b.send(0x114, {0xB, 2});
+    const std::vector<u32> filter{0x8011, 1, 3, 3, 9, third, third, third, third, third, third, third, third, third, f(6409)};
+    b.venice.fifo_write(0x8000 | 0x1EE << 5, static_cast<u32>(filter.size()));
+    for (const u32 w : filter) b.venice.fifo_write(0, w);
+    b.venice.fifo_write(0xFF << 5, 0);
+    b.send(0x01E, {0x4000, 0, 0, f(1), 0});
+    b.send(0x131, {0x4000});
+    b.send(0x071, {0x8011});
+    draw();
+    for (const auto& [x, c] : {std::pair{0u, 0u}, {1u, 0x555555u}, {2u, 0xAAAAAAu}, {3u, 0xFFFFFFu}, {4u, 0x0000FFu}}) CHECK_EQ(b.pixel(x, 0), c);  // smaller by two
+    CHECK_EQ(b.pixel(0, 1), 0x0000FFu);
+    b.send(0x0B1, {0x8011});
+    // A histogram of 16 steps of red and alpha, which is all that happens with the image
+    b.send(0x1FD, {16, 0x190A, 1, 0});
+    b.send(0x071, {0x8024});
+    draw();
+    CHECK_EQ(b.pixel(0, 0), 0u);
+    b.send(0x115, {0xDEADBEEF, 0xDEADBEEF});
+    CHECK_EQ(b.word(0x62004), 9u);
+    CHECK_EQ(b.word(0x62004 + 4 * 15), 9u);
+    CHECK_EQ(b.word(0x62004 + 4 * 16), 0u);
+    CHECK_EQ(b.word(0x62004 + 4 * 31), 18u);
+    CHECK_EQ(b.word(0x62004 + 4 * 47), 0u);  // of the second engine
+    b.send(0x1FD, {0, 0x190A, 1, 1});
+    b.send(0x115, {0xDEADBEEF, 0xDEADBEEF});
+    CHECK_EQ(b.word(0x62004), 0u);
+    b.send(0x0B1, {0x8024});
+    b.send(0x1FE, {0, 0x1907, 0});
+    b.send(0x071, {0x802E});
+    draw();
+    b.send(0x195, {0xDEADBEEF, 0xDEADBEEF});
+    for (const u32 engine : {0u, 0x20u, 0x2C0u}) {
+        CHECK_EQ(b.word(0x62004 + engine), 0u);
+        CHECK_EQ(b.word(0x62008 + engine), f(1));
+    }
+}
+
 TEST(ip19_venice_gl_on_the_graphics_card_is_the_same) {
-    static constexpr std::array<u32, 14> kScenes{0, kTextures, kTextures | kMipmaps, kBlending, kStencils, kFogs, kSmoothEdges, kPatterns, kLogics, kBitmaps,
+    static constexpr std::array<u32, 15> kScenes{0, kTextures, kTextures | kMipmaps, kTextures | kMipmaps | kMagnifiers, kBlending, kStencils, kFogs, kSmoothEdges, kPatterns, kLogics, kBitmaps,
                                                  kBothBuffers | kLooks, kAlpha | kTextures, kIndices | kPatterns | kSmoothEdges, 0xFFF};
     for (const u32 uses : kScenes) {
         Board cpu, card;

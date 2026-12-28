@@ -77,9 +77,22 @@ bool VeniceGl::card_state(VeniceGpu& gpu) {
         o.min_filter = t.min_filter, o.environment = t.environment;
         std::copy_n(t.color.begin(), 3, o.env_colour);
         o.levels = static_cast<u32>(std::min<std::size_t>(t.images.size(), gpu::kLevels));
-        for (u32 l = 0; l < o.levels; ++l)
-            o.tw[l] = static_cast<u32>(t.images[l]->width), o.th[l] = static_cast<u32>(t.images[l]->height), o.td[l] = static_cast<u32>(t.images[l]->depth);
-        card_usable_ = gpu.textures(std::span(t.images).first(o.levels), o.tat);
+        using More = Texture::More;
+        const bool sharpen = t.more == More::Sharpen && o.levels > 1, detail = t.more == More::Detail && t.detail, table = t.table_on && t.table;
+        on(sharpen, gpu::kSharpen), on(detail, gpu::kDetail), on(t.detail_adds, gpu::kDetailAdds), on(table, gpu::kTable);
+        on(t.more_color, gpu::kMoreColour), on(t.more_alpha, gpu::kMoreAlpha);
+        if (sharpen || detail) std::copy_n((sharpen ? sharpen_ : detail_).begin(), gpu::kCurve, o.curve);
+        if (detail) {
+            o.detail_repeats[0] = static_cast<float>(t.images[0]->width) * t.detail_repeats / static_cast<float>(t.detail->width);
+            o.detail_repeats[1] = static_cast<float>(t.images[0]->height) * t.detail_repeats / static_cast<float>(t.detail->height);
+        }
+        std::array<std::shared_ptr<const VeniceTexels>, gpu::kImages> images;
+        std::copy_n(t.images.begin(), o.levels, images.begin());
+        if (detail) images[gpu::kLevels] = t.detail;
+        if (table) images[gpu::kLevels + 1] = t.table;
+        for (u32 i = 0; i < gpu::kImages; ++i)
+            if (images[i]) o.tw[i] = static_cast<u32>(images[i]->width), o.th[i] = static_cast<u32>(images[i]->height), o.td[i] = static_cast<u32>(images[i]->depth);
+        card_usable_ = gpu.textures(images, o.tat);
     }
     card_forgotten_ = gpu.forgotten();
     card_stale_ = false;

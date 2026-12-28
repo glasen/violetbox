@@ -481,7 +481,7 @@ bool VeniceGl::iris_command(u32 cmd, std::span<const u32> w) {
             mode_command(0x0B0, std::array<u32, 1>{!w.empty() && w[0] ? 0x1C02u : 0x1C00u});
             names_.clear();
             break;
-        case 0x049: case 0x10C: case 0x1CB: case 0x1DB: case 0x16A: case 0x0E0: case 0x1CC: case 0x15B: case 0x16F: case 0x1CD: case 0x1AF: case 0x076: break;
+        case 0x049: case 0x10C: case 0x1CB: case 0x1DB: case 0x16A: case 0x0E0: case 0x1CC: case 0x15B: break;
         case 0x0A8: case 0x054: break;
         default: return iris_pixels(cmd, w);
     }

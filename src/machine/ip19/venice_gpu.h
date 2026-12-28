@@ -47,7 +47,7 @@ public:
     u64 begin(unsigned span = 0);
     // A state for the batch's items (after begin(), which keeps room for one).
     u32 add_state(const gpu::State& s);
-    // The first texels of a texture's levels on the card; false if they do not fit. It can end the batch, so it comes before begin().
+    // The first texels of a texture's images (null: none) on the card; false if they do not fit. It can end the batch, so it comes before begin().
     bool textures(std::span<const std::shared_ptr<const VeniceTexels>> images, u32* at);
     u64 forgotten() const { return forgotten_; }  // goes up when textures() has new places for all
     // Room for the pixels of a span (after begin()), and where that is.

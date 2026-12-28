@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <limits>
 #include <optional>
 #include <utility>
 
@@ -86,6 +87,21 @@ std::span<const u8> components(u32 format) {
     }
 }
 
+constexpr unsigned kEngines = 12;  // that work on geometry and images; the library knows how many there are
+
+// The parts of a colour that a histogram in one of GL's formats has
+std::vector<u8> counted(u32 format) {
+    switch (format) {
+        case 0x1904: return {1};
+        case 0x1905: return {2};
+        case 0x1906: return {3};
+        case 0x1907: return {0, 1, 2};
+        case 0x1908: case 0x8000: return {0, 1, 2, 3};
+        case 0x190A: return {0, 3};
+        default: return {0};
+    }
+}
+
 float entry(const std::vector<float>& map, float at) {
     return map.empty() ? at : map[static_cast<std::size_t>(std::clamp(at, 0.0f, 1.0f) * static_cast<float>(map.size() - 1) + 0.5f)];
 }
@@ -126,15 +142,77 @@ VeniceGl::Vec VeniceGl::Image::operator()(std::span<const u32> words, std::size_
     return c;
 }
 
-VeniceGl::Vec VeniceGl::transferred(Vec c) const {
+VeniceGl::Vec VeniceGl::before_filter(Vec c) const {
     for (unsigned i = 0; i < 4; ++i) c[i] = c[i] * transfer_.scale[i] + transfer_.bias[i];
     if (transfer_.map_color) for (unsigned i = 0; i < 4; ++i) c[i] = entry(maps_[6 + i], c[i]);
+    return c;
+}
+
+VeniceGl::Vec VeniceGl::after_filter(Vec c) const {
     if (const Matrix& m = matrices_[3].back(); m != kIdentity || transfer_.matrix_scale != Vec{1, 1, 1, 1} || transfer_.matrix_bias != Vec{}) {
         const Vec v = c;
         for (unsigned i = 0; i < 4; ++i)
             c[i] = (v[0] * m[i] + v[1] * m[4 + i] + v[2] * m[8 + i] + v[3] * m[12 + i]) * transfer_.matrix_scale[i] + transfer_.matrix_bias[i];
     }
     return c;
+}
+
+// Command 5EE: a filter's target, 1 (first part), width, height, the number of weights, up to 25 of them, then the format as a
+// float; the other parts have 0 for all but the target and the number.
+void VeniceGl::filter_words(std::span<const u32> w) {
+    if (w.size() < 7) return;
+    Filter& filter = filters_[w[0] == 0x8012];
+    if (w[1]) {
+        filter = {};
+        filter.format = static_cast<u32>(std::bit_cast<float>(w.back()));
+        if (w[2] - 1 >= 16 || w[3] - 1 >= 16) return;
+        filter.width = static_cast<int>(w[2]), filter.height = static_cast<int>(w[3]);
+    }
+    const std::size_t parts = filter.format == 0x1907 ? 3 : filter.format == 0x1908 ? 4 : filter.format == 0x190A ? 2 : 1;
+    const std::size_t entries = static_cast<std::size_t>(w[0] == 0x8012 ? filter.width + filter.height : filter.width * filter.height);
+    for (std::size_t i = 0; i < 25 && 5 + i + 1 < w.size() && filter.weights.size() < entries * parts; ++i) filter.weights.push_back(std::bit_cast<float>(w[5 + i]));
+    if (filter.weights.size() < entries * parts || !filter.by_part.empty()) return;
+    for (std::size_t i = 0; i < entries; ++i) {
+        const float* v = &filter.weights[i * parts];
+        filter.by_part.push_back(parts >= 3 ? Vec{v[0], v[1], v[2], parts == 4 ? v[3] : 0} : Vec{v[0], v[0], v[0], parts == 2 ? v[1] : v[0]});
+    }
+}
+
+bool VeniceGl::through(std::vector<Vec>& image, int& width, int& height) {
+    const auto at = [&](int x, int y) -> const Vec& { return image[static_cast<std::size_t>(y) * static_cast<std::size_t>(width) + static_cast<std::size_t>(x)]; };
+    // The result is smaller: only where the whole filter has pixels.
+    const auto pass = [&](int across, int down, const Vec* weights, bool alpha) {
+        const int w = width - across + 1, h = height - down + 1;
+        std::vector<Vec> out;
+        if (w > 0 && h > 0) out.reserve(static_cast<std::size_t>(w) * static_cast<std::size_t>(h));
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) {
+                Vec sum{};
+                for (int j = 0; j < down; ++j)
+                    for (int i = 0; i < across; ++i)
+                        for (unsigned c = 0; c < 4; ++c) sum[c] += at(x + i, y + j)[c] * weights[j * across + i][c];
+                if (!alpha) sum[3] = at(x, y)[3];
+                out.push_back(sum);
+            }
+        image = std::move(out);
+        width = std::max(w, 0), height = std::max(h, 0);
+    };
+    const bool parted = !s_.filter && s_.filter_parted;
+    if (const Filter& f = filters_[parted]; (s_.filter || parted) && !f.by_part.empty()) {
+        if (parted) pass(f.width, 1, f.by_part.data(), f.alpha()), pass(1, f.height, f.by_part.data() + f.width, f.alpha());
+        else pass(f.width, f.height, f.by_part.data(), f.alpha());
+        for (Vec& c : image) for (unsigned i = 0; i < 4; ++i) c[i] = c[i] * transfer_.filter_scale[i] + transfer_.filter_bias[i];
+    }
+    for (Vec& c : image) c = after_filter(c);
+    if (s_.histogram && histogram_.width) {
+        const float last = static_cast<float>(histogram_.width - 1);
+        for (std::size_t p = 0; p < histogram_.parts.size(); ++p)
+            for (const Vec& c : image) ++histogram_.counts[p * histogram_.width + static_cast<std::size_t>(std::clamp(c[histogram_.parts[p]], 0.0f, 1.0f) * last + 0.5f)];
+        if (histogram_.sink) return false;
+    }
+    if (s_.extremes)
+        for (const Vec& c : image) for (const u8 i : extremes_.parts) extremes_.low[i] = std::min(extremes_.low[i], c[i]), extremes_.high[i] = std::max(extremes_.high[i], c[i]);
+    return !(s_.extremes && extremes_.sink);
 }
 
 float VeniceGl::transferred_index(float index, bool stencil) const {
@@ -199,6 +277,7 @@ void VeniceGl::draw_pixels() {
     if (!s_.raster_valid) return;
     target_changed();
     const std::size_t row = image_.row(waiting_words_);
+    const bool whole = whole_images() && !indexed() && image_.format != kStencil && image_.format != kDepth;
     const auto value = [&](int i, int j) -> Vec {
         const std::size_t bit = image_.skip + row * static_cast<u32>(j) + std::size_t{image_.pixel} * static_cast<u32>(i);
         if (image_.format == kIndex || image_.format == kStencil) {
@@ -207,8 +286,15 @@ void VeniceGl::draw_pixels() {
             return image_.format == kIndex ? from_index(index) : Vec{transferred_index(index, true), 0, 0, 0};
         }
         if (image_.format == kDepth) return {decode(take(pixels_, bit, image_.size[0]), image_.type, image_.size[0]) * transfer_.depth_scale + transfer_.depth_bias, 0, 0, 0};
-        return transferred(image_(pixels_, bit));
+        return whole ? before_filter(image_(pixels_, bit)) : transferred(image_(pixels_, bit));
     };
+    int width = static_cast<int>(image_.width), height = static_cast<int>(image_.height);
+    std::vector<Vec> box;
+    if (whole) {
+        box.reserve(std::size_t{image_.width} * image_.height);
+        for (int j = 0; j < height; ++j) for (int i = 0; i < width; ++i) box.push_back(value(i, j));
+        if (!through(box, width, height)) return;
+    }
     // Small ones go to the card, for large ones the picture comes here.
     const float top = s_.raster[1] + zoom_[1] * static_cast<float>(image_.height);
     const bool spans = image_.format != kStencil && std::abs(zoom_[0] * zoom_[1]) * static_cast<float>(image_.width) * static_cast<float>(image_.height) < 8192 && spans_begin();
@@ -216,8 +302,8 @@ void VeniceGl::draw_pixels() {
     if (!spans) to_host(row_of(std::min(s_.raster[1], top)) - 1, row_of(std::max(s_.raster[1], top)) + 2, image_.format == kStencil);
     int last_i = -1, last_j = -1;
     Vec c{};
-    spread(static_cast<int>(image_.width), static_cast<int>(image_.height), [&](int x, int y, int i, int j) {
-        if (i != last_i || j != last_j) c = value(last_i = i, last_j = j);
+    spread(width, height, [&](int x, int y, int i, int j) {
+        if (i != last_i || j != last_j) last_i = i, last_j = j, c = whole ? box[static_cast<std::size_t>(j) * static_cast<std::size_t>(width) + static_cast<std::size_t>(i)] : value(i, j);
         draw_value(x, y, image_.format, c);
     });
     spans_end();
@@ -238,7 +324,7 @@ u32 VeniceGl::read_pixel(std::size_t at) const {
     return plane[at];
 }
 
-VeniceGl::Vec VeniceGl::fetch(int x, int y, u32 format) const {
+VeniceGl::Vec VeniceGl::fetch(int x, int y, u32 format, bool whole) const {
     const auto at = place_of(x, y);
     if (!at) return {};
     const int row = static_cast<int>(*at) / VenicePlanes::kWidth;
@@ -253,7 +339,7 @@ VeniceGl::Vec VeniceGl::fetch(int x, int y, u32 format) const {
     }
     const u32 pixel = read_pixel(*at);
     if (indexed()) return format == kIndex ? Vec{transferred_index(static_cast<float>(pixel), false), 0, 0, 1} : from_index(static_cast<float>(pixel));
-    return transferred(unpack_color(pixel));
+    return whole ? before_filter(unpack_color(pixel)) : transferred(unpack_color(pixel));
 }
 
 // The pixels of a box as the program wants them; every row begins with a new word.
@@ -352,9 +438,11 @@ void VeniceGl::copy_pixels(int width, int height, int x, int y) {
     if (!s_.raster_valid || width <= 0 || height <= 0 || width > 4096 || height > 4096) return;
     target_changed();
     const u32 format = settings_[kDrawFormat] == kStencil || settings_[kDrawFormat] == kDepth ? settings_[kDrawFormat] : indexed() ? kIndex : kRgba;
+    const bool whole = whole_images() && format == kRgba;
     std::vector<Vec> box;
     box.reserve(static_cast<std::size_t>(width) * static_cast<std::size_t>(height));
-    for (int j = 0; j < height; ++j) for (int i = 0; i < width; ++i) box.push_back(fetch(x + i, y + j, format));
+    for (int j = 0; j < height; ++j) for (int i = 0; i < width; ++i) box.push_back(fetch(x + i, y + j, format, whole));
+    if (whole && !through(box, width, height)) return;
     const float top = s_.raster[1] + zoom_[1] * static_cast<float>(height);
     const bool spans = format != kStencil && std::abs(zoom_[0] * zoom_[1]) * static_cast<float>(width) * static_cast<float>(height) < 8192 && spans_begin();
     const auto row_of = [](float v) { return static_cast<int>(std::floor(std::clamp(v, -8192.0f, 8192.0f))); };
@@ -377,7 +465,7 @@ bool VeniceGl::pixel_command(u32 cmd, std::span<const u32> w) {
             if (n < 2) return false;
             settings_[w[0] & 15] = w[1];
             return true;
-        case 0x094: {
+        case 0x094: case 0x037: {
             if (n < 2) return false;
             const float v = std::bit_cast<float>(w[1]);
             const u32 what = w[0];
@@ -388,10 +476,39 @@ bool VeniceGl::pixel_command(u32 cmd, std::span<const u32> w) {
             else if (what == 0xD13) transfer_.offset = v;
             else if (what == 0xD1E) transfer_.depth_scale = v;
             else if (what == 0xD1F) transfer_.depth_bias = v;
+            else if (what >= 0x801C && what < 0x8020) transfer_.filter_scale[what - 0x801C] = v;
+            else if (what >= 0x8020 && what < 0x8024) transfer_.filter_bias[what - 0x8020] = v;
             else if (what >= 0x80B4 && what < 0x80B8) transfer_.matrix_scale[what - 0x80B4] = v;
             else if (what >= 0x80B8 && what < 0x80BC) transfer_.matrix_bias[what - 0x80B8] = v;
             return true;
         }
+        case 0x5EE: filter_words(w); return true;  // (of variable length)
+        case 0x1FD:  // a histogram: width, format, whether the images end there; or only back to 0
+            if (n < 4 || w[0] > 0x4400) return false;
+            if (!w[3]) histogram_.width = w[0], histogram_.parts = counted(w[1]), histogram_.sink = w[2] != 0;
+            histogram_.counts.assign(histogram_.parts.size() * histogram_.width, 0);
+            return true;
+        case 0x1FE:  // the lowest and highest values, likewise
+            if (n < 3) return false;
+            if (w[0] != 2) extremes_.parts = counted(w[1]), extremes_.sink = w[2] != 0;
+            extremes_.low.fill(std::numeric_limits<float>::max()), extremes_.high.fill(std::numeric_limits<float>::lowest());
+            return true;
+        case 0x115: {  // every engine has counted a share of the pixels: the library adds them up. Here the first has them all.
+            std::vector<u32> out = histogram_.counts;
+            out.resize(histogram_.counts.size() * kEngines);
+            if (n > 0 && w[0] == 0xDEADBEEF) answer_(out);
+            else if (to_program) to_program(out);
+            return true;
+        }
+        case 0x195: {
+            // The same from every engine: IRIX 6.5 looks for them 8 words apart, 5.3 for 16.
+            std::vector<u32> out(kEngines * 16);
+            for (std::size_t at = 0; at < out.size(); at += 8)
+                for (unsigned i = 0; i < 4; ++i) out[at + i * 2] = std::bit_cast<u32>(extremes_.low[i]), out[at + i * 2 + 1] = std::bit_cast<u32>(extremes_.high[i]);
+            answer_(out);
+            return true;
+        }
+        case 0x352: case 0x359: return true;  // room for a histogram in the board's memory
         case 0x1D4:
             if (n < 2) return false;
             zoom_ = {std::bit_cast<float>(w[0]), std::bit_cast<float>(w[1])};

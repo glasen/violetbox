@@ -15,6 +15,8 @@ const uint kItemWords = kItems / 32u;
 const uint kBinWords = kItemWords + 1u;    // a tile's items: which words are not 0, then a bit an item
 const uint kWidth = 1280u, kHeight = 1024u;
 const uint kLevels = 14u;
+const uint kImages = kLevels + 2u;         // a texture's levels, then its detail image and its colour table
+const uint kCurve = 33u;                   // of a detail or sharpen texture
 const uint kSpanWords = 6u;                // a pixel of a span: colour, depth, distance
 
 struct Batch {
@@ -27,6 +29,7 @@ const uint kFog = 1u << 0, kAlphaTest = 1u << 1, kDepthTest = 1u << 2, kDepthWri
 const uint kBlend = 1u << 5, kLogic = 1u << 6, kIndex = 1u << 7, kStipple = 1u << 8, kTex = 1u << 9;
 const uint kClampS = 1u << 10, kClampT = 1u << 11, kClampR = 1u << 12;
 const uint kMagLinear = 1u << 13, kMipmaps = 1u << 14, kAlphaKept = 1u << 15;
+const uint kSharpen = 1u << 16, kDetail = 1u << 17, kDetailAdds = 1u << 18, kMoreColour = 1u << 19, kMoreAlpha = 1u << 20, kTable = 1u << 21;
 
 struct State {
     uint flags;
@@ -42,7 +45,8 @@ struct State {
     float fog_density, fog_start, fog_end, fog_colour[3];
     uint min_filter, environment, levels;
     float env_colour[3];
-    uint tw[kLevels], th[kLevels], td[kLevels], tat[kLevels];  // a level's size, and its first texel
+    uint tw[kImages], th[kImages], td[kImages], tat[kImages];  // an image's size, and its first texel
+    float curve[kCurve], detail_repeats[2];
     uint stipple[32];
 };
 

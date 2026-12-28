@@ -111,6 +111,7 @@ u32 VeniceGpu::add_state(const gpu::State& s) {
 bool VeniceGpu::textures(std::span<const std::shared_ptr<const VeniceTexels>> images, u32* at) {
     std::size_t wanted = 0, all = 0;
     for (const auto& image : images) {
+        if (!image) continue;
         const std::size_t size = image->texels.size();
         if (size == 0 || size < static_cast<std::size_t>(image->width) * static_cast<std::size_t>(image->height) * static_cast<std::size_t>(image->depth)) return false;
         all += size;
@@ -124,6 +125,10 @@ bool VeniceGpu::textures(std::span<const std::shared_ptr<const VeniceTexels>> im
         ++forgotten_;
     }
     for (const auto& image : images) {
+        if (!image) {
+            *at++ = 0;
+            continue;
+        }
         auto& known = textures_[image.get()];
         if (!known.first) {
             known = {image, texels_};
