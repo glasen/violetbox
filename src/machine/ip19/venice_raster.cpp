@@ -219,6 +219,15 @@ void VeniceRaster::letter(std::span<const u32> words) {
     }
 }
 
+void VeniceRaster::cursor_list(u32 word) {
+    constexpr u32 kOff = 0x215, kCrosshair = 0x21F, kFirst = 0x23E, kShape = 0x230;  // (a shape has eight parts)
+    word &= 0xFFFF;
+    if (word >= kFirst && word < kFirst + kNoGlyph * kShape) glyph_ = (word - kFirst) / kShape;
+    else if (word == kOff || word == kCrosshair) glyph_ = kNoGlyph;  // (no program has used the crosshair yet)
+    else return;
+    ++changes_;
+}
+
 void VeniceRaster::arrow_register(unsigned which, u8 value) {
     if (which == 0) arrow_at_ = (arrow_at_ & 0x100) | value;
     else if (which == 1) arrow_at_ = (value & 1u) << 8 | (arrow_at_ & 0xFF);
@@ -434,7 +443,7 @@ bool VeniceRaster::command(u32 cmd, std::span<const u32> w) {
             at_ = w[0] * 2;  // in units of 8 words
             sink_ = Sink::Cursor;
             return true;
-        case 0x110: glyph_ = w[0] & 31; return true;
+        case 0x110: return true;  // the shape is ready; the display board's list shows it
         default: return false;
     }
 }
@@ -468,7 +477,7 @@ void VeniceRaster::compose(std::vector<u32>& out) const {
             if (px < 0 || py < 0 || px >= kW || py >= kH) continue;
             const u32 w = cursor_bits_[(glyph_ * 16 + static_cast<u32>(y)) & 1023][x >> 4];
             const u32 a = w >> (31 - (x & 7) - (x & 8) * 2) & 1, b = w >> (23 - (x & 7) - (x & 8) * 2) & 1;
-            if (a | b) out[static_cast<u32>(py * kW + px)] = a ? 0xFF0000 : 0xFFFFFF;
+            if (a | b) out[static_cast<u32>(py * kW + px)] = cursor_colors_[a + (a & b)];
         }
 }
 
@@ -482,6 +491,7 @@ bool VeniceRaster::cursor_position(int& x, int& y) const {
 u32 VeniceRaster::cursor_shape() const {
     if (arrow_shown()) return 1;
     u32 hash = 2166136261u;
+    for (const u32 c : cursor_colors_) hash = (hash ^ c) * 16777619u;
     for (u32 y = 0; y < glyph_rows_[glyph_]; ++y)
         for (const u32 w : cursor_bits_[(glyph_ * 16 + y) & 1023]) hash = (hash ^ w) * 16777619u;
     return hash;

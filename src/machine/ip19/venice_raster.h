@@ -33,6 +33,10 @@ public:
     void data(std::span<const u32> words);
     // The cursor's position on the screen (of its hot spot's glyph origin).
     void move_cursor(int x, int y) { cursor_x_ = x; cursor_y_ = y; ++changes_; }
+    // The display board's list for the cursor, a word at a time: which of the loaded shapes it shows.
+    void cursor_list(u32 word);
+    // Its three colours, red in the lowest byte: of the background, of the foreground, of both.
+    void cursor_color(unsigned which, u32 v) { cursor_colors_[which] = (v & 0xFF) << 16 | (v & 0xFF00) | (v >> 16 & 0xFF); ++changes_; }
     // Goes up whenever the picture may have changed.
     u64 changes() const { return changes_ + planes_gl.changes; }
     void window_mode(u32 id, u32 mode) { planes_gl.indexed[id & 0xFF] = (mode & 1) && modes_[id & 63][1] - 1 < 12; }
@@ -122,8 +126,10 @@ private:
 
     u64 changes_ = 0;
     int cursor_x_ = -64, cursor_y_ = -64;
-    std::array<u8, 32> glyph_rows_{};
-    u32 glyph_ = 0;  // the cursor shown
+    static constexpr u32 kNoGlyph = 32;
+    std::array<u8, kNoGlyph + 1> glyph_rows_{};
+    u32 glyph_ = kNoGlyph;  // the cursor shown
+    std::array<u32, 3> cursor_colors_{};
 };
 
 }  // namespace sg::ip19

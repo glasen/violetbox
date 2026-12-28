@@ -464,6 +464,8 @@ bool Venice::window_write(u32 off, unsigned size, u64 v) {
     trace("w", off, size, v);
     regs_[off] = v;
     if (off >= kVideo + 0x56000 && off < kVideo + 0x56020) raster_.arrow_register((off & 0x18) >> 3, static_cast<u8>(v));
+    if (off == kVideo + 0x58500) raster_.cursor_list(static_cast<u32>(v));
+    if (off >= kVideo + 0x1188 && off <= kVideo + 0x1198) raster_.cursor_color((off - kVideo - 0x1188) / 8, static_cast<u32>(v));
     if (off >= kVideo + 0x1138 && off <= kVideo + 0x1150) {  // the cursor: x low, x high, y low, y high, each byte twice
         const auto at = [&](u32 reg) { return static_cast<int>(static_cast<s16>((regs_[kVideo + reg + 8] & 0xFF) << 8 | (regs_[kVideo + reg] & 0xFF))); };
         raster_.move_cursor(at(0x1138) - kFirstPixel, at(0x1148));

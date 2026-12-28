@@ -305,6 +305,40 @@ TEST(ip19_venice_raster_boards) {
     CHECK_EQ(terminated & 15, 15u);
 }
 
+// IRIX loads a cursor's shape once and afterwards only names it in the display board's list.
+TEST(ip19_venice_cursor) {
+    Board b;
+    const auto reg = [&b](u32 at, u32 v) { b.venice.window_write(0x800000 + at, 4, v); };
+    const auto shape = [&](u32 n, std::initializer_list<u32> row) {
+        b.send(0x136, {n * 8});
+        b.data(row);
+        b.send(0x110, {n});
+    };
+    const auto show = [&](u32 n) {
+        for (const u32 v : {0x22Cu, 0x23E + n * 0x230, 0x284 + n * 0x230, 0x21Au}) reg(0x58500, 0x80000000 | v);
+    };
+    const auto pixels = [&b] {
+        std::vector<u32> out;
+        b.venice.raster().compose(out);
+        return Pixels(out.begin() + 5 * 1280 + 300, out.begin() + 5 * 1280 + 304);
+    };
+    reg(0x1138, 0x76), reg(0x1140, 2), reg(0x1148, 5), reg(0x1150, 0);  // 330 + 300, 5
+    reg(0x1188, 0x0000FF), reg(0x1190, 0x00FF00), reg(0x1198, 0x800000);
+    shape(3, {0x60A00000, 0, 0, 0});  // the background, the foreground, both, nothing
+    CHECK(pixels() == Pixels({0, 0, 0, 0}));
+    show(3);
+    CHECK(pixels() == Pixels({0xFF0000, 0x00FF00, 0x000080, 0}));
+    shape(27, {0x10000000, 0, 0, 0});
+    show(27);
+    CHECK(pixels() == Pixels({0, 0, 0, 0x00FF00}));
+    show(3);
+    CHECK(pixels() == Pixels({0xFF0000, 0x00FF00, 0x000080, 0}));
+    int x = 0, y = 0;
+    CHECK(b.venice.raster().cursor_position(x, y) && x == 300 && y == 5);
+    reg(0x58500, 0x80000215);
+    CHECK(!b.venice.raster().cursor_position(x, y));
+}
+
 TEST(ip19_venice_boxes_and_clipping) {
     Board b;
     b.context(3, 0);
