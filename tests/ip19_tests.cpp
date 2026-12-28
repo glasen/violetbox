@@ -1682,6 +1682,11 @@ TEST(ip19_venice_gl_samples) {
     b.send(0x0B1, {0x809D});
     clear();
     CHECK_EQ(white(10.4f, 20), 0xFFFFFFu);
+    b.send(0x071, {0x809D});
+    // Eight, as IRIS Performer takes
+    b.send(0x12B, {1, 0, 0x10, 0, 0, 8, 1, 0x18, 0, 0, 0, 0, 0, 8, 1, 0x18, 0, 0});
+    clear();
+    CHECK_EQ(white(10.25f, 20), 0xBFBFBFu);
 }
 
 TEST(ip19_venice_gl_on_the_graphics_card_is_the_same) {

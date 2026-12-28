@@ -26,18 +26,13 @@ struct VeniceTexels {
 };
 
 // Pixels that programs share: two colour buffers, depth and stencil. Rows from the top. The normal ones, and an overlay.
-// What the windows with four samples to a pixel have beside the normal planes, which keep the average colour, and the first
-// sample's depth and stencil.
-struct VeniceSamples {
-    static constexpr unsigned kCount = 4;
-    explicit VeniceSamples(std::size_t pixels) {
-        for (auto& plane : color) plane.resize(pixels);
-        for (auto& plane : depth) plane.resize(pixels, 1.0f);
-        for (auto& plane : stencil) plane.resize(pixels);
-    }
-    std::array<std::vector<u32>, kCount> color;
-    std::array<std::vector<float>, kCount - 1> depth;
-    std::array<std::vector<u8>, kCount - 1> stencil;
+// A window can have several samples to a pixel. The normal planes then keep their average colour, and the first one's depth
+// and stencil.
+struct VeniceSample {
+    static constexpr unsigned kMost = 16;
+    u32 color = 0;
+    float depth = 1;
+    u8 stencil = 0;
 };
 
 struct VenicePlanes {
@@ -47,7 +42,8 @@ struct VenicePlanes {
     std::vector<float> depth;
     std::vector<std::array<float, 4>> accumulation;  // empty until used
     std::vector<u8> stencil;
-    std::unique_ptr<VeniceSamples> samples;  // null until used
+    std::vector<VeniceSample> samples;  // empty until used; room for sample_room to a pixel
+    unsigned sample_room = 0;
     std::vector<u8> window;  // the ID of the window that owns the pixel
     std::array<u8, 256> shown{};  // per window ID: the colour buffer on the screen
     std::array<bool, 256> indexed{};  // per window ID: the buffers hold colour map indices
@@ -166,7 +162,7 @@ private:
         std::array<Generator, 4> generators{{{false, 0x2400, {1, 0, 0, 0}, {1, 0, 0, 0}}, {false, 0x2400, {0, 1, 0, 0}, {0, 1, 0, 0}}, {}, {}}};
         bool multisample = true, alpha_to_mask = false, alpha_to_one = false, sample_mask = false, mask_inverted = false;
         float mask_value = 1;
-        std::array<std::array<int, 2>, VeniceSamples::kCount> sample_at{{{2, 6}, {-2, -6}, {-6, 2}, {6, -2}}};  // from the pixel's centre, in 1/16
+        std::array<std::array<int, 2>, VeniceSample::kMost> sample_at{};  // from the pixel's centre, in 1/16
         u32 matrix_mode = 2;  // 1 projection, 2 modelview, 3 texture
         bool filter = false, filter_parted = false, histogram = false, extremes = false;  // for images
     };
@@ -271,7 +267,10 @@ private:
     void to_window(Vertex& v) const;
     void triangle(const Vertex& a, const Vertex& b, const Vertex& c, float offset, const Vec& color_a, const Vec& color_b, const Vec& color_c);
     void segment(const Vertex& a, const Vertex& b);
-    static constexpr u32 kAllSamples = (1u << VeniceSamples::kCount) - 1;
+    static constexpr u32 kAllSamples = (1u << VeniceSample::kMost) - 1;
+    void sample_positions(std::span<const u32> at);
+    void sample_window(unsigned count);
+    std::span<VeniceSample> samples_of(std::size_t pixel) { return {&planes_->samples[pixel * planes_->sample_room], samples_}; }
     // `depths`: of every sample, if they differ
     void fragment(int x, int y, float z, const float* color, float fog, u32 samples = kAllSamples, const float* depths = nullptr);
     bool tested(float z, float& depth, u8& stencil) const;  // the stencil and depth tests, and what they write
@@ -416,7 +415,7 @@ private:
     std::array<std::vector<float>, 10> maps_{};  // in the order of GL's names, from I_TO_I to A_TO_A
     std::size_t map_ = 0, map_at_ = 0;
     std::array<float, 2> zoom_{1, 1};
-    bool samples_ = false;  // the window has four to a pixel
+    unsigned samples_ = 0;  // that the window has to a pixel
     u32 read_buffer_ = 0x404;
     Image image_;  // being drawn
     u32 waiting_words_ = 0;

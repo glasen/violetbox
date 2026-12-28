@@ -976,15 +976,14 @@ void VeniceGl::triangle(const Vertex& a, const Vertex& b0, const Vertex& c0, flo
     struct Edge {
         s64 dx, dy, at;
         s64 reach = 0;  // how much more it can be at a sample than in the middle of the pixel
-        std::array<s64, VeniceSamples::kCount> beside{};
+        std::array<s64, VeniceSample::kMost> beside{};
     };
     const s64 px = x1 * 16 + 8, py = y1 * 16 + 8;
     const auto edge = [&](s64 x, s64 y, s64 u, s64 v) {  // positive on the left of (x, y) to (u, v)
         Edge e{-(v - y) * 16, (u - x) * 16, (u - x) * (py - y) - (v - y) * (px - x)};
         if (!(v < y || (v == y && u < x))) --e.at;  // pixels exactly on it belong to one side
         if (sampling()) {
-            for (unsigned i = 0; i < e.beside.size(); ++i) e.beside[i] = (e.dx * s_.sample_at[i][0] + e.dy * s_.sample_at[i][1]) / 16;
-            e.reach = std::max(s64{0}, *std::max_element(e.beside.begin(), e.beside.end()));
+            for (unsigned i = 0; i < samples_; ++i) e.beside[i] = (e.dx * s_.sample_at[i][0] + e.dy * s_.sample_at[i][1]) / 16, e.reach = std::max(e.reach, e.beside[i]);
         }
         return e;
     };
@@ -1040,10 +1039,10 @@ void VeniceGl::triangle(const Vertex& a, const Vertex& b0, const Vertex& c0, flo
             const float u = static_cast<float>(wb) * scale, v = static_cast<float>(wc) * scale;
             const auto depth = [&](float on_b, float on_c) { return a.z + (b->z - a.z) * on_b + (c->z - a.z) * on_c + offset; };
             u32 samples = kAllSamples;
-            std::array<float, VeniceSamples::kCount> depths;
+            std::array<float, VeniceSample::kMost> depths;
             if (sampling()) {
                 samples = 0;
-                for (unsigned i = 0; i < depths.size(); ++i) {
+                for (unsigned i = 0; i < samples_; ++i) {
                     const s64 sb = wb + eb.beside[i], sc = wc + ec.beside[i];
                     if ((wa + ea.beside[i]) >= 0 && sb >= 0 && sc >= 0) samples |= 1u << i;
                     depths[i] = depth(static_cast<float>(sb) * scale, static_cast<float>(sc) * scale);
@@ -1148,24 +1147,42 @@ u32 VeniceGl::mixed(const Vec& color, u32 pixel) const {
 
 // A fragment for some of a pixel's samples. The normal planes get the average colour at once, as the board has it.
 void VeniceGl::sampled(std::size_t at, u32 samples, Vec color, float z, const float* depths) {
-    constexpr unsigned kCount = VeniceSamples::kCount;
+    const float count = static_cast<float>(samples_);
     if (s_.multisample) {
-        const auto part = [](float value) { return (1u << static_cast<unsigned>(std::clamp(value, 0.0f, 1.0f) * kCount + 0.5f)) - 1; };
+        const auto part = [&](float value) { return (1u << static_cast<unsigned>(std::clamp(value, 0.0f, 1.0f) * count + 0.5f)) - 1; };
         if (s_.alpha_to_mask) samples &= part(color[3]);
         if (s_.alpha_to_one) color[3] = 1;
         if (s_.sample_mask) samples &= part(s_.mask_value) ^ (s_.mask_inverted ? kAllSamples : 0);
     }
-    VeniceSamples& all = *planes_->samples;
-    for (unsigned i = 0; i < kCount; ++i)
-        if (samples >> i & 1 && tested(depths ? depths[i] : z, i ? all.depth[i - 1][at] : planes_->depth[at], i ? all.stencil[i - 1][at] : planes_->stencil[at]))
-            all.color[i][at] = mixed(color, all.color[i][at]);
-    u32 average = 0;
-    for (unsigned shift = 0; shift < 32; shift += 8) {
-        u32 sum = kCount / 2;
-        for (const auto& plane : all.color) sum += plane[at] >> shift & 0xFF;
-        average |= sum / kCount << shift;
+    const auto all = samples_of(at);
+    std::array<u32, 4> sums;
+    sums.fill(samples_ / 2);
+    for (unsigned i = 0; i < samples_; ++i) {
+        VeniceSample& sample = all[i];
+        if (samples >> i & 1 && tested(depths ? depths[i] : z, sample.depth, sample.stencil)) sample.color = mixed(color, sample.color);
+        for (unsigned k = 0; k < 4; ++k) sums[k] += sample.color >> k * 8 & 0xFF;
     }
+    planes_->depth[at] = all[0].depth, planes_->stencil[at] = all[0].stencil;
+    u32 average = 0;
+    for (unsigned k = 0; k < 4; ++k) average |= sums[k] / samples_ << k * 8;
     for (unsigned t = 0; t < target_count_; ++t) (*targets_[t])[at] = average;
+}
+
+void VeniceGl::sample_window(unsigned count) {
+    samples_ = std::min(count, VeniceSample::kMost);
+    if (samples_ > planes_->sample_room) {  // (the windows that had some lose them; as with any new window, their programs draw again)
+        planes_->sample_room = samples_;
+        planes_->samples.assign(planes_->window.size() * samples_, {});
+    }
+    // The library's own places, which it does not always send
+    static constexpr std::array<u32, 4> kFour{0x2F, 0x19, 0x0D, 0x3B};
+    static constexpr std::array<u32, 8> kEight{0x3F, 0x1A, 0x0C, 0x20, 0x2D, 0x01, 0x16, 0x33};
+    sample_positions(samples_ > 4 ? std::span<const u32>(kEight) : std::span<const u32>(kFour));
+}
+
+// x and y in 1/8 of a pixel, three bits each
+void VeniceGl::sample_positions(std::span<const u32> at) {
+    for (std::size_t i = 0; i < std::min(at.size(), s_.sample_at.size()); ++i) s_.sample_at[i] = {static_cast<int>(at[i] >> 3 & 7) * 2 - 8, static_cast<int>(at[i] & 7) * 2 - 8};
 }
 
 // With samples a point is round, and a line a rectangle around it.
@@ -1177,7 +1194,7 @@ void VeniceGl::sampled_point(const Vertex& v, const Vec& color) {
     for (int y = y1; y <= y2; ++y)
         for (int x = x1; x <= x2; ++x) {
             u32 samples = 0;
-            for (unsigned i = 0; i < VeniceSamples::kCount; ++i) {
+            for (unsigned i = 0; i < samples_; ++i) {
                 const float dx = static_cast<float>(x * 16 + 8 + s_.sample_at[i][0]) / 16 - v.x, dy = static_cast<float>(y * 16 + 8 + s_.sample_at[i][1]) / 16 - v.y;
                 if (dx * dx + dy * dy <= radius * radius) samples |= 1u << i;
             }
@@ -1216,11 +1233,10 @@ void VeniceGl::clear(u32 mask) {
         for (int x = x1_; x < x2_; ++x) {
             const std::size_t at = row + static_cast<std::size_t>(x);
             if (planes_->window[at] != (window_id_ & 0xFF)) continue;
-            if (samples_) {
-                VeniceSamples& all = *planes_->samples;
-                if (mask & 0x4000) for (auto& plane : all.color) plane[at] = (plane[at] & ~writable) | (color & writable);
-                if ((mask & 0x100) && s_.depth_write) for (auto& plane : all.depth) plane[at] = s_.clear_depth;
-                if (mask & 0x400) for (auto& plane : all.stencil) plane[at] = static_cast<u8>((plane[at] & ~s_.stencil_write) | (s_.clear_stencil & s_.stencil_write));
+            if (samples_) for (VeniceSample& sample : samples_of(at)) {
+                if (mask & 0x4000) sample.color = (sample.color & ~writable) | (color & writable);
+                if ((mask & 0x100) && s_.depth_write) sample.depth = s_.clear_depth;
+                if (mask & 0x400) sample.stencil = static_cast<u8>((sample.stencil & ~s_.stencil_write) | (s_.clear_stencil & s_.stencil_write));
             }
             if (mask & 0x4000) for (unsigned t = 0; t < target_count_; ++t) {
                 u32& p = (*targets_[t])[at];
@@ -1589,16 +1605,15 @@ bool VeniceGl::command(u32 cmd, std::span<const u32> w) {
         }
         case 0x12B:  // the start of a program: about its visual
             s_.draw_buffer = read_buffer_ = at(3) ? 0x405 : 0x404;  // double buffered?
-            samples_ = at(5) == VeniceSamples::kCount;
-            if (samples_ && !planes_->samples) planes_->samples = std::make_unique<VeniceSamples>(planes_->window.size());
+            sample_window(at(5));
             break;
         case 0x0B3: if (error_ == 0) error_ = at(0); break;  // an error that the library found
         case 0x0B6: if (at(0)) answer_({}); break;  // wait until all is drawn
         case 0x1BE:  // glSampleMask: inverted, value
             s_.mask_inverted = at(0), s_.mask_value = real(1);
             break;
-        case 0x16A:  // where the samples are: x and y in 1/8 of a pixel, three bits each
-            for (unsigned i = 0; i < VeniceSamples::kCount && i + 1 < w.size(); ++i) s_.sample_at[i] = {static_cast<int>(at(i + 1) >> 3 & 7) * 2 - 8, static_cast<int>(at(i + 1) & 7) * 2 - 8};
+        case 0x16A:  // where the samples are
+            sample_positions(w.subspan(1));
             break;
         case 0x053: case 0x04B: case 0x132: case 0x09A: break;  // settings that change nothing here
         default: return window_w_ > 0 && (pixel_command(cmd, w) || mode_command(cmd, w));  // (the X server has its own ways with images)

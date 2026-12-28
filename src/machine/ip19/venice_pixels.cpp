@@ -249,9 +249,9 @@ std::optional<std::size_t> VeniceGl::place_of(int x, int y) const {
 void VeniceGl::write_stencil(int x, int y, u32 value) {
     const auto at = place_of(x, y);
     if (!at || planes_->window[*at] != (window_id_ & 0xFF)) return;
-    const auto write = [&](std::vector<u8>& plane) { plane[*at] = static_cast<u8>((plane[*at] & ~s_.stencil_write) | (value & s_.stencil_write)); };
-    write(planes_->stencil);
-    if (samples_) for (auto& plane : planes_->samples->stencil) write(plane);
+    const auto write = [&](u8& stencil) { stencil = static_cast<u8>((stencil & ~s_.stencil_write) | (value & s_.stencil_write)); };
+    write(planes_->stencil[*at]);
+    if (samples_) for (VeniceSample& sample : samples_of(*at)) write(sample.stencil);
 }
 
 // One pixel's value, already changed by the transfer settings, goes on as a fragment.
