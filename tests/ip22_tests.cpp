@@ -1358,6 +1358,27 @@ TEST(ip22_mc_dma_fast_io_fills_memory_faster) {
     }
 }
 
+// A fill across pages, from the middle of one to the middle of another, up and
+// down, touches nothing beside it.
+TEST(ip22_mc_dma_fills_exactly_the_area) {
+    for (const bool up : {true, false}) {
+        IndyRig t;
+        t.w32(kMcMemCfg0, (0x2000u | 0x0F00u | 0x20u) << 16);  // 64 MiB at 0x08000000
+        constexpr u32 kMc = 0x1FA00000, kFrom = 0x08200FF4, kLength = 0x2018, kEnd = kFrom + kLength;
+        for (u32 at = kFrom - 8; at < kEnd + 8; at += 4) t.w32(at, 0x11111111u);
+        t.w32(kMc + 0x200C, up ? kFrom : kEnd - 4);     // MEMADRD: defaults
+        t.w32(kMc + 0x2014, (1u << 16) | kLength);
+        t.w32(kMc + 0x201C, 1u << 16);
+        t.w32(kMc + 0x2034, (up ? 1u << 4 : 0u) | (1u << 3) | (1u << 1));  // direction, fill memory
+        t.w32(kMc + 0x202C, 0xA5A50F0Fu);
+        t.m.run(100000);
+        CHECK_EQ(t.r32(kMc + 0x204C) & 0x40, 0u);
+        unsigned wrong = 0;
+        for (u32 at = kFrom - 8; at < kEnd + 8; at += 4) wrong += t.r32(at) != (at >= kFrom && at < kEnd ? 0xA5A50F0Fu : 0x11111111u);
+        CHECK_EQ(wrong, 0u);
+    }
+}
+
 // Only sizes two banks of 16, 32, 64 or 128 MiB can make are accepted.
 TEST(ip22_ram_sizes_two_banks) {
     for (unsigned mb : {16u, 32u, 48u, 64u, 80u, 96u, 128u, 144u, 160u, 192u, 256u}) CHECK(ram_size_fits(mb));

@@ -5,6 +5,7 @@
 #include "machine/ip22/mc.h"
 
 #include <algorithm>
+#include <array>
 
 #include "core/endian.h"
 #include "core/log.h"
@@ -580,8 +581,19 @@ void Mc::finish_dma() {
         for (; zoom_left > 0; --zoom_left) {
             u32 a = dma_mem_addr_;
             if (fill && to_memory) {
-                for (u32 n = 0; n < width; n += 4, a += static_cast<u32>(4 * step))
-                    bus_.write<u32>(dma_translate(a, true, fault), dma_gio_addr_);
+                // (The PROM clears all of memory in one transfer: a page at a time.)
+                std::array<u8, 0x1000> pattern;
+                for (u32 i = 0; i < pattern.size(); i += 4) store_be<u32>(&pattern[i], dma_gio_addr_);
+                for (u32 n = 0; n < width;) {
+                    const u32 at = dma_translate(a, true, fault);
+                    const u32 length = step > 0 && !(a & 3) ? std::min(0x1000 - (a & 0xFFF), (width - n) & ~3u) : 0;
+                    if (length && bus_.write_block(at, pattern.data(), length)) {
+                        n += length, a += length;
+                    } else {
+                        bus_.write<u32>(at, dma_gio_addr_);
+                        n += 4, a += static_cast<u32>(4 * step);
+                    }
+                }
             } else if (narrow) {
                 for (u32 n = 0; n < width; n += 4) {
                     u32 data = 0;
