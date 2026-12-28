@@ -6,6 +6,7 @@
 // the inline fast path.
 #pragma once
 
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -61,7 +62,7 @@ public:
     // time an uncached read across a slower bus takes. The stall is left in
     // `read_stall` for the CPU to charge. Set after the devices are mapped.
     void set_read_stall(u32 base, u64 size, u16 cycles);
-    u32 read_stall = 0;
+    static inline thread_local u32 read_stall = 0;
 
     // Base and size must be multiples of kPageSize. Later mappings replace
     // earlier ones; the remap handler is told (cached host pointers, such as
@@ -96,6 +97,12 @@ public:
     // or by a device) and of changed mappings, until it is taken off again.
     void add_processor(const void* who, CodeWriteHandler code_written, std::function<void()> remapped);
     void remove_processor(const void* who);
+    // While processors run at the same time, each on a thread of its own: the
+    // thread says which it runs, and the others have to be left a message.
+    void set_parallel(bool on) { parallel_ = on; }
+    bool parallel() const { return parallel_; }
+    static void set_running(const void* who) { running_ = who; }
+    bool runs_elsewhere(const void* who) const { return parallel_ && running_ != who; }
     // Declares a block of host memory that will be mapped (in pieces, or more
     // than once). Optional, but it guarantees every mapping of it shares one
     // set of code flags however the pieces are later arranged.
@@ -103,6 +110,9 @@ public:
     // Flag byte for the 4 KiB page holding `host` (host-backed memory only).
     u8* code_flag(const u8* host) const;
     void code_written(const u8* page) const {
+        // First the flag, then the processors: one that decodes the page again
+        // in between sets it again.
+        if (u8* const flag = code_flag(page)) std::atomic_ref(*flag).store(0);
         for (const Processor& p : processors_) p.code_written(page);
     }
     // Device DMA into memory: copies and invalidates cached code it overwrites.
@@ -202,6 +212,8 @@ private:
         std::function<void()> remapped;
     };
     std::vector<Processor> processors_;
+    bool parallel_ = false;
+    static inline thread_local const void* running_ = nullptr;
     void remapped() const {
         for (const Processor& p : processors_) p.remapped();
     }

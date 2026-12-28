@@ -1954,6 +1954,8 @@ bool R4000::jit_compile(Block& b) {
             case 0x2C: case 0x2D: size = 8, merge = true, is_store = true, w64 = true; break;  // SDL, SDR
             default: return false;
         }
+        // With other processors these take more care: the handler's work.
+        if (opts_.shared_memory && (opc == 0x30 || opc == 0x38 || (merge && is_store))) return false;
         const bool right = opc == 0x26 || opc == 0x2E || opc == 0x1B || opc == 0x2D;
         if (w64) need64(slow);
         if (indexed) need_mips4(slow);

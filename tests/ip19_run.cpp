@@ -104,7 +104,7 @@ constexpr char kUsage[] =
     "  --expect TEXT --send TEXT       wait for TEXT on the console, then type; may be repeated\n"
     "  --at SECONDS ACTION             \"type TEXT\", \"move RIGHT DOWN\", \"press N\", \"release N\", \"click N\" (0 left,\n"
     "                      1 middle, 2 right), \"picture FILE\", \"memory FILE\"; may be repeated, in order\n"
-    "  --debug LIST        trace, no-jit, charge=CYCLES (per instruction), dip=HEX (switches), watch=HEX (report changes of a word of RAM)\n";
+    "  --debug LIST        trace, no-jit, charge=CYCLES (per instruction), threads=never|always (default: when busy), dip=HEX (switches), watch=HEX (report changes of a word of RAM)\n";
 
 }  // namespace
 
@@ -148,6 +148,8 @@ int main(int argc, char** argv) try {
                 if (item == "trace") trace = true;
                 else if (item == "no-jit") config.jit = false;
                 else if (item.starts_with("charge=")) charge = std::stod(item.substr(7));
+                else if (item == "threads=never") config.threads = sg::ip19::Config::Threads::Never;
+                else if (item == "threads=always") config.threads = sg::ip19::Config::Threads::Always;
                 else if (item.starts_with("dip=")) config.dip_switches = static_cast<sg::u16>(std::stoul(item.substr(4), nullptr, 16));
                 else if (item.starts_with("watch=")) watch = std::stoul(item.substr(6), nullptr, 16), watching = true;
                 else throw std::runtime_error("--debug does not know " + item);
@@ -265,6 +267,9 @@ int main(int argc, char** argv) try {
         std::fprintf(stderr, "[%8.3f] processor %u stopped: pc %llx ra %llx sp %llx status %llx cause %llx epc %llx badvaddr %llx\n", stamp(), n,
                      x(cpu.pc), x(cpu.gpr[31]), x(cpu.gpr[29]), x(cpu.cp0_read(12)), x(cpu.cp0_read(13)), x(cpu.cp0_read(14)), x(cpu.cp0_read(8)));
     }
+    if (const auto [on_threads, in_turns] = machine.windows(); on_threads + in_turns)
+        std::fprintf(stderr, "windows on several threads %llu, on one %llu\n", static_cast<unsigned long long>(on_threads),
+                     static_cast<unsigned long long>(in_turns));
     if (!nvram_path.empty()) {
         std::ofstream f(nvram_path, std::ios::binary);
         f.write(reinterpret_cast<const char*>(machine.nvram().data()), static_cast<std::streamsize>(machine.nvram().size()));

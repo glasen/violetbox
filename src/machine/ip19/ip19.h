@@ -5,6 +5,9 @@
 // Serial console, SCSI disks and network; optionally RealityEngine2 with keyboard and mouse.
 #pragma once
 
+#include <atomic>
+#include <mutex>
+#include <thread>
 #include <array>
 #include <ctime>
 #include <deque>
@@ -37,6 +40,10 @@ struct Config {
     // about on the serial console, waiting for an answer.
     u16 dip_switches = 0;
     unsigned processors = 1;  // 1, 2 or 4, all on one board
+    // Several processors: each on its own thread of the host, always or while
+    // two or more have work. Otherwise they take turns on one, which is
+    // cheaper for idle ones and repeats exactly.
+    enum class Threads { Never, WhenBusy, Always } threads = Threads::WhenBusy;
     bool jit = true;
     struct Drive {
         unsigned channel, id;
@@ -63,11 +70,19 @@ public:
     static constexpr u32 kBusHz = 47619048;  // Everest bus and real-time counter
     static constexpr u32 kRamBytes = 128u << 20;
     static constexpr unsigned kMaxProcessors = 4;
-    // Several processors take turns on one thread of the host. One runs until
-    // it is this many cycles (20 us) ahead; meanwhile the others stand still.
+    // Processors taking turns on one thread: one runs until it is this many
+    // cycles (20 us) ahead; meanwhile the others stand still.
     static constexpr u64 kTurn = 3000;
+    // The same (0.5 us) while one of them waits by the bus clock, and for 10 ms
+    // after: so many reads in a row, none further than that from the last.
+    static constexpr u64 kShortTurn = 75, kAfterClockWait = 1500000, kClockReadGap = 1500;
+    static constexpr unsigned kClockReads = 16;
+    // On threads of their own: how far one may be ahead, and for how long
+    // they run before it is decided anew how to run them (1 ms).
+    static constexpr u64 kLead = 15000, kWindow = 150000;
 
     explicit Machine(const Config& config);
+    ~Machine() override;
 
     void reset() override;
     bool load_elf(const std::string& path, std::string& error) override;
@@ -94,6 +109,9 @@ public:
     Keyboard& keyboard() { return *keyboard_; }
     const VeniceRaster& raster() const { return venice_->raster(); }
 
+    // Of the windows with several processors: those run on several threads, and on one.
+    std::pair<u64, u64> windows() const { return {thread_windows_, turn_windows_}; }
+
     unsigned prom_fixes = 0;  // functions changed in the PROM's copy, see fix_large_window_code()
     bool prom_cache_fills_skipped = false;  // see skip_cache_fills()
 
@@ -119,11 +137,13 @@ private:
         Region(Machine& m, const char* n, Read r, Write w) : machine(m), label(n), rd(r), wr(w) {}
         const char* name() const override { return label; }
         bool read(u32 o, unsigned s, u64& v) override {
+            const auto lock = machine.lock_devices();
             const bool ok = (machine.*rd)(o, s, v);
             machine.check_event();
             return ok;
         }
         bool write(u32 o, unsigned s, u64 v) override {
+            const auto lock = machine.lock_devices();
             const bool ok = (machine.*wr)(o, s, v);
             machine.check_event();
             return ok;
@@ -155,6 +175,12 @@ private:
         std::vector<u64> bus_tags;
         std::deque<u8> rx;  // from the system controller
         Timer compare_timer;
+        // While each runs on its own thread:
+        alignas(64) std::atomic<u64> at{0};      // how far it has come, for the others
+        alignas(64) std::atomic<bool> lines_changed{false};  // by another one
+        u64 turn_end = 0;                         // it stops here; device accesses may move it closer
+        unsigned clock_reads = 0, clock_reads_in_a_row = 0;
+        u64 clock_read_at = 0;
         void reset();
         unsigned highest() const;  // pending level
         void update_lines();
@@ -164,8 +190,18 @@ private:
     u64 earliest() const;
     void run_turns(u64 end);
     void clock_read();
+    bool by_the_clock(u64 now) const { return now < by_clock_until_.load(std::memory_order_relaxed); }
     // A device access may have made an event due sooner.
-    void check_event() { turn_end_ = std::min(turn_end_, scheduler_.next_event()); }
+    void check_event();
+    std::unique_lock<std::mutex> lock_devices() {
+        return parallel_ ? std::unique_lock(devices_lock_) : std::unique_lock<std::mutex>();
+    }
+    void lines_of(Cpu& p);  // brings its interrupt lines up to date, or has it do so
+    bool several_busy();
+    void run_threads(u64 end);
+    void run_beside_others(unsigned n);
+    void wait_for_others(const Cpu& p, u64 time);
+    void worker(unsigned n);
     void count_progress();
 
     u64 cc_read(u32 reg);
@@ -199,7 +235,16 @@ private:
     Bus bus_;
     Scheduler scheduler_;
     std::vector<std::unique_ptr<Cpu>> cpus_;
-    unsigned current_ = 0;
+    static inline thread_local unsigned current_ = 0;  // the processor this thread runs
+    std::mutex devices_lock_;
+    std::vector<std::thread> workers_;  // for all but processor 0
+    std::atomic<unsigned> window_{0}, running_{0};  // counts the windows; the workers still in this one
+    std::atomic<u64> window_end_{0}, by_clock_until_{0};
+    std::atomic<bool> quit_{false};
+    bool parallel_ = false;
+    std::array<u64, kMaxProcessors> window_cycles_{}, window_idle_{};
+    bool threads_next_ = false;
+    u64 thread_windows_ = 0, turn_windows_ = 0;
     u64 turn_end_ = 0, others_ = ~u64{0};  // of this turn: its end, and the time of the next furthest behind
     std::array<u64, kMaxProcessors> seen_instructions_{}, seen_idle_{};
     u64 pace_instructions_ = 0, pace_idle_ = 0;
@@ -230,7 +275,7 @@ private:
     std::time_t started_ = std::time(nullptr);
     u64 nvram_changes_ = 0;
     unsigned buttons_ = 0;  // held, as mouse_motion() has them
-    bool reset_pending_ = false;
+    std::atomic<bool> reset_pending_{false};
 };
 
 }  // namespace sg::ip19

@@ -33,11 +33,11 @@ constexpr u32 kIleBus = 1, kIleCompare = 2, kIleUart = 4;
 // time): the line runs at about 75000 baud instead of 9600.
 constexpr u64 kCharCycles = 20000;
 
-// What an uncached read of the processor board's own registers takes, about
-// 0.3 us; not measured on a real one. That it takes time matters: IRIX gives a
-// new processor a million delays of 1 us to start, in which that one measures
-// its clock for a whole second. Only the reads in each delay make it enough.
-constexpr u16 kLocalReadCycles = 40;
+// What an uncached read of the processor board's own registers takes, 0.5 us;
+// not measured on a real one. That it takes time matters: IRIX gives the other
+// processors half a million delays of 1 us for each there is, in which they
+// measure their clocks for a whole second.
+constexpr u16 kLocalReadCycles = 75;
 
 // EPC registers
 enum : u32 {
@@ -57,8 +57,18 @@ void put_be(std::vector<u8>& m, u64 at, unsigned size, u64 v) {
         if (at + i < m.size()) m[at + i] = static_cast<u8>(v);
 }
 
-mips::R4000::Options cpu_options() {
+// In a loop that waits for another thread.
+inline void pause_cpu() {
+#if defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause();
+#elif defined(__aarch64__)
+    asm volatile("yield");
+#endif
+}
+
+mips::R4000::Options cpu_options(bool several) {
     mips::R4000::Options o;
+    o.shared_memory = several;
     o.scache_bytes = 1u << 20;
     return o;
 }
@@ -101,7 +111,10 @@ Machine::Machine(const Config& config)
     // Seven 1 GiB windows; the device's 32-bit offset wraps, so give each its own range.
     bus_.map_high_device(kLargeWindows, u64{3} << 30, &large_);  // windows 1-3 are all this machine can use
     (void)kLargeWindowsSize;
-    bus_.set_error_handler([this](u64 paddr, unsigned size, bool w) { trace("bus error", paddr, size, 0, w); });
+    bus_.set_error_handler([this](u64 paddr, unsigned size, bool w) {
+        const auto lock = lock_devices();
+        trace("bus error", paddr, size, 0, w);
+    });
 
     for (const Config::Drive& d : config_.drives) {
         auto disk = std::make_unique<ScsiDisk>(d.kind, d.path);
@@ -245,9 +258,9 @@ bool Machine::to_input_port(unsigned channel, u8 b) {
 // ---- Processors -----------------------------------------------------------
 
 Machine::Cpu::Cpu(Machine& m, unsigned i)
-    : cpu(m.bus_, cpu_options()), number(i), bus_tags(0x100000 / 8), compare_timer(m.scheduler_, [this, &m] {
+    : cpu(m.bus_, cpu_options(m.config_.processors > 1)), number(i), bus_tags(0x100000 / 8), compare_timer(m.scheduler_, [this, &m] {
           compare_pending = true;
-          update_lines();
+          m.lines_of(*this);
           m.schedule_compare(*this);
       }) {}
 
@@ -280,11 +293,14 @@ u64 Machine::earliest() const {
     return t;
 }
 
-// Several processors take turns: always the one furthest behind, until it is
+// Several processors on one thread take turns: always the one furthest behind, until it is
 // a turn's length ahead of the next, up to `end` or the next event. One that
 // reads the bus clock stops there until the others have come as far (see
 // clock_read()): so the clock never goes back from one processor to another,
-// and programs that wait by it see what the others did in that time.
+// and programs that wait by it see what the others did in that time. While
+// one does so, and for a while after, turns are short: IRIX, starting the other processors, gives
+// each 2 us from a write to memory it waits for to its answer, which one that
+// is further ahead would miss.
 void Machine::run_turns(u64 end) {
     while (!reset_pending_) {
         u64 first = ~u64{0}, second = ~u64{0};
@@ -295,14 +311,138 @@ void Machine::run_turns(u64 end) {
         }
         if (first >= end || first >= scheduler_.next_event() || cpu().stop_requested()) break;
         others_ = second;
-        turn_end_ = std::min({end, second + kTurn, scheduler_.next_event()});
-        me().cpu.break_link();
+        turn_end_ = std::min({end, second + (by_the_clock(first) ? kShortTurn : kTurn), scheduler_.next_event()});
         me().cpu.run_until(turn_end_, &turn_end_);
     }
 }
 
 void Machine::clock_read() {
-    if (const u64 t = me().cpu.cycles(); t > others_) turn_end_ = std::min(turn_end_, t);
+    const u64 t = me().cpu.cycles();
+    Cpu& p = me();
+    ++p.clock_reads;
+    p.clock_reads_in_a_row = t - p.clock_read_at < kClockReadGap ? p.clock_reads_in_a_row + 1 : 0;
+    p.clock_read_at = t;
+    if (p.clock_reads_in_a_row >= kClockReads) by_clock_until_.store(t + kAfterClockWait, std::memory_order_relaxed);
+    if (parallel_) me().turn_end = std::min(me().turn_end, t);
+    else if (t > others_) turn_end_ = std::min(turn_end_, t);
+}
+
+void Machine::check_event() {
+    const u64 next = scheduler_.next_event();
+    if (parallel_) {
+        if (next < window_end_.load(std::memory_order_relaxed)) window_end_.store(next);  // (written with the devices locked)
+        me().turn_end = std::min(me().turn_end, next);
+    } else {
+        turn_end_ = std::min(turn_end_, next);
+    }
+}
+
+void Machine::lines_of(Cpu& p) {
+    if (parallel_ && p.number != current_) p.lines_changed.store(true, std::memory_order_release);
+    else p.update_lines();
+}
+
+// ---- Each processor on its own thread
+
+// Whether it pays: two or more had work in the last window, and did not spend
+// it asking for the time, at which each has to wait for the others.
+bool Machine::several_busy() {
+    unsigned busy = 0, clock_reads = 0;
+    for (std::size_t i = 0; i < cpus_.size(); ++i) {
+        const u64 now = cpus_[i]->cpu.cycles(), idle = cpus_[i]->cpu.idle_skipped_cycles();
+        const u64 cycles = now - window_cycles_[i], skipped = idle - window_idle_[i];
+        if (skipped < cycles - cycles / 4) ++busy;
+        clock_reads += std::exchange(cpus_[i]->clock_reads, 0);
+        window_cycles_[i] = now, window_idle_[i] = idle;
+    }
+    return busy >= 2 && clock_reads < 50;
+}
+
+// Waits until all others have come to `time`, or to the window's end.
+void Machine::wait_for_others(const Cpu& p, u64 time) {
+    for (const auto& o : cpus_) {
+        if (o.get() == &p) continue;
+        for (unsigned spins = 0; o->at.load(std::memory_order_acquire) < std::min(time, window_end_.load(std::memory_order_relaxed)); ++spins) {
+            if (spins < 2000) pause_cpu();
+            else std::this_thread::yield();
+        }
+    }
+}
+
+// Processor n up to the window's end. It stops now and then to let the others
+// know how far it has come, and waits when it is too far ahead or has read the
+// bus clock: the others then see no earlier time than it did. The one furthest
+// behind never waits, so they all get there.
+void Machine::run_beside_others(unsigned n) {
+    current_ = n;
+    Cpu& p = *cpus_[n];
+    Bus::set_running(&p.cpu);
+    unsigned clock_reads = p.clock_reads;
+    for (;;) {
+        if (p.lines_changed.exchange(false, std::memory_order_acquire)) {
+            const auto lock = lock_devices();
+            p.update_lines();
+        }
+        const u64 t = p.cpu.cycles();
+        p.at.store(t, std::memory_order_release);
+        const u64 end = window_end_.load();
+        if (t >= end || reset_pending_ || p.cpu.stop_requested()) break;
+        if (p.clock_reads != clock_reads || by_the_clock(t)) {
+            clock_reads = p.clock_reads;
+            wait_for_others(p, t);
+        } else if (t >= kLead) {
+            wait_for_others(p, t - kLead + 1);
+        }
+        p.turn_end = std::min(t + (by_the_clock(t) ? kShortTurn : kTurn), end);
+        p.cpu.run_until(p.turn_end, &p.turn_end);
+    }
+    p.at.store(~u64{0}, std::memory_order_release);  // nobody has to wait for it any more
+    Bus::set_running(nullptr);
+    current_ = 0;
+}
+
+void Machine::worker(unsigned n) {
+    for (unsigned seen = 0;;) {
+        for (unsigned spins = 0; window_.load(std::memory_order_acquire) == seen; ++spins) {
+            if (spins < 4000) pause_cpu();
+            else window_.wait(seen, std::memory_order_acquire);
+        }
+        seen = window_.load(std::memory_order_acquire);
+        if (quit_) return;
+        run_beside_others(n);
+        running_.fetch_sub(1, std::memory_order_release);
+    }
+}
+
+void Machine::run_threads(u64 end) {
+    if (workers_.empty())
+        for (unsigned i = 1; i < cpus_.size(); ++i) workers_.emplace_back(&Machine::worker, this, i);
+    for (auto& p : cpus_) {
+        p->at.store(p->cpu.cycles(), std::memory_order_relaxed);
+        p->lines_changed.store(false, std::memory_order_relaxed);
+    }
+    window_end_ = std::min(end, scheduler_.next_event());
+    parallel_ = true;
+    bus_.set_parallel(true);
+    running_ = static_cast<unsigned>(workers_.size());
+    window_.fetch_add(1, std::memory_order_release);
+    window_.notify_all();
+    run_beside_others(0);
+    for (unsigned spins = 0; running_.load(std::memory_order_acquire); ++spins) {
+        if (spins < 2000) pause_cpu();
+        else std::this_thread::yield();
+    }
+    parallel_ = false;
+    bus_.set_parallel(false);
+    for (auto& p : cpus_)
+        if (p->lines_changed.exchange(false)) p->update_lines();
+}
+
+Machine::~Machine() {
+    quit_ = true;
+    window_.fetch_add(1);
+    window_.notify_all();
+    for (std::thread& t : workers_) t.join();
 }
 
 void Machine::count_progress() {
@@ -325,8 +465,13 @@ u64 Machine::run(u64 cycles) {
         change_disc_if_asked();
         if (serial_waiting() && !serial_timer_.active()) serial_timer_.schedule_in(1);
         if (cpus_.size() == 1) me().cpu.run_until(end, scheduler_.next_event_ptr());
-        else run_turns(end);
-        if (cpus_.size() > 1) current_ = 0;
+        else {
+            const u64 window = std::min(end, earliest() + kWindow);
+            if (threads_next_ || config_.threads == Config::Threads::Always) run_threads(window), ++thread_windows_;
+            else run_turns(window), ++turn_windows_;
+            current_ = 0;
+            threads_next_ = config_.threads == Config::Threads::WhenBusy && std::thread::hardware_concurrency() > cpus_.size() && several_busy();
+        }
         scheduler_.run_due(earliest());
         enet_->service();
         if (reset_pending_) {
@@ -528,7 +673,7 @@ void Machine::cc_write(u32 reg, u64 v) {
         case kErToIp: case kCErToIp: return;
         default: p.regs[reg] = v; return;
     }
-    p.update_lines();
+    lines_of(p);
 }
 
 void Machine::send_interrupt(u32 vector) {
@@ -537,7 +682,7 @@ void Machine::send_interrupt(u32 vector) {
         const bool to_it = dest == 0x7F || ((dest & 0x40) ? (p->group_mask >> (dest & 15) & 1) != 0 : dest == (kCpuSlot << 2 | p->number));
         if (!to_it) continue;
         p->pending[level >> 6] |= u64{1} << (level & 63);
-        p->update_lines();
+        lines_of(*p);
     }
 }
 
@@ -577,7 +722,7 @@ void Machine::to_cc_uart(const std::string& s) {
         p->rx.insert(p->rx.end(), s.begin(), s.end());
         if (p->rx.size() > 256 && p->number) p->rx.clear();
         p->uart_pending = true;
-        p->update_lines();
+        lines_of(*p);
     }
 }
 

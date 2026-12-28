@@ -1140,15 +1140,17 @@ struct Program {
     void add(std::initializer_list<u32> words) { code.insert(code.end(), words); }
     s32 to(std::size_t target) const { return static_cast<s32>(target) - static_cast<s32>(code.size()) - 1; }  // offset of a branch added next
     void stop() { add({BEQ(zero, zero, -1), NOP}); }
-    ip19::Config config(unsigned processors, bool jit) const {
+    ip19::Config config(unsigned processors, bool jit, ip19::Config::Threads threads = ip19::Config::Threads::Never) const {
         ip19::Config c = empty_machine();
-        c.processors = processors, c.jit = jit;
+        c.processors = processors, c.jit = jit, c.threads = threads;
         u32 at = 0;
         for (const u32 w : code)
             for (int shift = 24; shift >= 0; shift -= 8) c.cpu_prom[at++] = static_cast<u8>(w >> shift);
         return c;
     }
 };
+// Taking turns on one thread, and each on its own.
+constexpr auto kThreads = {ip19::Config::Threads::Never, ip19::Config::Threads::Always};
 constexpr u32 LL(unsigned rt, s32 off, unsigned base) { return I(0x30, base, rt, off); }
 constexpr u32 SC(unsigned rt, s32 off, unsigned base) { return I(0x38, base, rt, off); }
 constexpr u32 SLTU(unsigned rd, unsigned rs, unsigned rt) { return R(0x2B, rs, rt, rd); }
@@ -1178,8 +1180,8 @@ TEST(ip19_processors_share_memory_and_the_clock) {
     p.add({BEQ(t1, zero, -5), NOP});
     p.stop();
     for (const unsigned processors : {1u, 2u, 4u})
-        for (const bool jit : {false, true}) {
-            ip19::Machine m(p.config(processors, jit));
+        for (const auto& [jit, threads] : {std::pair{false, kThreads.begin()[0]}, {true, kThreads.begin()[0]}, {false, kThreads.begin()[1]}, {true, kThreads.begin()[1]}}) {
+            ip19::Machine m(p.config(processors, jit, threads));
             for (int i = 0; i < 200 && m.ram_word(Program::kShared + 24) < processors; ++i) m.run(100000);
             CHECK_EQ(m.ram_word(Program::kShared + 24), processors);  // all are done
             CHECK_EQ(m.ram_word(Program::kShared), processors * 20000);
@@ -1190,17 +1192,50 @@ TEST(ip19_processors_share_memory_and_the_clock) {
 TEST(ip19_processors_interrupt_each_other) {
     // Processor 0 waits, then sends level 0x21 to processor 2, 0x22 to group 1 (1 and 3 are in it) and 0x23 to all.
     Program p;
-    p.add({LUI(t0, 0xB800), ANDI(t1, s0, 1), SLL(t1, t1, 1), SD(t1, 0x838, t0), ORI(t2, zero, 5000), ADDIU(t2, t2, -1), BNE(t2, zero, -2), NOP});
+    p.add({LUI(t0, 0xB800), ANDI(t1, s0, 1), SLL(t1, t1, 1), SD(t1, 0x838, t0), ORI(t1, zero, 1), SD(t1, 0x840, t0), ORI(t2, zero, 5000), ADDIU(t2, t2, -1), BNE(t2, zero, -2), NOP});
     p.add({BNE(s0, zero, 7), NOP, ORI(t3, zero, 0x2106), SD(t3, 0x100, t0), ORI(t3, zero, 0x2241), SD(t3, 0x100, t0), ORI(t3, zero, 0x237F),
            SD(t3, 0x100, t0)});
     p.add({LD(s3, 0x800, t0), BEQ(zero, zero, -2), NOP});
-    ip19::Machine m(p.config(4, true));
-    m.run(200000);
-    const u64 want[4] = {u64{8} << 32, u64{12} << 32, u64{10} << 32, u64{12} << 32};
-    for (unsigned i = 0; i < 4; ++i) {
-        CHECK_EQ(m.processor(i).gpr[s0], i);
-        CHECK_EQ(m.processor(i).gpr[s3], want[i]);
+    for (const auto threads : kThreads) {
+        ip19::Machine m(p.config(4, true, threads));
+        m.run(200000);
+        const u64 want[4] = {u64{8} << 32, u64{12} << 32, u64{10} << 32, u64{12} << 32};
+        for (unsigned i = 0; i < 4; ++i) {
+            CHECK_EQ(m.processor(i).gpr[s0], i);
+            CHECK_EQ(m.processor(i).gpr[s3], want[i]);
+            CHECK(m.processor(i).cp0_read(13) & 0x400);  // and the interrupt line reached it
+        }
     }
+}
+
+// As IRIX starts its processors: one waits by the bus clock, then writes a number the other waits for in memory, gives it
+// a microsecond, by the clock again, and here counts the answers that are not there by then.
+TEST(ip19_processors_answer_while_another_waits_by_the_clock) {
+    Program p;
+    p.add({ORI(s2, zero, 0), LUI(t2, 0xB802), ORI(t6, zero, 200)});
+    const std::size_t to_other = p.code.size();
+    p.add({NOP, NOP});  // a branch, below
+    // 200 us at first: the other may be 100 us ahead before it is noticed that this one goes by the clock.
+    p.add({LD(t3, 0, t2), ADDIU(t3, t3, 9600), LD(t4, 0, t2), SLTU(t5, t4, t3), BNE(t5, zero, -3), NOP});
+    const std::size_t again = p.code.size();
+    p.add({LD(t3, 0, t2), ADDIU(t3, t3, 1500), LD(t4, 0, t2), SLTU(t5, t4, t3), BNE(t5, zero, -3), NOP});  // 31 us
+    p.add({ORI(t1, zero, 5000), ADDIU(t1, t1, -1), BNE(t1, zero, -2), NOP});  // and does something for a while
+    p.add({ADDIU(s2, s2, 1), SW(s2, 0, s1), LD(t3, 0, t2), ADDIU(t3, t3, 48), LD(t4, 0, t2), SLTU(t5, t4, t3), BNE(t5, zero, -3), NOP});
+    p.add({LW(t4, 4, s1), BEQ(t4, s2, 2), NOP, ADDIU(s3, s3, 1)});
+    p.add({BNE(s2, t6, p.to(again))});
+    p.add({NOP, SW(s2, 8, s1)});
+    p.stop();
+    p.code[to_other] = BNE(s0, zero, static_cast<s32>(p.code.size() - to_other) - 1);
+    // The other: waits for a new number and answers with it.
+    p.add({LW(t1, 0, s1), BEQ(t1, s2, -2), NOP, SW(t1, 4, s1), BEQ(zero, zero, -5), ADDU(s2, t1, zero)});
+    for (const auto threads : kThreads)
+        for (const double charge : {1.0, 0.7, 0.3}) {
+            ip19::Machine m(p.config(2, true, threads));
+            for (unsigned i = 0; i < 2; ++i) m.processor(i).set_cycles_per_instruction(charge);
+            for (int i = 0; i < 200 && !m.ram_word(Program::kShared + 8); ++i) m.run(100000);
+            CHECK_EQ(m.ram_word(Program::kShared + 8), 200u);
+            CHECK_EQ(m.cpu().gpr[s3], 0u);
+        }
 }
 
 // Processor 0 changes a function that the other has run so often that it is translated.
@@ -1223,8 +1258,8 @@ TEST(ip19_processors_see_code_changed_by_another) {
     p.add({BNE(v0, t5, p.to(call))});
     p.add({NOP, SW(v0, 8, s1)});
     p.stop();
-    for (const bool jit : {false, true}) {
-        ip19::Machine m(p.config(2, jit));
+    for (const auto& [jit, threads] : {std::pair{false, kThreads.begin()[0]}, {true, kThreads.begin()[0]}, {false, kThreads.begin()[1]}, {true, kThreads.begin()[1]}}) {
+        ip19::Machine m(p.config(2, jit, threads));
         for (int i = 0; i < 100 && !m.ram_word(Program::kShared + 8); ++i) m.run(100000);
         CHECK_EQ(m.ram_word(Program::kShared + 8), 2u);
         CHECK(m.ram_word(Program::kShared + 4) >= 5000);

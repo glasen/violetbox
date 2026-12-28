@@ -7,6 +7,7 @@
 // clarity, but keeps the hot paths (fetch, load/store via the soft-TLB) cheap.
 #pragma once
 
+#include <mutex>
 #include <array>
 #include <atomic>
 #include <deque>
@@ -155,6 +156,8 @@ public:
         // running the block some hundred times interpreted, and much code (a
         // compiler's, say) never runs that often.
         u32 jit_threshold = 64;
+        // Other processors may run at the same time and write to memory.
+        bool shared_memory = false;
     };
     // Config at reset for the R4600 and R5000 (Indy modules): 32-byte
     // primary lines, parity, sub-block ordering, big-endian, SysClock =
@@ -188,10 +191,6 @@ public:
     bool stop_requested() const { return stop_.load(std::memory_order_relaxed); }
     void clear_stop() { stop_.store(false, std::memory_order_relaxed); }
     void request_stop() { stop_.store(true, std::memory_order_relaxed); }
-
-    // Another processor may have written to memory since the last LL: the next
-    // SC fails, and the program tries again.
-    void break_link() { llbit_ = false; }
 
     // External interrupt lines Int0..Int4 drive Cause.IP2..IP6 (IP7 is the timer).
     void set_int_line(unsigned line, bool asserted);
@@ -457,6 +456,14 @@ private:
     void build_block(Block& b, const u8* host, u32 page_offset);
     void decode_ops(Block& b, const u8* host, u32 page_offset);  // the instructions, nothing else
     void invalidate_code_page(const u8* page);
+    // The same for pages written by a processor on another thread: noted by
+    // that one, done by this one before it runs on, and at the latest when it
+    // invalidates its instruction cache, as programs must for changed code.
+    void note_code_write(const u8* page);
+    void take_code_writes();
+    std::mutex code_writes_lock_;
+    std::vector<const u8*> code_writes_;
+    std::atomic<bool> code_writes_waiting_{false};
     void flush_blocks();
     static bool note_jr(Block& b, u32 offset) {  // true if it is new
         for (unsigned i = 0; i < b.jr_n; ++i)
@@ -895,6 +902,10 @@ private:
     u64 entrylo0_ = 0, entrylo1_ = 0, context_ = 0, xcontext_ = 0, badvaddr_ = 0;
     u64 entryhi_ = 0, epc_ = 0, errorepc_ = 0;
     bool llbit_ = false;
+    u64 llvalue_ = 0;       // what it loaded; with shared memory an SC succeeds only while that is still there
+    unsigned llsize_ = 0;
+    template <typename T>
+    bool store_conditional(u64 vaddr, T value, bool& stored);
     u64 random_base_ = 0;
     std::array<TlbEntry, kTlbEntries> tlb_{};
     // Finding the entry for an address without going through all of them:

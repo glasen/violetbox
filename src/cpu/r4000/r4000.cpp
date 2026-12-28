@@ -6,8 +6,15 @@
 // MIPS IV Instruction Set (rev 3.2) for MIPS III semantics.
 #include "cpu/r4000/r4000.h"
 
+#include <algorithm>
 #include <climits>
 #include <type_traits>
+
+#ifdef __linux__
+#include <linux/membarrier.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
 #include "core/int128.h"
 #include "core/log.h"
@@ -15,6 +22,16 @@
 #include "mem/bus.h"
 
 namespace sg::mips {
+
+namespace {
+// Between a register's value and the word as big-endian memory holds it.
+template <typename T>
+T byte_order(T v) {
+    T out;
+    store_be<T>(reinterpret_cast<u8*>(&out), v);
+    return out;
+}
+}  // namespace
 
 namespace {
 
@@ -108,7 +125,10 @@ R4000::R4000(Bus& bus, const Options& options)
     // FCR0: the R4000/R4400 FPU is implementation 5; the R4600's, R5000's and R10000's
     // carry the CPU's implementation and revision numbers.
     fir_ = opts_.core == Core::R4000 ? 0x0500u : (opts_.prid & 0xFFFFu);
-    bus_.add_processor(this, [this](const u8* page) { invalidate_code_page(page); },
+    bus_.add_processor(this, [this](const u8* page) {
+        if (bus_.runs_elsewhere(this)) note_code_write(page);
+        else invalidate_code_page(page);
+    },
                        [this] { flush_fast_tlb(); });  // cached host pointers are stale
     set_jit(true);
     reset();
@@ -356,6 +376,8 @@ u64 R4000::run(u64 max_instructions) {
 void R4000::run_until(u64 cycle, const u64* deadline) {
     const u64* const limit = deadline ? deadline : &kNever;
     run_cycle_ = cycle, run_limit_ = limit;
+    if (opts_.shared_memory) touch();  // others have had their turn: what a loop waits for may have come
+    if (SG_UNLIKELY(code_writes_waiting_.load(std::memory_order_acquire))) take_code_writes();
     u64 n = 0;
     while (cycles() < cycle && cycles() < *limit) {
         if (SG_UNLIKELY(waiting_)) {
@@ -409,6 +431,20 @@ bool ends_block(u32 w) { return (w >> 26) == 0x10 && (w & 0x0200003Fu) == 0x0200
 
 }  // namespace
 
+namespace {
+
+// A write that another thread made before it looked at the page's code flag
+// is seen by this one from here on, and any later write sees the flag.
+void all_threads_barrier() {
+#ifdef __linux__
+    static const bool ready = syscall(SYS_membarrier, MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED, 0, 0) == 0;
+    if (ready && syscall(SYS_membarrier, MEMBARRIER_CMD_PRIVATE_EXPEDITED, 0, 0) == 0) return;
+#endif
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+}
+
+}  // namespace
+
 // Decodes a straight-line run from `host` up to (and including) a control
 // transfer and its delay slot, a block-ending instruction, the end of the
 // 4 KiB page, or the length limit.
@@ -422,8 +458,10 @@ void R4000::build_block(Block& b, const u8* host, u32 page_offset) {
     b.runs = 0;
     b.code = b.other.code = nullptr;
     b.jit_region = false;
+    if (u8* flag = bus_.code_flag(host); flag && !std::atomic_ref(*flag).exchange(1)) {  // writes to this page now drop its blocks
+        if (bus_.parallel()) all_threads_barrier();
+    }
     decode_ops(b, host, page_offset);
-    if (u8* flag = bus_.code_flag(host)) *flag = 1;  // writes to this page now drop its blocks
     if (jit_buf_) reuse_translation(b);
     jit_publish(b);
 }
@@ -554,12 +592,27 @@ u64 R4000::run_delay_loop(const Block& b, u64 t, u64 safe) {
 // `page` is the host address of a 4 KiB page that was written.
 void R4000::invalidate_code_page(const u8* page) {
     ++code_page_writes_;
-    if (u8* flag = bus_.code_flag(page)) *flag = 0;
     for (u32 off = 0; off < 0x1000; off += 4) {
         Block& b = blocks_[block_index(page + off)];
         if (b.host >= page && b.host < page + 0x1000) b.host = nullptr, jit_publish(b);
     }
     block_invalidated_ = true;
+}
+
+void R4000::note_code_write(const u8* page) {
+    const std::lock_guard lock(code_writes_lock_);
+    if (std::find(code_writes_.begin(), code_writes_.end(), page) == code_writes_.end()) code_writes_.push_back(page);
+    code_writes_waiting_.store(true, std::memory_order_release);
+}
+
+void R4000::take_code_writes() {
+    std::vector<const u8*> pages;
+    {
+        const std::lock_guard lock(code_writes_lock_);
+        pages.swap(code_writes_);
+        code_writes_waiting_.store(false, std::memory_order_relaxed);
+    }
+    for (const u8* page : pages) invalidate_code_page(page);
 }
 
 void R4000::flush_blocks() {
@@ -1630,6 +1683,24 @@ bool R4000::load_containing(u64 vaddr, T& out) {
     return phys_read<T>(paddr & ~align, out, Access::Load);
 }
 
+// `stored`: false if another processor has written there since the LL. (Not if
+// it has written the same value again, which hardware notices.)
+template <typename T>
+bool R4000::store_conditional(u64 vaddr, T value, bool& stored) {
+    stored = true;
+    if (!opts_.shared_memory || vaddr != llvaddr_ || llsize_ != sizeof(T) || (vaddr & (sizeof(T) - 1))) return store<T>(vaddr, value);
+    u8* host;
+    u64 paddr;
+    if (!lookup<Access::Store>(vaddr, host, paddr)) return false;
+    if (!host) return phys_write<T>(paddr, value);
+    touch();
+    u8* const p = host + (vaddr & 0xFFF);
+    T expected = byte_order<T>(static_cast<T>(llvalue_));
+    stored = std::atomic_ref<T>(*reinterpret_cast<T*>(p)).compare_exchange_strong(expected, byte_order<T>(value));
+    if (stored && SG_UNLIKELY(*store_code_)) bus_.code_written(host);
+    return true;
+}
+
 template <typename T>
 bool R4000::merge_store(u64 vaddr, T value, T keep_mask) {
     touch();
@@ -1639,7 +1710,14 @@ bool R4000::merge_store(u64 vaddr, T value, T keep_mask) {
     constexpr u64 align = sizeof(T) - 1;
     if (host) {
         u8* p = host + (vaddr & 0xFFF & ~align);
-        store_be<T>(p, static_cast<T>((load_be<T>(p) & keep_mask) | value));
+        if (opts_.shared_memory) {  // another processor may be storing to the other bytes
+            std::atomic_ref<T> at(*reinterpret_cast<T*>(p));
+            const T keep = byte_order<T>(keep_mask), add = byte_order<T>(value);
+            T old = at.load(std::memory_order_relaxed);
+            while (!at.compare_exchange_weak(old, static_cast<T>((old & keep) | add))) {}
+        } else {
+            store_be<T>(p, static_cast<T>((load_be<T>(p) & keep_mask) | value));
+        }
         if (SG_UNLIKELY(*store_code_)) bus_.code_written(host);
         return true;
     }
@@ -1838,6 +1916,7 @@ void R4000::execute(u32 inst) {
             u64 paddr = 0;
             debug_translate(va, paddr);
             r[rt] = sext32(v);
+            llvalue_ = v, llsize_ = 4;
             lladdr_ = static_cast<u32>(paddr >> 4);
             llvaddr_ = va;
             llbit_ = true;
@@ -1851,6 +1930,7 @@ void R4000::execute(u32 inst) {
             u64 paddr = 0;
             debug_translate(va, paddr);
             r[rt] = v;
+            llvalue_ = v, llsize_ = 8;
             lladdr_ = static_cast<u32>(paddr >> 4);
             llvaddr_ = va;
             llbit_ = true;
@@ -1864,8 +1944,9 @@ void R4000::execute(u32 inst) {
         }
         case 0x38:  // SC
             if (llbit_) {
-                if (!store<u32>(effective_address(r[rs], simm), static_cast<u32>(r[rt]))) return;
-                r[rt] = 1;
+                bool stored;
+                if (!store_conditional<u32>(effective_address(r[rs], simm), static_cast<u32>(r[rt]), stored)) return;
+                r[rt] = stored;
             } else {
                 r[rt] = 0;
             }
@@ -1873,8 +1954,9 @@ void R4000::execute(u32 inst) {
         case 0x3C:  // SCD
             SG_REQUIRE_64BIT();
             if (llbit_) {
-                if (!store<u64>(effective_address(r[rs], simm), r[rt])) return;
-                r[rt] = 1;
+                bool stored;
+                if (!store_conditional<u64>(effective_address(r[rs], simm), r[rt], stored)) return;
+                r[rt] = stored;
             } else {
                 r[rt] = 0;
             }
@@ -1970,7 +2052,9 @@ void R4000::execute_special(u32 inst) {
             }
             if ((r[rt] == 0) == ((inst & 1) == 0)) r[rd] = r[rs];
             break;
-        case 0x0F: break;                    // SYNC
+        case 0x0F:                           // SYNC
+            if (opts_.shared_memory) std::atomic_thread_fence(std::memory_order_seq_cst);
+            break;
         case 0x10: r[rd] = hi; break;        // MFHI
         case 0x11: hi = r[rs]; break;        // MTHI
         case 0x12: r[rd] = lo; break;        // MFLO
@@ -2865,6 +2949,7 @@ void R4000::execute_cache(u32 inst) {
 
     if (r10k_) return cache_op_r10k(op, vaddr, paddr);
     const unsigned cache = op & 3, operation = op >> 2;
+    if (cache == 0 && code_writes_waiting_.load(std::memory_order_acquire)) take_code_writes();
     // The LLbit is cleared by a change of state of the cache line holding the
     // link address (R4000 manual, Load Linked Store Conditional Operation).
     if (llbit_ && cache_op_changes_link(cache, operation, vaddr, paddr)) llbit_ = false;

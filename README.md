@@ -270,8 +270,8 @@ a power button: shut IRIX down (`init 0`, or *System > Shut Down System* on the 
 PROM is back, use *Machine > Power Off Now*.
 
 It has one processor unless told otherwise (`--cpu 2x`, `--cpu 4x`, or
-*Processors* in the settings). All of them share one thread of the host, so
-several busy ones cost it accordingly more, and starting IRIX takes longer.
+*Processors* in the settings). While two or more have work, each runs on its
+own thread of the host; otherwise they take turns on one.
 
 ### The window
 
@@ -664,7 +664,6 @@ with performance layers on top that must give exactly the same results:
 ## Roadmap
 
 - Linux/mips; NetBSD on the graphics console
-- The Onyx: each processor on its own host thread
 
 ## Legal
 
