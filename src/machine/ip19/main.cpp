@@ -9,7 +9,7 @@
 //           [--window]   (shows the picture and takes keyboard and mouse; needs --graphics)
 //           [--at SECONDS ACTION]   (repeatable, in order, by the machine's clock. Actions: "type TEXT",
 //                                    "move RIGHT DOWN", "press N", "release N", "click N" (0 left, 1 middle, 2 right),
-//                                    "picture FILE")
+//                                    "picture FILE", "memory FILE")
 //           [--stdin]   (what arrives on stdin is typed at the console)
 // The console goes to stdout; the CPU board's port (marked CC only in --trace)
 // too, as the machine uses it until the IO4 works. Front panel messages and
@@ -79,6 +79,10 @@ void act(sg::ip19::Machine& machine, const std::string& action, const std::funct
     std::istringstream numbers(rest);
     if (what == "type") for (char c : rest) type(kb, c);
     else if (what == "picture") save_picture(rest);
+    else if (what == "memory") {
+        const auto ram = machine.ram();
+        std::ofstream(rest, std::ios::binary).write(reinterpret_cast<const char*>(ram.data()), static_cast<std::streamsize>(ram.size()));
+    }
     else if (int right = 0, down = 0; what == "move" && numbers >> right >> down) kb.move(right, -down);
     else if (unsigned n = 0; numbers >> n && n < 3 && (what == "press" || what == "release" || what == "click")) {
         if (what != "release") kb.button(n, true);

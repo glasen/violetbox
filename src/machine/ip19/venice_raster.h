@@ -20,6 +20,13 @@ public:
 
     // Carries out a command; false if it means nothing here.
     bool command(u32 cmd, std::span<const u32> words);
+    // The IO4 PROM loads programs of its own into the board, with a few commands for its text screen. True from 306, which
+    // starts that screen, until the normal programs are loaded.
+    bool text_screen() const { return text_screen_; }
+    void end_text_screen() { text_screen_ = false; arrow_registers_[0] = 0; }
+    // The IO4 PROM's cursor is in a chip of its own (like a Bt431): address low, high, shape, registers.
+    void arrow_register(unsigned which, u8 value);
+    bool text_screen_command(u32 cmd, std::span<const u32> words);
     // Data for the last command that wants some: through command 1C0, or by DMA.
     void data(std::span<const u32> words);
     // The cursor's position on the screen (of its hot spot's glyph origin).
@@ -43,7 +50,7 @@ private:
         Box clip;
         std::size_t layer = 0;  // 0 the normal planes, else one of the overlays
     };
-    enum class Sink { None, ColorMap, Gamma, Cursor, Stipple, Text, Glyph, Bitmap, Image };
+    enum class Sink { None, ColorMap, Gamma, Cursor, Stipple, Text, Glyph, Bitmap, Image, Letter };
 
     void put(int x, int y, u32 source);
     void paint(int x, int y);  // with the context's colour and fill style
@@ -55,6 +62,7 @@ private:
     void glyph(std::span<const u32> words);
     void bitmap(std::span<const u32> words);
     void image(std::span<const u32> words);
+    void letter(std::span<const u32> words);
     void clip_changed() { limits_ = ctx_.clip.cut(extra_clip_).cut(Box{}); }
 
     std::vector<u32>& planes() { return ctx_.layer ? overlays_[ctx_.layer - 1] : planes_gl.color[0]; }
@@ -83,6 +91,11 @@ private:
         bool opaque = false;
     } layout_;
     std::vector<u32> waiting_;
+    bool text_screen_ = false;
+    std::array<u8, 512> arrow_{};
+    std::array<u8, 16> arrow_registers_{};  // 0: 0x40 = shown; then x and y, low byte first
+    u32 arrow_at_ = 0;
+    int pen_x_ = 0, pen_y_ = 0;  // y from the bottom
     u32 arc_size_ = 0, arc_filled_ = 0;
 
     u64 changes_ = 0;

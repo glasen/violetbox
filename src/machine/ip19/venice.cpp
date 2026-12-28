@@ -2,6 +2,7 @@
 #include "machine/ip19/venice.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <utility>
 
@@ -11,11 +12,35 @@ namespace {
 // Registers of the FCG that do something here.
 constexpr u32 kSequence = 0x8010, kSwitchControl = 0x8A00, kOdmaCount = 0x9000, kInterruptTarget = 0x9800, kVideoInterrupt = 0x98A0,
               kMailTaken = 0x9900, kScanControl = 0xA800, kScanData = 0xA808, kScanMode = 0xA810, kScanStatus = 0xA818;
+constexpr u32 kRom = 0xC00000;    // in the large window: the board's ROM, a byte per doubleword; 0x8000 says so
 constexpr u32 kVideo = 0x800000;  // in the large window: the video board's 16-bit registers, one per doubleword
 constexpr int kFirstPixel = 330;  // of a line, as the cursor counts (1280x1024 at 60 Hz)
 constexpr u32 kContextMark = 0x53474354;  // what a saved context begins with
 constexpr u32 kSwitchMark = 0x30A;  // the driver's first word when it takes a context off the board
 constexpr u32 kDisplayChain = 4, kDisplayId = 0x01808057;
+// The board's ROM holds a table of programs for its engines and logic chips, which the IO4 PROM loads. Ours has only
+// empty ones, as nothing here runs them: mark, size, checksum, protocol, table's address in the IO4 PROM's memory.
+// One entry is a video format, of which we need just the size of the picture.
+const std::vector<u8>& board_rom() {
+    static const std::vector<u8> rom = [] {
+        constexpr u32 kSize = 0x2000, kPrograms = 24, kAt = 0x81700000, kVideoFormat = 20, kFormat = 0x100;
+        std::array<u32, kSize / 4> words{0x11EE, kSize, 0, 0xD};
+        words[7] = kAt + 0x20;
+        for (u32 i = 0; i < kPrograms; ++i) words[8 + i] = kAt + 0x80;  // a length of 0
+        words[8 + kVideoFormat] = kAt + kFormat;
+        words[kFormat / 4 + 4] = VeniceRaster::kWidth;
+        words[kFormat / 4 + 5] = VeniceRaster::kHeight;
+        std::vector<u8> bytes;
+        const auto put = [&](u32 w) { for (int shift = 24; shift >= 0; shift -= 8) bytes.push_back(static_cast<u8>(w >> shift)); };
+        for (const u32 w : words) put(w);
+        u32 sum = 0;
+        for (u32 i = 0x10; i < kSize; ++i) sum += bytes[i];
+        for (u32 i = 0; i < 4; ++i) bytes[8 + i] = static_cast<u8>(sum >> (24 - 8 * i));
+        return bytes;
+    }();
+    return rom;
+}
+
 }  // namespace
 
 // The number of words of the commands that programs send; 0 for the others.
@@ -207,6 +232,7 @@ void Venice::command(u32 cmd, const std::vector<u32>& words) {
         }
         on_trace(s);
     }
+    if ((cmd == 0x306 || raster_.text_screen()) && raster_.text_screen_command(cmd, words)) return;
     switch (cmd) {
         case 0x040:
             if (words.size() == 3) {
@@ -228,6 +254,8 @@ void Venice::command(u32 cmd, const std::vector<u32>& words) {
             break;
         case 0x320:
             if (words.size() < 5) break;
+            raster_.end_text_screen();
+            program_loaded_ = true;
             mailbox_ = words[1];
             mail_vector_ = words[4];
             mail_target_ = words[3];
@@ -301,7 +329,10 @@ void Venice::command(u32 cmd, const std::vector<u32>& words) {
             raster_.planes_gl.shown[words[0] & 0xFF] = words[1] >> 3 & 1;
             ++raster_.planes_gl.changes;
             break;
-        case 0x308: regs_[kOdmaCount] = words[0]; break;
+        case 0x7F7: program_loaded_ = true; break;  // the command processor's
+        case 0x308:  // the IO4 PROM tries this to see whether the board has to be set up
+            if (program_loaded_) regs_[kOdmaCount] = words[0];
+            break;
         case 0x3D2: sequence_ = words[0]; break;
         case 0x1C0:
             // (words for the FCG itself, about a transfer that follows, can stand after the data)
@@ -333,7 +364,7 @@ bool Venice::read(u32 off, unsigned size, u64& v) {
         }
         if ((off & ~7u) >= 0x70) v = 0;  // no errors
     } else if (off == 0x8000) {
-        v = 0xEE180000;
+        v = 0xEE000000 | kRom / 8;
     } else if (off == kScanData) {
         v = scan_data_;
     } else if (off == kScanStatus) {
@@ -366,6 +397,7 @@ bool Venice::window_read(u32 off, unsigned size, u64& v) {
     if (off < 0x10000) return read(off, size, v);
     const auto it = regs_.find(off);
     v = it == regs_.end() ? 0 : it->second;
+    if (off >= kRom && off / 8 - kRom / 8 < board_rom().size()) v = board_rom()[(off - kRom) / 8];
     if (off == kVideo + 0xA630 * 8) v = 0xF;  // the display board's four programmable chips are loaded
     if (off == kVideo + 0xA430 * 8) v = 0x8;  // and the fifth
     if (off == kVideo + 0xA130 * 8) v = 0x0;  // four raster memory boards (a bit is 0 for each)
@@ -378,6 +410,7 @@ bool Venice::window_write(u32 off, unsigned size, u64 v) {
     if (off < 0x10000) return write(off, size, v);
     trace("w", off, size, v);
     regs_[off] = v;
+    if (off >= kVideo + 0x56000 && off < kVideo + 0x56020) raster_.arrow_register((off & 0x18) >> 3, static_cast<u8>(v));
     if (off >= kVideo + 0x1138 && off <= kVideo + 0x1150) {  // the cursor: x low, x high, y low, y high, each byte twice
         const auto at = [&](u32 reg) { return static_cast<int>(static_cast<s16>((regs_[kVideo + reg + 8] & 0xFF) << 8 | (regs_[kVideo + reg] & 0xFF))); };
         raster_.move_cursor(at(0x1138) - kFirstPixel, at(0x1148));

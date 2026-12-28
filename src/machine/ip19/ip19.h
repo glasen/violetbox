@@ -10,6 +10,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -53,6 +54,7 @@ public:
     mips::R4000& cpu() { return cpu_; }
     void serial_input(u8 byte) { serial_in_.push_back(byte); }
     const std::vector<u8>& nvram() const { return nvram_; }
+    std::span<const u8> ram() const { return ram_; }
     u32 ram_word(u32 at) const { return u32{ram_[at]} << 24 | u32{ram_[at + 1]} << 16 | u32{ram_[at + 2]} << 8 | ram_[at + 3]; }
 
     Keyboard& keyboard() { return keyboard_; }

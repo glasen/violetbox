@@ -166,12 +166,13 @@ struct Board {
     std::vector<u32> interrupts;
     ip19::Venice venice{sched, 60e6, bus, map_ram, [this](u32 v) { interrupts.push_back(v); }};
 
-    Board() {
+    explicit Board(bool started = true) {  // by the driver, or as after power-on
         sched.set_clock([this] { return now; });
         bus.map_ram(0, ram.size(), ram.data());
         constexpr u32 kTable = 0x100000, kEntry = 0xC0000000 | kTable >> 11;
         for (u32 i = 0; i < 4; ++i) map_ram[4 + i] = static_cast<u8>(kEntry >> (24 - 8 * i));
         for (u32 i = 0; i < 512; ++i) bus.write(u64{kTable + 4 * i}, i);
+        if (!started) return;
         send(0x320, {0, kMail, 0x400, 4, 0x3F, 0, 1});
         send(0x382, {0, kReturn, 0x1000});
         venice.write(0x9900, 4, 0);  // the driver has read the message that the geometry engines are ready
@@ -431,6 +432,65 @@ TEST(ip19_keyboard_and_mouse) {
 
 // The driver takes one program's state off the board and puts another's on it. The
 // window arrives before the state that it belongs to.
+TEST(ip19_venice_prom_screen) {
+    Board b{false};
+    // The board's ROM: a mark, and a sum over everything from byte 16
+    const auto rom = [&](u32 at) {
+        u32 v = 0;
+        for (u32 i = 0; i < 4; ++i) {
+            u64 byte = 0;
+            b.venice.window_read((b.reg(0x8000) & 0xFFFFFF) * 8 + (at + i) * 8, 8, byte);
+            v = v << 8 | static_cast<u32>(byte & 0xFF);
+        }
+        return v;
+    };
+    CHECK_EQ(rom(0), 0x11EEu);
+    u32 sum = 0;
+    for (u32 at = 16; at < rom(4); at += 4) {
+        const u32 v = rom(at);
+        sum += (v >> 24) + (v >> 16 & 255) + (v >> 8 & 255) + (v & 255);
+    }
+    CHECK_EQ(rom(8), sum);
+    // The board answers only when its command processor has a program
+    b.send(0x308, {5, 0, 0, 0});
+    CHECK_EQ(b.reg(0x9000), 0u);
+    b.venice.fifo_write(0x8000 | 0x3F7 << 5, 2);
+    b.venice.fifo_write(0, 0);
+    b.venice.fifo_write(0, 0);
+    b.send(0x308, {5, 0, 0, 0});
+    CHECK_EQ(b.reg(0x9000), 5u);
+    // Colours, boxes and characters, y from the bottom
+    b.send(0x306, {1, 0, 0, 0, 0, 0});
+    b.send(0x01D, {7, 255, 0, 0});
+    b.send(0x01D, {8, 0, 0, 255});
+    b.send(0x170, {7});
+    b.send(0x05D, {10, 20, 11, 21});
+    b.send(0x170, {8});
+    b.send(0x017, {100, 50});
+    for (int i = 0; i < 2; ++i) {
+        b.send(0x0CE, {0});
+        b.send(0x1B7, {0, 3, 2, 1, ~0u});
+        b.send(0x1C0, {1, 0x8000A000});
+        b.send(0x185, {9, 0});
+    }
+    // The arrow: a chip with an address, its shape and its registers
+    const auto arrow = [&](u32 reg, u32 v) { b.venice.window_write(0x856000 + 8 * reg, 4, v * 0x101); };
+    arrow(0, 0), arrow(1, 0), arrow(2, 0x80);
+    arrow(0, 0), arrow(1, 0);
+    for (const u32 v : {0x48u, 0x2Cu, 1u, 5u, 0u}) arrow(3, v);
+    std::vector<u32> out;
+    b.venice.raster().compose(out);
+    const auto at = [&](u32 x, u32 up) { return out[(1023 - up) * 1280 + x]; };
+    CHECK_EQ(at(10, 20), 0xFF0000u);
+    CHECK_EQ(at(11, 21), 0xFF0000u);
+    CHECK_EQ(at(12, 21), 0u);
+    CHECK_EQ(at(101, 49), 0xFFu);
+    CHECK_EQ(at(103, 49), 0u);
+    CHECK_EQ(at(103, 50), 0xFFu);
+    CHECK_EQ(at(110, 49), 0xFFu);
+    CHECK_EQ(out[5 * 1280 + 300], 0xFF0000u);
+}
+
 TEST(ip19_venice_switches_contexts) {
     Board b;
     b.program();

@@ -69,6 +69,7 @@ private:
     void feed(std::span<const u32> words);
     std::vector<std::unique_ptr<Context>> contexts_;
     u32 context_ = 0;
+    bool program_loaded_ = false;
     bool resuming_ = false, flushed_ = false;
     bool in_list_ = false;  // the command came as a word, not as an address
     std::map<u32, u64> regs_;

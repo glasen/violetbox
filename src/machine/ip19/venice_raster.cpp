@@ -191,6 +191,7 @@ void VeniceRaster::data(std::span<const u32> words) {
         case Sink::Text: text(words); break;
         case Sink::Glyph: glyph(words); break;
         case Sink::Bitmap: bitmap(words); break;
+        case Sink::Letter: letter(words); break;
         case Sink::Image:  // a large one comes in several parts
             waiting_.insert(waiting_.end(), words.begin(), words.end());
             if (waiting_.size() < layout_.words) return;
@@ -199,6 +200,75 @@ void VeniceRaster::data(std::span<const u32> words) {
         default: return;
     }
     sink_ = Sink::None;
+}
+
+// A part of a character or picture of the PROM's: rows from the bottom, of 16 or 32 pixels.
+void VeniceRaster::letter(std::span<const u32> words) {
+    const bool wide = layout_.per_word == 1;
+    for (int row = 0; row < layout_.height; ++row) {
+        const std::size_t at = static_cast<std::size_t>(wide ? row : row / 2);
+        if (at >= words.size()) return;
+        const u32 bits = wide || row % 2 == 0 ? words[at] : words[at] << 16;
+        for (int i = 0; i < std::min(layout_.cell, 32); ++i)
+            if (bits << i >> 31) put(layout_.x + i, kH - 1 - (layout_.y + row), ctx_.fg);
+    }
+}
+
+void VeniceRaster::arrow_register(unsigned which, u8 value) {
+    if (which == 0) arrow_at_ = (arrow_at_ & 0x100) | value;
+    else if (which == 1) arrow_at_ = (value & 1u) << 8 | (arrow_at_ & 0xFF);
+    else {
+        if (which == 2) arrow_[arrow_at_] = value;
+        else arrow_registers_[arrow_at_ & 15] = value;
+        arrow_at_ = (arrow_at_ + 1) & 0x1FF;
+        ++changes_;
+    }
+}
+
+bool VeniceRaster::text_screen_command(u32 cmd, std::span<const u32> w) {
+    ++changes_;
+    const auto n = w.size();
+    const auto s = [&](std::size_t i) { return static_cast<int>(w[i]); };
+    if (n == 0) return false;
+    switch (cmd) {
+        case 0x306:
+            text_screen_ = true;
+            ctx_ = {};
+            extra_clip_ = {};
+            clip_changed();
+            for (auto& o : overlays_) std::fill(o.begin(), o.end(), 0u);
+            std::fill(planes_gl.window.begin(), planes_gl.window.end(), std::decay_t<decltype(planes_gl.window[0])>{});
+            planes_gl.shown[0] = 0;
+            modes_[0] = {0, 8};
+            return true;
+        case 0x01D:  // a colour of the map, in 8 bits
+            if (n < 4) return false;
+            map_[w[0] & 0xFF] = ((w[1] & 255) * 1023 / 255) << 20 | ((w[2] & 255) * 1023 / 255) << 10 | (w[3] & 255) * 1023 / 255;
+            return true;
+        case 0x170: ctx_.fg = w[0]; return true;
+        case 0x05D: {  // a box with its last pixels, y from the bottom
+            if (n < 4) return false;
+            const Box b = Box{s(0), kH - 1 - s(3), s(2) + 1, kH - s(1)}.cut(Box{});
+            for (int y = b.y1; y < b.y2; ++y) for (int x = b.x1; x < b.x2; ++x) put(x, y, ctx_.fg);
+            return true;
+        }
+        case 0x017: case 0x197:  // where the text goes on; a point
+            if (n < 2) return false;
+            if (cmd == 0x197) put(s(0), kH - 1 - s(1), ctx_.fg);
+            else pen_x_ = s(0), pen_y_ = s(1);
+            return true;
+        case 0x0CE: return true;  // a character begins; its parts follow
+        case 0x1B7:
+            if (n < 5) return false;
+            layout_ = {pen_x_ + s(3), pen_y_ + s(4), s(1), s(2), 0, w[0] ? 1 : 2, 0, false};
+            sink_ = Sink::Letter;
+            return true;
+        case 0x185:
+            if (n < 2) return false;
+            pen_x_ += s(0), pen_y_ += s(1);
+            return true;
+        default: return false;
+    }
 }
 
 bool VeniceRaster::command(u32 cmd, std::span<const u32> w) {
@@ -370,6 +440,13 @@ void VeniceRaster::compose(std::vector<u32>& out) const {
             out[i] = shown(c >> 20 & 1023, c >> 10 & 1023, c & 1023);
         }
     }
+    if (arrow_registers_[0] & 0x40)
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 64; ++x) {
+                const int px = (arrow_registers_[2] << 8 | arrow_registers_[1]) + x, py = (arrow_registers_[4] << 8 | arrow_registers_[3]) + y;
+                if (px < 0 || py < 0 || px >= kW || py >= kH || !(arrow_[static_cast<u32>(y * 8 + x / 8)] << (x & 7) & 0x80)) continue;
+                out[static_cast<u32>(py * kW + px)] = 0xFF0000;
+            }
     for (int y = 0; y < glyph_rows_[glyph_]; ++y)
         for (int x = 0; x < 64; ++x) {
             const int px = cursor_x_ + x, py = cursor_y_ + y;
