@@ -90,6 +90,12 @@ static u32 words_wanted(u32 cmd) {
     }
 }
 
+const std::array<u8, 0x800> Venice::kWords = [] {
+    std::array<u8, 0x800> words{};
+    for (u32 cmd = 0; cmd < words.size(); ++cmd) words[cmd] = static_cast<u8>(words_wanted(cmd));
+    return words;
+}();
+
 Venice::Venice(Scheduler& scheduler, double cpu_hz, Bus& bus, const std::vector<u8>& map_ram, std::function<void(u32)> interrupt)
     : bus_(bus), map_ram_(map_ram), interrupt_(std::move(interrupt)), frame_(static_cast<u64>(cpu_hz / 60)), retrace_timer_(scheduler, [this] { retrace(); }) {
     add_context();
@@ -204,7 +210,7 @@ void Venice::load_context(u32 number) {
 // length start with the number of words to come. The driver can interrupt a
 // program within a command to switch contexts; the rest of it comes when the
 // program goes on.
-void Venice::fifo_write(u32 at, u32 v) {
+void Venice::fifo_word(u32 at, u32 v) {
     const u32 cmd = at >> 5 & 0x3FF;
     if (left_) {
         words_.push_back(v);
@@ -218,12 +224,12 @@ void Venice::fifo_write(u32 at, u32 v) {
         return;
     }
     flushed_ = cmd == 0xFF;
-    const u32 whole = cmd_ == 0x1C0 && !words_.empty() ? 1 + words_[0] : words_wanted(cmd_);  // (long images come in several bursts)
+    const u32 whole = cmd_ == 0x1C0 && !words_.empty() ? 1 + words_[0] : kWords[cmd_];  // (long images come in several bursts)
     if (flushed_ && cmd_ && words_.size() < whole) return;
     if (cmd == 0 && !(at & 0x8000)) {
         // After the last word of a command, the next one is a command's number: display lists consist of these.
         const bool image = in_list_ && cmd_ == 0x1C0;
-        const u32 wanted = image && !words_.empty() ? 1 + words_[0] : words_wanted(cmd_);
+        const u32 wanted = image && !words_.empty() ? 1 + words_[0] : kWords[cmd_];
         if (wanted && words_.size() >= wanted) {
             command(cmd_, words_);
             words_.clear();

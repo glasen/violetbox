@@ -377,18 +377,18 @@ void Machine::set_trace(const std::function<void(const std::string&)>& cb) {
 
 bool Machine::local_write(u32 off, unsigned size, u64 v) {
     const u32 reg = off & ~7u;
-    if (off < 0x8000) cc_write(reg, v);
+    if (off >= 0x300000 && off < 0x310000 && config_.graphics) {
+        // The write gatherer collects words into blocks for the graphics board; here each goes straight on.
+        if (size == 8) venice_->fifo_write(off & 0xFFFF, static_cast<u32>(v >> 32));
+        venice_->fifo_write(size == 8 ? 0 : off & 0xFFFF, static_cast<u32>(v));
+    }
+    else if (off < 0x8000) cc_write(reg, v);
     else if (off < 0x10000) config_write((reg - 0x8000) >> 11, (reg >> 3) & 0xFF, v);
     else if (off >= 0x1C0000 && off < 0x2C0000) bus_tags_[(reg - 0x1C0000) >> 3] = v;
     else if (off >= 0x1000000 && off < 0x1004000) earom_[(reg >> 3) & 0x7FF] = static_cast<u8>(v);
     else if (off >= 0x1004000 && off < 0x1005000) {}  // LEDs
     else if (off == 0x2000100) {}                     // clock synchronisation: one CPU has nothing to do
     else if (off >= 0x20000 && off < 0x30000) {}
-    else if (off >= 0x300000 && off < 0x310000 && config_.graphics) {
-        // The write gatherer collects words into blocks for the graphics board; here each goes straight on.
-        if (size == 8) venice_->fifo_write(off & 0xFFFF, static_cast<u32>(v >> 32));
-        venice_->fifo_write(size == 8 ? 0 : off & 0xFFFF, static_cast<u32>(v));
-    }
     else trace("local", kLocal + u64{off}, size, v, true);
     return true;
 }

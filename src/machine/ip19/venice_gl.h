@@ -220,16 +220,26 @@ private:
     void enable(u32 what, bool on);
     bool enabled(u32 what) const;
     void vertex(float x, float y, float z, float w);
-    Vertex transform(const Vec& object);
+    Vertex transform(const Vec& object) {
+        Vertex v;
+        transform(object, v, true);
+        return v;
+    }
+    void transform(const Vec& object, Vertex& v, bool with_texture);  // sets all of `v`
+    void prepare_lights();
     Vec light(const Vec& eye, const std::array<float, 3>& normal, const Material& m) const;
     void set_color(const Vec& c);
     void raster_position(const Vec& object);
     void end();
-    void polygon(const Vertex* v, unsigned n, u32 edges, const Vertex& flat);
+    void polygon(std::span<const Vertex* const> v, u32 edges, const Vertex& flat);
+    void polygon(const Vertex* v, unsigned n, u32 edges, const Vertex& flat);  // the same, for any kind
+    bool faces_back(float area) const { return (area > 0) == (s_.front_face == 0x900); }
+    bool culled(bool back) const { return s_.cull && (s_.cull_face == 0x408 || (s_.cull_face == 0x405) == back); }
+    float polygon_offset(const Vertex& a, const Vertex& b, const Vertex& c) const;
     void line(Vertex a, Vertex b);
     void point(const Vertex& v);
     void to_window(Vertex& v) const;
-    void triangle(const Vertex& a, const Vertex& b, const Vertex& c, float offset);
+    void triangle(const Vertex& a, const Vertex& b, const Vertex& c, float offset, const Vec& color_a, const Vec& color_b, const Vec& color_c);
     void segment(const Vertex& a, const Vertex& b);
     void fragment(int x, int y, float z, const float* color, float fog);
     void clear(u32 mask);
@@ -282,6 +292,16 @@ private:
     bool textured() const { return texture_.on && !indexed() && !texture_.images.empty(); }
 
     gpu::State card_state_{};
+    // What stays the same about a light from vertex to vertex
+    struct Lamp {
+        const Light* light;
+        std::array<float, 3> to, half, axis;  // directions: to the light, half way to the viewer, of the spot
+        float edge;                           // the cosine of the spot's cutoff
+    };
+    std::array<Lamp, 8> lamps_;
+    unsigned lamp_count_ = 0;
+    bool lights_stale_ = true;
+
     bool card_stale_ = true, card_usable_ = false, spanning_ = false;
     u64 card_batch_ = 0, card_forgotten_ = 0;
     u32 card_index_ = 0;
@@ -290,7 +310,11 @@ private:
 
     int primitive_ = -1;
     unsigned count_ = 0;
-    std::vector<Vertex> kept_;
+    std::vector<Vertex> kept_;  // of a polygon; the other primitives need four at most:
+    std::array<Vertex, 4> slots_;
+    std::array<u8, 4> order_{0, 1, 2, 3};
+    unsigned held_ = 0;
+    Vertex& held(unsigned i) { return slots_[order_[i]]; }
     Vertex first_;
     unsigned stipple_at_ = 0;
 

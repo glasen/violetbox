@@ -60,7 +60,7 @@ u32 VeniceGl::iris_words(u32 cmd) {
 
 void VeniceGl::iris_begin(int primitive) {
     primitive_ = primitive;
-    count_ = 0;
+    count_ = held_ = 0;
     kept_.clear();
 }
 
@@ -252,7 +252,7 @@ bool VeniceGl::iris_command(u32 cmd, std::span<const u32> w) {
         case 0x147: iris_begin(8); break;
         case 0x047:
             if (primitive_ != 5) break;
-            if (kept_.size() == 2) std::swap(kept_[0], kept_[1]);
+            if (held_ == 2) std::swap(order_[0], order_[1]);
             ++count_;
             break;
         case 0x0CA: break;

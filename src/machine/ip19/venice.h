@@ -27,7 +27,11 @@ public:
     void set_rom(std::vector<u8> rom);
 
     // A word for the command FIFO. `at`: the offset in the FIFO's window, which names the command.
-    void fifo_write(u32 at, u32 v);
+    void fifo_write(u32 at, u32 v) {
+        // Most are the next word of a command that still lacks some.
+        if ((at & 0xFFE0) == 0 && !left_ && !flushed_ && words_.size() < kWords[cmd_]) words_.push_back(v);
+        else fifo_word(at, v);
+    }
 
     // The small window (64 KiB): the F chip's doublewords, the FIFO, the FCG's registers.
     bool read(u32 off, unsigned size, u64& v);
@@ -73,6 +77,8 @@ private:
     };
     void add_context();
     void save_context();
+    static const std::array<u8, 0x800> kWords;  // how many words a command has; 0: not known
+    void fifo_word(u32 at, u32 v);
     void load_context(u32 number);
     void feed(std::span<const u32> words);
     std::vector<std::unique_ptr<Context>> contexts_;
