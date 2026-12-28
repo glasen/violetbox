@@ -59,6 +59,9 @@ add_library(sg_emu STATIC
   src/devices/wd33c93.cpp
   src/devices/wd95a.cpp
   src/devices/z85230.cpp
+  src/machine/ip19/enet.cpp
+  src/machine/ip19/ip19.cpp
+  src/machine/ip19/s1.cpp
   src/machine/ip22/hal2.cpp
   src/machine/ip22/hpc3.cpp
   src/machine/ip22/indy.cpp
@@ -123,7 +126,7 @@ if(WIN32)
 endif()
 
 # Boot test for the Everest IP19 board (Challenge, Onyx): serial console only.
-add_executable(sg_ip19 src/machine/ip19/ip19.cpp src/machine/ip19/s1.cpp src/machine/ip19/main.cpp)
+add_executable(sg_ip19 src/machine/ip19/main.cpp)
 target_link_libraries(sg_ip19 PRIVATE sg_emu sg_warnings)
 
 add_executable(siliconghost src/app/main.cpp)
@@ -226,6 +229,7 @@ if(SG_BUILD_TESTS)
     tests/misc_tests.cpp
     tests/device_tests.cpp
     tests/fpu_cache_tests.cpp
+    tests/ip19_tests.cpp
     tests/ip22_tests.cpp
     tests/impact_tests.cpp
     tests/newport_tests.cpp

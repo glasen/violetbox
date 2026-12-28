@@ -33,6 +33,7 @@ constexpr u64 kCharCycles = 20000;
 // EPC registers
 enum : u32 {
     kEpcStatus = 0xA100, kEpcMaskSet = 0xA108, kEpcMaskClear = 0xA110, kEpcVector0 = 0xA118, kEpcVector12 = 0xA120,
+    kEpcVectorEnet = 0xA128,
     kEpcReset = 0xA400, kEpcResetSet = 0xA408, kEpcResetClear = 0xA410, kEpcError = 0xA418, kEpcErrorClear = 0xA420,
 };
 
@@ -83,7 +84,8 @@ Machine::Machine(const Config& config)
       map_ram_(0x10000),
       duarts_{Z85230(scheduler_, kCharCycles, kCpuHz / 3.672e6), Z85230(scheduler_, kCharCycles, kCpuHz / 3.672e6),
               Z85230(scheduler_, kCharCycles, kCpuHz / 3.672e6)},
-      s1_(scheduler_, kCpuHz / 1e6, bus_, [this](u32 vector) { send_interrupt(vector); }) {
+      s1_(scheduler_, kCpuHz / 1e6, bus_, [this](u32 vector) { send_interrupt(vector); }),
+      enet_(scheduler_, kCpuHz, bus_, [this](bool level) { set_epc_source(4, level); }) {
     if (config_.cpu_prom.size() != 0x20000) throw std::invalid_argument("the IP19 PROM must be 128 KiB");
     nvram_.resize(4096);
     fix_large_window_code();
@@ -135,6 +137,7 @@ Machine::Machine(const Config& config)
         disks_.push_back(std::move(disk));
     }
 
+    enet_.connect(config_.network);
     for (unsigned i = 0; i < 3; ++i) {
         duarts_[i].set_tx_sink([this, i](unsigned ch, u8 b) {
             if (on_serial) on_serial(i, ch, b);
@@ -194,6 +197,7 @@ void Machine::run(u64 cycles) {
     while (cpu_.cycles() < end && !cpu_.stop_requested()) {
         cpu_.run_until(end, scheduler_.next_event_ptr());
         scheduler_.run_due(cpu_.cycles());
+        enet_.service();
     }
 }
 
@@ -472,9 +476,9 @@ u8 Machine::rtc_read(unsigned reg) {
 bool Machine::epc_read(u32 off, u64& v) {
     v = 0;
     switch (off >> 12) {
-        case 0x2: {  // Ethernet address PROM
+        case 0x2: {  // Ethernet address PROM: every second doubleword, the first byte last
             static constexpr u8 kAddress[6] = {0x08, 0x00, 0x69, 0x06, 0x19, 0x01};
-            v = (off >> 3 & 0x1FF) < 6 ? kAddress[off >> 3 & 7] : 0;
+            v = off <= 0x2050 && !(off & 8) ? kAddress[5 - (off >> 4 & 7)] : 0;
             return true;
         }
         case 0x3:
@@ -492,6 +496,10 @@ bool Machine::epc_read(u32 off, u64& v) {
             return true;
         }
         default: break;
+    }
+    if (Enet::handles(off)) {
+        v = enet_.read(off);
+        return true;
     }
     switch (off) {
         case kEpcStatus: v = epc_status_; return true;
@@ -526,12 +534,16 @@ bool Machine::epc_write(u32 off, u64 v) {
         }
         default: break;
     }
+    if (Enet::handles(off)) {
+        enet_.write(off, static_cast<u32>(v));
+        return true;
+    }
     const u32 before = epc_status_ & epc_mask_;
     switch (off) {
         case kEpcMaskSet: epc_mask_ |= static_cast<u32>(v); break;
         case kEpcMaskClear: epc_mask_ &= ~static_cast<u32>(v); break;
-        case kEpcResetSet: epc_reset_ |= static_cast<u32>(v); return true;
-        case kEpcResetClear: epc_reset_ &= ~static_cast<u32>(v); return true;
+        case kEpcResetSet: epc_reset_ |= static_cast<u32>(v); enet_.reset_bits(static_cast<u32>(v), true, epc_reset_); return true;
+        case kEpcResetClear: epc_reset_ &= ~static_cast<u32>(v); enet_.reset_bits(static_cast<u32>(v), false, epc_reset_); return true;
         default:
             if (off < 0x8000) return false;
             epc_regs_[off] = v;
@@ -552,6 +564,7 @@ void Machine::epc_changed(u32 before) {
     const u32 raised = epc_status_ & epc_mask_ & ~before;
     if (raised & 1) send_interrupt(static_cast<u32>(epc_regs_[kEpcVector0]));
     if (raised & 2) send_interrupt(static_cast<u32>(epc_regs_[kEpcVector12]));
+    if (raised & 4) send_interrupt(static_cast<u32>(epc_regs_[kEpcVectorEnet]));
 }
 
 }  // namespace sg::ip19

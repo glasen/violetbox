@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Minimal Everest machine: one IP19 board with one R4400, one MC3 memory
-// board and one IO4 board with its EPC (serial ports, clock, NVRAM, flash) and
-// S1 (SCSI).
-// Serial console and SCSI disks; there is no network or graphics.
+// board and one IO4 board with its EPC (serial ports, clock, NVRAM, flash,
+// Ethernet) and S1 (SCSI).
+// Serial console, SCSI disks and network; there is no graphics.
 #pragma once
 
 #include <array>
@@ -17,6 +17,7 @@
 #include "cpu/r4000/r4000.h"
 #include "devices/scsi_disk.h"
 #include "devices/z85230.h"
+#include "machine/ip19/enet.h"
 #include "machine/ip19/s1.h"
 #include "mem/bus.h"
 
@@ -34,6 +35,7 @@ struct Config {
         std::string path;
     };
     std::vector<Drive> drives;
+    net::NetBackend* network = nullptr;  // null: no cable
 };
 
 class Machine {
@@ -134,6 +136,7 @@ private:
     std::vector<u8> map_ram_;
     std::array<Z85230, 3> duarts_;
     S1 s1_;
+    Enet enet_;
     std::vector<std::unique_ptr<ScsiDisk>> disks_;
     std::map<u32, u64> epc_regs_;
     u32 epc_status_ = 0, epc_mask_ = 0, epc_reset_ = 0;

@@ -3,6 +3,8 @@
 //   sg_ip19 --prom FILE --flash FILE [--nvram FILE] [--seconds N] [--dip HEX]
 //           [--expect TEXT --send TEXT]... [--trace] [--no-jit]
 //           [--disk FILE] [--cdrom FILE]   (repeatable; ids 1, 2, ... on channel 0)
+//           [--net]     (Ethernet behind a NAT on the host: the machine is 10.0.2.15, the host 10.0.2.2)
+//           [--forward HOSTPORT:PORT]   (a TCP port of the host leads to the machine; repeatable)
 //           [--stdin]   (what arrives on stdin is typed at the console)
 // The console goes to stdout; the CPU board's port (marked CC only in --trace)
 // too, as the machine uses it until the IO4 works. Front panel messages and
@@ -15,11 +17,13 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "machine/ip19/ip19.h"
+#include "net/slirp_backend.h"
 
 namespace {
 
@@ -45,6 +49,8 @@ int main(int argc, char** argv) try {
     sg::ip19::Config config;
     std::string nvram_path;
     double seconds = 60;
+    bool net = false;
+    std::vector<sg::net::PortForward> forwards;
     bool trace = false, watching = false, typing = false;
     sg::u64 watch = 0;  // a word of RAM: report changes, with the code's rough place
     std::vector<std::pair<std::string, std::string>> script;
@@ -71,8 +77,22 @@ int main(int argc, char** argv) try {
         } else if (a == "--trace") trace = true;
         else if (a == "--watch") watch = std::stoul(next(), nullptr, 16), watching = true;
         else if (a == "--stdin") typing = true;
+        else if (a == "--net") net = true;
+        else if (a == "--forward") {
+            const std::string f = next();
+            const std::size_t colon = f.find(':');
+            if (colon == std::string::npos) throw std::runtime_error("--forward needs HOSTPORT:PORT");
+            forwards.push_back({false, static_cast<sg::u16>(std::stoul(f)), static_cast<sg::u16>(std::stoul(f.substr(colon + 1)))});
+            net = true;
+        }
         else if (a == "--no-jit") config.jit = false;
         else throw std::runtime_error("unknown option " + a);
+    }
+    std::unique_ptr<sg::net::NetBackend> network;
+    if (std::string error; net) {
+        network = sg::net::make_slirp_backend(forwards, error);
+        if (!network) throw std::runtime_error("no network: " + error);
+        config.network = network.get();
     }
     sg::ip19::Machine machine(config);
     std::fprintf(stderr, "PROM: 64-bit ADD replaced by DADD in %u functions, cache fills %s (in memory)\n",
