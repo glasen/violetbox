@@ -50,8 +50,7 @@ the discs).
    [Installing IRIX on a new disk](#installing-irix-on-a-new-disk).
 
 To get to the PROM's menu without any disks, step 2 is all you need. The
-rest of this page covers building from source, every option, and running
-NetBSD and OpenBSD.
+rest of this page covers building from source and every option.
 
 ## Status
 
@@ -69,13 +68,6 @@ Violetbox is under active development. What works today:
   Foundation 1 and 2, Applications, ONC3/NFS, Development Foundation and
   Libraries) onto an XFS disk, changing discs as the installer asks, and
   boots to the graphical login on Newport.
-- **NetBSD 9.0/sgimips:** finds and attaches every device of the machine,
-  installs to disk with its own installer (over the network) and boots
-  multi-user on the serial console, with networking and sound.
-- **OpenBSD 6.9/sgi:** boots its installer from the official install CD,
-  installs to disk (sets over the network or from the CD) and boots
-  multi-user on the serial console or the Newport text console, with
-  networking; on the R10000 Indigo² likewise, with the IMPACT text console.
 - **Audio:** what the machine plays goes to the host's sound output, with or
   without the display window, at the volume the guest sets; with
   `--audio record` it can also record from the host's audio input.
@@ -89,7 +81,7 @@ Violetbox is under active development. What works today:
 - **R10000 Indigo² (IP28):** with `--machine indigo2-r10000` and the IP28
   PROM, IRIX 6.5 (up to 6.5.22m, the last release for this machine) installs
   from its CDs and boots to the 4Dwm desktop, with keyboard, mouse,
-  networking and sound; OpenBSD 6.9 installs and boots too. The R10000
+  networking and sound. The R10000
   processor, ECC memory (up to 1 GiB) and the rest of the board are complete.
 - **Maximum IMPACT graphics:** complete. The X server and 2D drawing
   work, and OpenGL programs draw through the board's geometry engines
@@ -106,7 +98,7 @@ Violetbox is under active development. What works today:
 - **CPU:** the full R4000/R4400 and R4600 (MIPS III) and R5000 (MIPS IV)
   integer and floating-point instruction sets, TLB, exceptions, 32/64-bit
   addressing and cache tag operations, with or without a secondary cache.
-  IRIX 5.3 and 6.5, NetBSD and OpenBSD boot on the R4600 and the R5000.
+  IRIX 5.3 and 6.5 boot on the R4600 and the R5000.
 - **Speed:** hot code is translated to x86-64 or AArch64 machine code, and idle loops
   are skipped exactly. On a modest host, IRIX runs at about one and a half
   times the speed of a 175 MHz Indy, and an idle IRIX uses about 2% of one
@@ -436,10 +428,8 @@ the distributions through `rsh`, as it does from a real server.
 
 With `--net user` the Indy sits behind a NAT on 10.0.2.0/24: use 10.0.2.15
 for it, 10.0.2.2 (the host) as its gateway and 10.0.2.3 as its name server.
-A DHCP server on the NAT hands out these settings, which systems with a DHCP
-client (such as NetBSD and OpenBSD) pick up by themselves; otherwise put
-10.0.2.2 in `/etc/mygate` for the default route. IRIX is configured by hand,
-as root:
+A DHCP server on the NAT hands out these settings to systems with a DHCP
+client. IRIX is configured by hand, as root:
 
 ```sh
 ifconfig ec0 10.0.2.15 netmask 255.255.255.0 up
@@ -485,119 +475,6 @@ server's address instead.
 With `--net tap:NAME` frames go to an existing TAP interface (created with
 `ip tuntap add mode tap user $USER name tap0` and bridged or routed as your
 network needs), and the Indy is configured like any machine on that network.
-
-### The BSDs at a glance
-
-| | NetBSD 9.0/sgimips | OpenBSD 6.9/sgi |
-|---|---|---|
-| Installer boots from the CD | yes (from the Command Monitor) | yes (from the Command Monitor) |
-| Installation sets read from the CD | no (see below) | yes |
-| Installation over the network (HTTP/FTP) | yes | yes |
-| Installed system boots multi-user from disk | yes | yes |
-| Serial console | yes | yes |
-| Newport (graphics) console | 9.0 and 11.0: no text shown; NetBSD-current: yes | yes, text console |
-| PS/2 keyboard | yes | yes |
-| PS/2 mouse | detected (not exercised without X) | detected (not exercised without X) |
-| X11 | NetBSD-current: yes (see below); 9.0: not tried | no (OpenBSD's Newport driver has no frame buffer for X) |
-| SCSI disk and CD-ROM | yes | yes |
-| Ethernet | yes | yes |
-| Audio playback | yes | no (no driver) |
-| Audio recording | no (not supported by NetBSD's driver) | no (no driver) |
-| Real-time clock and NVRAM | yes | yes |
-
-NetBSD 11.0's installer boots the same way as 9.0's and attaches the same
-devices, its Newport console showing no text either; the rest of the table
-was checked on 9.0, apart from what is marked NetBSD-current.
-
-X on NetBSD-current runs with its `newport` driver (twm, xterm, xclock and
-the like). Start it with `-depth 8`: at its default depth of 24 the driver
-gives the REX3 its fast-clear colour already in the frame buffer's bit
-layout, which the REX3 produces itself (IRIX gives it as an RGB colour), so
-the root window and other cleared areas show the wrong colours. Give it a
-monitor section for 1280x1024
-(without one it picks 1024x768). The kernel points the XMAP9's cursor
-colour map at entries 0-3, so X's cursor colours overwrite palette entries 1
-and 2 and the default white pixel shows as the cursor's black: give clients
-explicit colours (`xterm -bg ... -fg ...`).
-
-### Running NetBSD
-
-NetBSD/sgimips 9.0 runs on the serial console (start with `--graphics none
---console serial`; see the limitations below about its
-graphics console). To start its installer from the CD image, from the
-Command Monitor:
-
-```
-setenv OSLoadPartition dksc(0,4,0)
-boot -f dksc(0,4,8)ip2xboot dksc(0,4,0)ip2x
-```
-
-(The PROM's default boot file name holds only 28 characters, too few for the
-kernel name on the CD, hence the explicit command.) The installer cannot
-read the installation sets from this CD on an Indy: its partition is
-labelled with a fragment size that NetBSD's ISO 9660 code also takes as a
-multi-session offset, real hardware included. Install over the network
-instead, with the installer's *HTTP* or *FTP* source, either from a NetBSD
-mirror or from the sets copied off the CD and served on the host (reached at
-10.0.2.2 with `--net user`). Choose *Configure network* and accept the
-automatic configuration.
-
-To boot the installed system:
-
-```
-setenv SystemPartition dksc(0,1,8)
-setenv OSLoader boot
-setenv OSLoadPartition dksc(0,1,0)
-setenv OSLoadFilename netbsd
-setenv OSLoadOptions auto
-setenv AutoLoad Yes
-```
-
-Without `OSLoadOptions auto`, NetBSD/sgimips stops in single-user mode
-(type `exit` to carry on).
-
-NetBSD's audio driver starts with the output volume at zero, so nothing is
-heard until it is raised, e.g. `mixerctl -w outputs.master=200,200`.
-
-### Running OpenBSD
-
-OpenBSD/sgi 6.9 (`install69.iso`) starts its installer from the Command
-Monitor:
-
-```
-boot -f dksc(0,4,8)bootecof dksc(0,4,0)bsd.rd.IP22
-```
-
-(The volume header holds the loader as `bootecof`, names being limited to
-eight characters. The automatic boot picks a loader that does not fit an
-Indy's memory, as OpenBSD's own notes say.)
-The installer reads its sets from the CD (*cd0*, directory `6.9/sgi`), or
-over the network (*http*, from an OpenBSD mirror's `pub/OpenBSD/6.9/sgi`).
-To boot the installed system:
-
-```
-setenv OSLoader boot
-setenv OSLoadFilename bsd
-setenv AutoLoad Yes
-```
-
-The console follows the NVRAM's `console` setting: the Newport text console
-(`g`) or the serial port (`d`). OpenBSD's X server does not run on the
-Newport (its driver offers no frame buffer to map). OpenBSD has no driver
-for the Indy's audio.
-
-On the R10000 Indigo² (`--machine indigo2-r10000`) the loader is the 64-bit
-one and the kernel `bsd.rd.IP28`; the CD-ROM is `scsi(0)cdrom(4)`:
-
-```
-boot -f scsi(0)cdrom(4)partition(8)boot64 scsi(0)cdrom(4)partition(0)/bsd.rd.IP28
-```
-
-The installed system boots as above, with the partitions named in full
-(`setenv OSLoadPartition scsi(0)disk(1)rdisk(0)partition(0)` and `setenv
-SystemPartition scsi(0)disk(1)rdisk(0)partition(8)`). OpenBSD uses the IMPACT
-board as its console only when the PROM has brought it up (console `g`); its
-X server does not run there either (no frame buffer to map).
 
 ### Timing
 
@@ -647,15 +524,8 @@ with performance layers on top that must give exactly the same results:
   the CID planes to one code and clips windows with the screen masks. The
   order of the antialiased-line weight table's entries is assumed (the
   specification does not give it).
-- NetBSD 9.0's and 11.0's Newport console shows no text: these releases
-  read the board's revision just after a VC2 register access, a read whose
-  result on real hardware is not known, and their console then draws
-  nothing. A NetBSD-current kernel (11.99), which reads the revision
-  directly, runs its console on the board. With 9.0 or 11.0, use the serial
-  console.
-- IRIX 5.3, IRIX 6.5, NetBSD 9.0 and 11.0 and OpenBSD 6.9 are the systems
-  tested so far (on the Indigo², IRIX: its 5.1 PROM loads only ECOFF
-  programs, and the NetBSD and OpenBSD boot loaders are ELF); Linux has not been tried. (Current Debian releases no longer include
+- IRIX 5.3 and 6.5 are the systems it is made for and tested with; Linux has
+  not been tried. (Current Debian releases no longer include
   Indy support: the Debian 10 MIPS CD carries Malta and Octeon kernels only.)
 - Maximum IMPACT on the R4400 Indigo²: the IP22 PROM has no IMPACT
   console (IRIX still drives the board).
@@ -663,7 +533,7 @@ with performance layers on top that must give exactly the same results:
 
 ## Roadmap
 
-- Linux/mips; NetBSD on the graphics console
+- Linux/mips
 
 ## Legal
 
