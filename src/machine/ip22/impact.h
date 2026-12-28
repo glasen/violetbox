@@ -497,6 +497,7 @@ private:
         unsigned phase = 0;
         std::array<u8, 256> regs{};
         u8 mode = 0;
+        u8 read_mask = 0xFF;  // 0: the screen is black
     } dac_;
     struct Xmap {
         u8 pp1_select = 0, index = 0;

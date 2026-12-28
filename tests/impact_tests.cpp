@@ -154,6 +154,30 @@ TEST(impact_xmap_buf_select_has_two_words) {
 // waits for the status to show the links in sync; nothing on screen changes.
 // The flat panel probe writes 0x55 to the I2C data register and finds no
 // panel when it does not read back.
+TEST(impact_screen_is_black_while_the_board_starts) {
+    // As the PROM and IRIX start it: the RAMDAC's reset, its registers, one
+    // raster engine for a while, and at the end the pixel read mask.
+    Rig t;
+    t.console_setup();
+    std::vector<u32> argb;
+    unsigned width = 0, height = 0;
+    auto dac = [&t](u16 at, u8 v) { t.wr(dcb(6, 0, 2), 2, at), t.wr(dcb(6, 2, 1), 1, v); };
+    auto black = [&] {
+        CHECK(t.board.render(argb, width, height));
+        return std::all_of(argb.begin(), argb.end(), [](u32 p) { return p == 0xFF000000u; });
+    };
+    t.fill(10, 20, 4, 3, 0x0000FF);
+    CHECK(!black());
+    for (u8 mode : {3, 2, 3}) t.w8(dcb(6, 3, 1), mode);
+    CHECK(black());
+    dac(0x0400, 0xFF), dac(0x0500, 0x89), dac(0x0402, 1);
+    CHECK(black());
+    dac(0x0004, 0xFF);
+    CHECK(!black());
+    dac(0x0004, 0);
+    CHECK(black());
+}
+
 TEST(impact_start_up_link_sync_and_flat_panel_probe) {
     Rig t;
     const u64 v = t.board.display_version();

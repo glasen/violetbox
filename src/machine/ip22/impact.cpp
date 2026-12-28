@@ -147,7 +147,6 @@ void Impact::reset() {
     dac_ = Dac{};
     for (unsigned i = 0; i < 256; ++i)
         for (unsigned c = 0; c < 3; ++c) dac_.gamma[i][c] = static_cast<u16>((i << 2) | (i >> 6));
-    dac_.regs[4] = 0xFF;  // pixel read mask
     xmap_ = Xmap{};
     put_be_bytes(xmap_.dib.data(), 4, 0x1C0C8240);  // the PROM's 1280x1024 layout
     vc3_.index = 0;
@@ -1038,7 +1037,10 @@ u32 Impact::cmap_read(unsigned which, unsigned crs) {
 }
 
 // RAMDAC: 256 gamma entries of 10-bit R, G, B, written in turn; indexed
-// registers (4 = pixel read mask).
+// registers. The PROM and IRIX start the board by resetting the chip (mode
+// bit 0 low for a moment), then change the frame buffer's layout and the
+// timing, and write FF to the pixel read mask (address 0004) last: the
+// screen is black for all of it.
 void Impact::dac_write(unsigned crs, unsigned width, u32 data) {
     switch (crs) {
         case 0:
@@ -1056,8 +1058,14 @@ void Impact::dac_write(unsigned crs, unsigned width, u32 data) {
             }
             break;
         }
-        case 2: dac_.regs[dac_.addr & 0xFF] = static_cast<u8>(data); break;
-        case 3: dac_.mode = static_cast<u8>(data); break;
+        case 2:
+            dac_.regs[dac_.addr & 0xFF] = static_cast<u8>(data);
+            if (dac_.addr == 0x400) dac_.read_mask = static_cast<u8>(data);  // (0004 as written)
+            break;
+        case 3:
+            dac_.mode = static_cast<u8>(data);
+            if (!(data & 1)) dac_.read_mask = 0;
+            break;
         default: unknown("dac write", crs, data); break;
     }
 }
@@ -2026,7 +2034,7 @@ bool Impact::render(std::vector<u32>& argb, unsigned& width, unsigned& height) {
     const Shown now = shown();
     width = now.width, height = now.height;
     const std::size_t total = std::size_t{width} * height;
-    if (!dac_.regs[4]) {  // pixel read mask 0: blank
+    if (!dac_.read_mask) {  // pixel read mask 0: blank
         argb.assign(total, 0xFF000000u);
         full_redraw_ = true;
         return true;
@@ -2080,7 +2088,7 @@ bool Impact::render_full(std::vector<u32>& argb, unsigned& width, unsigned& heig
     if (gpu_) fetch_shown();
     display_size(width, height);
     argb.assign(std::size_t{width} * height, 0xFF000000u);
-    if (!dac_.regs[4]) return true;  // pixel read mask 0: blank
+    if (!dac_.read_mask) return true;  // pixel read mask 0: blank
     scan_out(argb, width, height, nullptr);
     return true;
 }
