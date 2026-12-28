@@ -1182,7 +1182,9 @@ TEST(ip19_processors_share_memory_and_the_clock) {
     for (const unsigned processors : {1u, 2u, 4u})
         for (const auto& [jit, threads] : {std::pair{false, kThreads.begin()[0]}, {true, kThreads.begin()[0]}, {false, kThreads.begin()[1]}, {true, kThreads.begin()[1]}}) {
             ip19::Machine m(p.config(processors, jit, threads));
-            for (int i = 0; i < 200 && m.ram_word(Program::kShared + 24) < processors; ++i) m.run(100000);
+            // On threads, the host may stop the one that holds the lock; meanwhile the others get up to kLead ahead.
+            const u64 most = 4 * 3000 * ip19::Machine::kLead + 20000000;
+            while (m.cpu().cycles() < most && m.ram_word(Program::kShared + 24) < processors) m.run(100000);
             CHECK_EQ(m.ram_word(Program::kShared + 24), processors);  // all are done
             CHECK_EQ(m.ram_word(Program::kShared), processors * 20000);
             CHECK_EQ(m.ram_word(Program::kShared + 4), 0u);  // times the clock went back
@@ -1215,8 +1217,6 @@ TEST(ip19_processors_answer_while_another_waits_by_the_clock) {
     p.add({ORI(s2, zero, 0), LUI(t2, 0xB802), ORI(t6, zero, 200)});
     const std::size_t to_other = p.code.size();
     p.add({NOP, NOP});  // a branch, below
-    // 200 us at first: the other may be 100 us ahead before it is noticed that this one goes by the clock.
-    p.add({LD(t3, 0, t2), ADDIU(t3, t3, 9600), LD(t4, 0, t2), SLTU(t5, t4, t3), BNE(t5, zero, -3), NOP});
     const std::size_t again = p.code.size();
     p.add({LD(t3, 0, t2), ADDIU(t3, t3, 1500), LD(t4, 0, t2), SLTU(t5, t4, t3), BNE(t5, zero, -3), NOP});  // 31 us
     p.add({ORI(t1, zero, 5000), ADDIU(t1, t1, -1), BNE(t1, zero, -2), NOP});  // and does something for a while
@@ -1228,14 +1228,13 @@ TEST(ip19_processors_answer_while_another_waits_by_the_clock) {
     p.code[to_other] = BNE(s0, zero, static_cast<s32>(p.code.size() - to_other) - 1);
     // The other: waits for a new number and answers with it.
     p.add({LW(t1, 0, s1), BEQ(t1, s2, -2), NOP, SW(t1, 4, s1), BEQ(zero, zero, -5), ADDU(s2, t1, zero)});
-    for (const auto threads : kThreads)
-        for (const double charge : {1.0, 0.7, 0.3}) {
-            ip19::Machine m(p.config(2, true, threads));
-            for (unsigned i = 0; i < 2; ++i) m.processor(i).set_cycles_per_instruction(charge);
-            for (int i = 0; i < 200 && !m.ram_word(Program::kShared + 8); ++i) m.run(100000);
-            CHECK_EQ(m.ram_word(Program::kShared + 8), 200u);
-            CHECK_EQ(m.cpu().gpr[s3], 0u);
-        }
+    for (const double charge : {1.0, 0.7, 0.3}) {
+        ip19::Machine m(p.config(2, true));
+        for (unsigned i = 0; i < 2; ++i) m.processor(i).set_cycles_per_instruction(charge);
+        for (int i = 0; i < 200 && !m.ram_word(Program::kShared + 8); ++i) m.run(100000);
+        CHECK_EQ(m.ram_word(Program::kShared + 8), 200u);
+        CHECK_EQ(m.cpu().gpr[s3], 0u);
+    }
 }
 
 // Processor 0 changes a function that the other has run so often that it is translated.

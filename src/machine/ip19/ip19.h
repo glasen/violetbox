@@ -73,10 +73,8 @@ public:
     // Processors taking turns on one thread: one runs until it is this many
     // cycles (20 us) ahead; meanwhile the others stand still.
     static constexpr u64 kTurn = 3000;
-    // The same (0.5 us) while one of them waits by the bus clock, and for 10 ms
-    // after: so many reads in a row, none further than that from the last.
-    static constexpr u64 kShortTurn = 75, kAfterClockWait = 1500000, kClockReadGap = 1500;
-    static constexpr unsigned kClockReads = 16;
+    // The same (0.5 us) until IRIX has started them all.
+    static constexpr u64 kStartTurn = 75;
     // On threads of their own: how far one may be ahead, and for how long
     // they run before it is decided anew how to run them (1 ms).
     static constexpr u64 kLead = 15000, kWindow = 150000;
@@ -179,8 +177,7 @@ private:
         alignas(64) std::atomic<u64> at{0};      // how far it has come, for the others
         alignas(64) std::atomic<bool> lines_changed{false};  // by another one
         u64 turn_end = 0;                         // it stops here; device accesses may move it closer
-        unsigned clock_reads = 0, clock_reads_in_a_row = 0;
-        u64 clock_read_at = 0;
+        unsigned clock_reads = 0;
         void reset();
         unsigned highest() const;  // pending level
         void update_lines();
@@ -190,7 +187,7 @@ private:
     u64 earliest() const;
     void run_turns(u64 end);
     void clock_read();
-    bool by_the_clock(u64 now) const { return now < by_clock_until_.load(std::memory_order_relaxed); }
+    bool all_started() const;
     // A device access may have made an event due sooner.
     void check_event();
     std::unique_lock<std::mutex> lock_devices() {
@@ -239,11 +236,11 @@ private:
     std::mutex devices_lock_;
     std::vector<std::thread> workers_;  // for all but processor 0
     std::atomic<unsigned> window_{0}, running_{0};  // counts the windows; the workers still in this one
-    std::atomic<u64> window_end_{0}, by_clock_until_{0};
+    std::atomic<u64> window_end_{0};
     std::atomic<bool> quit_{false};
     bool parallel_ = false;
     std::array<u64, kMaxProcessors> window_cycles_{}, window_idle_{};
-    bool threads_next_ = false;
+    bool threads_next_ = false, started_all_ = false;  // (until a reset)
     u64 thread_windows_ = 0, turn_windows_ = 0;
     u64 turn_end_ = 0, others_ = ~u64{0};  // of this turn: its end, and the time of the next furthest behind
     std::array<u64, kMaxProcessors> seen_instructions_{}, seen_idle_{};

@@ -175,7 +175,7 @@ void Machine::reset() {
 
     for (auto& p : cpus_) p->reset();
     controller_timer_.schedule_in(static_cast<u64>(kCpuHz / 10));
-    reset_pending_ = false;
+    reset_pending_ = started_all_ = threads_next_ = false;
 }
 
 // What the PROMs read about the boards: the configuration registers.
@@ -293,14 +293,11 @@ u64 Machine::earliest() const {
     return t;
 }
 
-// Several processors on one thread take turns: always the one furthest behind, until it is
-// a turn's length ahead of the next, up to `end` or the next event. One that
-// reads the bus clock stops there until the others have come as far (see
-// clock_read()): so the clock never goes back from one processor to another,
-// and programs that wait by it see what the others did in that time. While
-// one does so, and for a while after, turns are short: IRIX, starting the other processors, gives
-// each 2 us from a write to memory it waits for to its answer, which one that
-// is further ahead would miss.
+// Several processors on one thread take turns: always the one furthest behind,
+// until it is a turn's length ahead of the next, up to `end` or the next event.
+// One that reads the bus clock stops there until the others have come as far
+// (see clock_read()): so the clock never goes back from one processor to
+// another, and programs that wait by it see what the others did in that time.
 void Machine::run_turns(u64 end) {
     while (!reset_pending_) {
         u64 first = ~u64{0}, second = ~u64{0};
@@ -311,18 +308,14 @@ void Machine::run_turns(u64 end) {
         }
         if (first >= end || first >= scheduler_.next_event() || cpu().stop_requested()) break;
         others_ = second;
-        turn_end_ = std::min({end, second + (by_the_clock(first) ? kShortTurn : kTurn), scheduler_.next_event()});
+        turn_end_ = std::min({end, second + (started_all_ ? kTurn : kStartTurn), scheduler_.next_event()});
         me().cpu.run_until(turn_end_, &turn_end_);
     }
 }
 
 void Machine::clock_read() {
     const u64 t = me().cpu.cycles();
-    Cpu& p = me();
-    ++p.clock_reads;
-    p.clock_reads_in_a_row = t - p.clock_read_at < kClockReadGap ? p.clock_reads_in_a_row + 1 : 0;
-    p.clock_read_at = t;
-    if (p.clock_reads_in_a_row >= kClockReads) by_clock_until_.store(t + kAfterClockWait, std::memory_order_relaxed);
+    ++me().clock_reads;
     if (parallel_) me().turn_end = std::min(me().turn_end, t);
     else if (t > others_) turn_end_ = std::min(turn_end_, t);
 }
@@ -344,18 +337,27 @@ void Machine::lines_of(Cpu& p) {
 
 // ---- Each processor on its own thread
 
-// Whether it pays: two or more had work in the last window, and did not spend
-// it asking for the time, at which each has to wait for the others.
+// Whether IRIX has started all processors: each takes interrupts. Until then
+// they keep in step, taking short turns: one that is started has 2 us from a
+// write to memory it waits for to its answer, and would miss it if it were
+// further ahead. After that nothing is so particular.
+bool Machine::all_started() const {
+    return std::all_of(cpus_.begin(), cpus_.end(), [](const auto& p) {
+        const u64 status = p->cpu.cp0_read(12);
+        return (status & 1) && (status & 0xFF00);  // IE, IM
+    });
+}
+
+// Whether threads pay: two or more had work in the last window.
 bool Machine::several_busy() {
-    unsigned busy = 0, clock_reads = 0;
+    unsigned busy = 0;
     for (std::size_t i = 0; i < cpus_.size(); ++i) {
         const u64 now = cpus_[i]->cpu.cycles(), idle = cpus_[i]->cpu.idle_skipped_cycles();
         const u64 cycles = now - window_cycles_[i], skipped = idle - window_idle_[i];
         if (skipped < cycles - cycles / 4) ++busy;
-        clock_reads += std::exchange(cpus_[i]->clock_reads, 0);
         window_cycles_[i] = now, window_idle_[i] = idle;
     }
-    return busy >= 2 && clock_reads < 50;
+    return busy >= 2;
 }
 
 // Waits until all others have come to `time`, or to the window's end.
@@ -387,13 +389,13 @@ void Machine::run_beside_others(unsigned n) {
         p.at.store(t, std::memory_order_release);
         const u64 end = window_end_.load();
         if (t >= end || reset_pending_ || p.cpu.stop_requested()) break;
-        if (p.clock_reads != clock_reads || by_the_clock(t)) {
+        if (p.clock_reads != clock_reads) {
             clock_reads = p.clock_reads;
             wait_for_others(p, t);
         } else if (t >= kLead) {
             wait_for_others(p, t - kLead + 1);
         }
-        p.turn_end = std::min(t + (by_the_clock(t) ? kShortTurn : kTurn), end);
+        p.turn_end = std::min(t + kTurn, end);
         p.cpu.run_until(p.turn_end, &p.turn_end);
     }
     p.at.store(~u64{0}, std::memory_order_release);  // nobody has to wait for it any more
@@ -470,7 +472,8 @@ u64 Machine::run(u64 cycles) {
             if (threads_next_ || config_.threads == Config::Threads::Always) run_threads(window), ++thread_windows_;
             else run_turns(window), ++turn_windows_;
             current_ = 0;
-            threads_next_ = config_.threads == Config::Threads::WhenBusy && std::thread::hardware_concurrency() > cpus_.size() && several_busy();
+            started_all_ = started_all_ || all_started();
+            threads_next_ = started_all_ && config_.threads == Config::Threads::WhenBusy && std::thread::hardware_concurrency() > cpus_.size() && several_busy();
         }
         scheduler_.run_due(earliest());
         enet_->service();
