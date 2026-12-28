@@ -35,6 +35,7 @@ public:
     void move_cursor(int x, int y) { cursor_x_ = x; cursor_y_ = y; ++changes_; }
     // Goes up whenever the picture may have changed.
     u64 changes() const { return changes_ + planes_gl.changes; }
+    void window_mode(u32 id, u32 mode) { planes_gl.indexed[id & 0xFF] = (mode & 1) && modes_[id & 63][1] - 1 < 12; }
     VenicePlanes planes_gl;  // X draws into the first colour buffer
     // The picture as a monitor would show it, 0xRRGGBB.
     void compose(std::vector<u32>& out) const;

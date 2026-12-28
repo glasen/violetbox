@@ -84,7 +84,7 @@ static u32 words_wanted(u32 cmd) {
         case 0x12C: return 19;
         case 0x138: return 26;
         case 0x12E: return 30;
-        default: return 0;
+        default: return VeniceGl::iris_words(cmd);
     }
 }
 
@@ -93,12 +93,15 @@ Venice::Venice(Scheduler& scheduler, double cpu_hz, Bus& bus, const std::vector<
     add_context();
 }
 
+// What announces an answer: a mark, and how many words of the room for it are left. IRIS GL counts with it.
+static u32 arrived(std::size_t words) { return 0x800000 | (0x7FE - static_cast<u32>(std::min<std::size_t>(words, 0x7FE))); }
+
 void Venice::add_context() {
     contexts_.push_back(std::make_unique<Context>());
     Context* const context = contexts_.back().get();
     context->gl = std::make_unique<VeniceGl>(raster_.planes_gl, [this, context](std::span<const u32> values) {
         store(context->return_area + 4, {values.begin(), values.end()});
-        store(context->return_area, {1});
+        store(context->return_area, {arrived(values.size())});
     });
     context->gl->to_program = [this](std::span<const u32> out) { feed(out); };
     context_ = static_cast<u32>(contexts_.size() - 1);
@@ -310,16 +313,16 @@ void Venice::command(u32 cmd, const std::vector<u32>& words) {
             contexts_[context_]->fcg_area = params_[0x3C2];
             break;
         case 0x380: resuming_ = true; break;  // the last command of a switch
-        case 0x086: case 0x0E1: {
+        case 0x086: case 0x0E1: case 0x1C6: {
             if (words.size() < 4) break;
             const Context& c = *contexts_[context_];
-            auto pixels = c.gl->has_window() ? c.gl->read_pixels(words[0], words[1], static_cast<s32>(words[2]), static_cast<s32>(words[3])) : raster_.read_back(words);
+            auto pixels = cmd == 0x1C6 ? c.gl->read_shorts(words[0] * words[1], words[0], static_cast<s32>(words[2]), static_cast<s32>(words[3])) : c.gl->has_window() ? c.gl->read_pixels(words[0], words[1], static_cast<s32>(words[2]), static_cast<s32>(words[3])) : raster_.read_back(words);
             if (feed_words_) {  // many go directly to the program's memory
                 feed(pixels);
                 break;
             }
             store(c.return_area + 4, pixels);
-            store(c.return_area, {1});
+            store(c.return_area, {arrived(pixels.size())});
             break;
         }
         case 0x358:  // where answers go until 398: address and words
@@ -342,8 +345,9 @@ void Venice::command(u32 cmd, const std::vector<u32>& words) {
                 break;
             }
             break;
-        case 0x348:  // the buffer that a window shows
+        case 0x348:  // the buffer that a window shows, and whether its pixels are indices
             if (words.size() < 2) break;
+            raster_.window_mode(words[0], words[1]);
             raster_.planes_gl.shown[words[0] & 0xFF] = words[1] >> 3 & 1;
             ++raster_.planes_gl.changes;
             break;

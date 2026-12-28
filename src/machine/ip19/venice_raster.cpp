@@ -240,6 +240,7 @@ bool VeniceRaster::text_screen_command(u32 cmd, std::span<const u32> w) {
             std::fill(planes_gl.window.begin(), planes_gl.window.end(), std::decay_t<decltype(planes_gl.window[0])>{});
             planes_gl.shown[0] = 0;
             modes_[0] = {0, 8};
+            planes_gl.indexed[0] = true;
             return true;
         case 0x01D:  // a colour of the map, in 8 bits
             if (n < 4) return false;
@@ -434,7 +435,7 @@ void VeniceRaster::compose(std::vector<u32>& out) const {
         const int over = overlays_[0][i] & 3 ? 0 : overlays_[1][i] & 3 ? 1 : -1;
         const auto [base, depth] = modes_[over >= 0 ? kOverlayModes[static_cast<u32>(over)] : planes_gl.window[i]];
         const u32 v = over >= 0 ? overlays_[static_cast<u32>(over)][i] & 3 : planes_gl.color[planes_gl.shown[planes_gl.window[i]] & 1][i];
-        if (depth == 0 || depth > 12) out[i] = shown((v & 255) * 1023 / 255, (v >> 8 & 255) * 1023 / 255, (v >> 16 & 255) * 1023 / 255);
+        if (depth == 0 || depth > 12 || (over < 0 && !planes_gl.indexed[planes_gl.window[i]])) out[i] = shown((v & 255) * 1023 / 255, (v >> 8 & 255) * 1023 / 255, (v >> 16 & 255) * 1023 / 255);
         else {
             const u32 c = map_[(base + (v & ((1u << depth) - 1))) & 0xFFFF];
             out[i] = shown(c >> 20 & 1023, c >> 10 & 1023, c & 1023);

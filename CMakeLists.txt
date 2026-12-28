@@ -74,6 +74,7 @@ add_library(sg_emu STATIC
   src/machine/ip19/roms.cpp
   src/machine/ip19/venice.cpp
   src/machine/ip19/venice_gl.cpp
+  src/machine/ip19/venice_iris.cpp
   src/machine/ip19/venice_modes.cpp
   src/machine/ip19/venice_pixels.cpp
   src/machine/ip19/venice_raster.cpp

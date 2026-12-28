@@ -40,6 +40,10 @@ void VeniceGl::send_hit() {
     const auto depth = [](float z) { return static_cast<u32>(std::clamp(static_cast<double>(z), 0.0, 1.0) * 4294967295.0); };
     std::vector<u32> record{++hits_, static_cast<u32>(names_.size()), depth(hit_low_), depth(hit_high_)};
     record.insert(record.end(), names_.begin(), names_.end());
+    if (iris_.on) {  // short numbers: how many names, one that differs from hit to hit, the names; whole words
+        record.assign(1, static_cast<u32>(names_.size()) << 16 | (hits_ & 0xFFFF));
+        for (std::size_t i = 0; i < names_.size(); i += 2) record.push_back(names_[i] << 16 | (i + 1 < names_.size() ? names_[i + 1] & 0xFFFF : 0));
+    }
     if (to_program) to_program(record);
 }
 
@@ -291,6 +295,7 @@ bool VeniceGl::mode_command(u32 cmd, std::span<const u32> w) {
             send_hit();
             if (cmd == 0x1CF) names_.clear();
             else if (cmd == 0x04F) names_.size() < 64 ? names_.push_back(w[0]) : fail(0x503);
+            else if (names_.empty() && iris_.on && cmd == 0x0F6) names_.push_back(w[0]);  // (OpenGL wants a name to be there)
             else if (names_.empty()) fail(cmd == 0x0F6 ? 0x502 : 0x504);
             else if (cmd == 0x0F6) names_.back() = w[0];
             else names_.pop_back();

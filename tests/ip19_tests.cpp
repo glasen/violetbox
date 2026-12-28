@@ -311,7 +311,7 @@ TEST(ip19_venice_boxes_and_clipping) {
     b.send(0x096, {47u << 16 | 39, 10u << 16 | 10});  // relative to the window, over its corner
     CHECK(b.row(146, 239, 6) == Pixels({0, 5, 5, 5, 0, 0}));
     CHECK(b.row(146, 240, 6) == Pixels({0, 0, 0, 0, 0, 0}));
-    CHECK_EQ(b.word(Board::kReturn), 1u);  // says that the pixels are there
+    CHECK_EQ(b.word(Board::kReturn), 0x8007FCu);  // says that the pixels are there
     b.send(0x15D, {120, 210, 122, 211});
     b.send(0x0D5, {118u << 16 | 210, 9});
     CHECK(b.row(118, 210, 6) == Pixels({0, 0, 5, 5, 0, 0}));
@@ -553,7 +553,7 @@ TEST(ip19_venice_switches_contexts) {
     CHECK_EQ(b.word(Board::kMail), 10u);
     b.send(0x380, {0});
     b.send(0x1F3, {0xBABEFEED});
-    CHECK_EQ(b.word(0x62000), 1u);
+    CHECK(b.word(0x62000) & 0x800000);
     CHECK_EQ(b.word(0x62008), Board::f(1));
     CHECK_EQ(b.word(0x6200C), 0u);
 }
@@ -629,7 +629,7 @@ TEST(ip19_venice_gl_double_buffer) {
     b.send(0x131, {0x4000});
     CHECK_EQ(b.pixel(1, 1), 0u);
     b.send(0x0B6, {1});  // finish: the program waits for the answer
-    CHECK_EQ(b.word(0x62000), 1u);
+    CHECK(b.word(0x62000) & 0x800000);
     b.send(0x348, {12, 8, 0, 1});
     CHECK_EQ(b.pixel(1, 1), 0xFF0000u);
     b.send(0x01E, {0x4000, 0, Board::f(1), 0, 0});
@@ -823,6 +823,178 @@ TEST(ip19_venice_gl_texture) {
     b.send(0x07E, {0, Board::f(1), 0});
     quad(1);
     CHECK_EQ(b.pixel(5, 5), 0x00FF00u);
+    // In the board's own form: 128 by 4 texels of 5, 6 and 5 bits, in strips 64 wide, and behind them the level 32 by 1
+    b.send(0x166, {0x100000, 0x400, 3, 288, 128, 4, 4, 0, 0, 288, 0, 0});
+    for (const u32 strip : {0x001F001Fu, 0xF800F800u})
+        for (unsigned i = 0; i < 4; ++i) {
+            b.venice.fifo_write(0x1C0 << 5, 32);
+            for (unsigned k = 0; k < 32; ++k) b.venice.fifo_write(0, strip);
+            b.venice.fifo_write(0xFF << 5, 0);
+        }
+    b.venice.fifo_write(0x1C0 << 5, 32);
+    for (unsigned k = 0; k < 32; ++k) b.venice.fifo_write(0, 0x07E007E0);
+    b.venice.fifo_write(0xFF << 5, 0);
+    b.send(0x07E, {Board::f(1), Board::f(1), Board::f(1)});
+    b.send(0x126, {5, Board::f(1), Board::f(1), 5, 0x27, 0, 0, 0, 0x60, 0x100400, 8, 1});
+    quad(1);
+    CHECK_EQ(b.pixel(20, 16), 0xFF0000u);
+    CHECK_EQ(b.pixel(44, 16), 0x0000FFu);
+    b.send(0x126, {5, Board::f(1), Board::f(1), 5, 0x05, 0, 0, 0, 0x60, 0x100400 + 128, 8, 1});
+    quad(1);
+    CHECK_EQ(b.pixel(20, 16), 0x00FF00u);
+}
+
+// IRIS GL: its own values for nearly everything
+struct IrisBoard : Board {
+    explicit IrisBoard(bool indexed = false) {
+        program(indexed);
+        send(0x05B, {12, 0x1000, 12});
+        send(0x348, {12, indexed ? 1u : 0u, 1, 0});  // says whether the pixels are indices
+        send(0x08E, {0xDEADBEEF});
+        send(0x11C, {0, 0, 63, 31});
+        send(0x1A0, {f(1), 0, f(63), 0, f(31), f(2147450880), f(-1)});
+        send(0x1E2, {1, 0x10, 1, 0, 0, 0, 0, 0});
+        send(0x092, {1});
+        send(0x168, {f(2.0f / 64), 0, 0, 0, 0, f(2.0f / 32), 0, 0, 0, 0, f(-1), 0, f(-1), f(-1), 0, f(1)});  // coordinates are pixels
+        send(0x092, {2});
+        send(0x0C7, {0});
+        send(0x09A, {3, 0, 0});
+        send(0x09A, {2, 0, 0});
+    }
+    void box(u32 x1, u32 y1, u32 x2, u32 y2) {
+        send(0x1CA, {0});
+        for (const auto& [x, y] : {std::pair{x1, y1}, {x2, y1}, {x2, y2}, {x1, y2}}) send(0x041, {x, y});
+        send(0x007, {0});
+    }
+};
+
+TEST(ip19_venice_iris_gl_start_and_answers) {
+    IrisBoard b;
+    CHECK_EQ(b.word(0x62000), 0x8007FDu);  // one word: the room for answers less that
+    b.send(0x0C7, {0xFF336699});
+    b.send(0x04D, {0xDEADBEEF});
+    CHECK_EQ(b.word(0x62004), 0xFF336699u);
+    b.send(0x18E, {0xDEADBEEF});
+    CHECK_EQ(b.word(0x62000), 0x8007EEu);
+    CHECK_EQ(b.word(0x62004), Board::f(2.0f / 64));
+}
+
+TEST(ip19_venice_iris_gl_shapes) {
+    IrisBoard b;
+    b.send(0x058, {255, 0, 0});
+    b.box(2, 2, 10, 10);
+    CHECK_EQ(b.pixel(5, 5), 0xFF0000u);
+    CHECK_EQ(b.pixel(20, 5), 0u);
+    b.send(0x11C, {0, 0, 31, 31});  // the screen mask: left, bottom, right, top, with the last ones
+    b.box(28, 2, 40, 10);
+    CHECK_EQ(b.pixel(31, 5), 0xFF0000u);
+    CHECK_EQ(b.pixel(32, 5), 0u);
+    b.send(0x11C, {0, 0, 63, 31});
+    // Lines have both of their ends
+    b.send(0x118, {2, 20, 0});
+    b.send(0x198, {6, 20, 0});
+    CHECK_EQ(b.pixel(2, 20), 0xFF0000u);
+    CHECK_EQ(b.pixel(6, 20), 0xFF0000u);
+    CHECK_EQ(b.pixel(7, 20), 0u);
+    // The nearer one wins, as numbers from -2^31 to 2^31
+    b.send(0x177, {32, 0, 1, 1, 0});
+    b.send(0x09A, {4, 0, static_cast<u32>(-1000)});
+    b.send(0x0C7, {0xFF00FF00});
+    b.box(2, 2, 10, 10);
+    CHECK_EQ(b.pixel(5, 5), 0u);  // (-1 is behind -1000)
+    b.send(0x09A, {4, 0, 1000});
+    b.box(2, 2, 10, 10);
+    CHECK_EQ(b.pixel(5, 5), 0x00FF00u);
+}
+
+TEST(ip19_venice_iris_gl_concave_polygon) {
+    IrisBoard b;
+    b.send(0x093, {1});
+    b.send(0x0C7, {0xFF0000FF});
+    b.send(0x1CA, {0});  // an L, clockwise
+    for (const auto& [x, y] : {std::pair{0u, 0u}, {0u, 30u}, {8u, 30u}, {8u, 8u}, {30u, 8u}, {30u, 0u}}) b.send(0x041, {x, y});
+    b.send(0x007, {0});
+    CHECK_EQ(b.pixel(3, 25), 0xFF0000u);
+    CHECK_EQ(b.pixel(3, 3), 0xFF0000u);
+    CHECK_EQ(b.pixel(25, 3), 0xFF0000u);
+    CHECK_EQ(b.pixel(10, 10), 0u);
+    CHECK_EQ(b.pixel(20, 20), 0u);
+}
+
+TEST(ip19_venice_iris_gl_picking) {
+    IrisBoard b;
+    b.send(0x358, {0, 0x70000, 0x100});
+    b.send(0x14B, {2});
+    b.send(0x1CF, {0});
+    b.send(0x0F6, {5});  // (without a push)
+    b.box(2, 2, 10, 10);
+    b.send(0x0F6, {6});
+    b.box(100, 100, 110, 110);  // outside
+    b.send(0x0F6, {7});
+    b.box(20, 2, 30, 10);
+    b.send(0x14B, {0});
+    CHECK_EQ(b.word(0x70000), 0x00010001u);  // one name, the first hit
+    CHECK_EQ(b.word(0x70004), 5u << 16);
+    CHECK_EQ(b.word(0x70008), 0x00010002u);
+    CHECK_EQ(b.word(0x7000C), 7u << 16);
+    CHECK_EQ(b.pixel(5, 5), 0u);
+}
+
+TEST(ip19_venice_iris_gl_buffers) {
+    IrisBoard b;
+    b.send(0x1E2, {0, 0x10, 1, 1, 0, 0, 0, 1});
+    b.send(0x0C7, {0xFF0000FF});
+    b.send(0x09A, {3, 0, 0});
+    CHECK_EQ(b.pixel(1, 1), 0u);
+    b.send(0x348, {12, 8, 0, 1});
+    CHECK_EQ(b.pixel(1, 1), 0xFF0000u);
+    b.send(0x1E2, {0, 0x20, 1, 0, 0, 0, 0, 0});  // popup planes: not there, and the normal ones stay
+    b.send(0x09A, {3, 1, 0});
+    CHECK_EQ(b.pixel(1, 1), 0xFF0000u);
+}
+
+TEST(ip19_venice_iris_gl_light) {
+    IrisBoard b;
+    const auto f = Board::f;
+    b.send(0x02B, {0, 0, 0, 0, 0, 0, f(0.4f), f(0.4f), f(0.4f), f(1), 0, 0, 0, f(1), 0, 0, f(1), f(1)});
+    b.send(0x12A, {0, 0, 0, 0, f(1), f(1), f(1), 0, 0, f(1), 0, 0, f(180), 0, 0, f(-1), 0xF});
+    b.send(0x161, {0, 0, 0, 0, 0, f(1), 0, 0});
+    b.send(0x13F, {f(1)});
+    b.send(0x0C7, {0xFF0000FF});
+    b.send(0x0C2, {0, 0, f(1)});
+    b.box(2, 2, 10, 10);
+    CHECK_EQ(b.pixel(5, 5), 0x666666u);
+    b.send(0x0C7, {0xFF0000FF});  // a colour after the normal: as it is
+    b.box(2, 2, 10, 10);
+    CHECK_EQ(b.pixel(5, 5), 0xFF0000u);
+}
+
+TEST(ip19_venice_iris_gl_text_and_pixels) {
+    IrisBoard b(true);
+    b.send(0x0D1, {0x1007});
+    b.data({0xFFu << 22, 0xFFu << 12});
+    b.send(0x03F, {7});
+    b.send(0x19C, {Board::f(4), Board::f(4), 0, Board::f(1)});
+    b.send(0x0CE, {0});
+    b.send(0x1B7, {0, 8, 2, 0, 0});  // rows of 16 bits
+    b.data({0x80004000});
+    b.send(0x185, {9, 0});
+    CHECK_EQ(b.pixel(4, 4), 0xFF0000u);
+    CHECK_EQ(b.pixel(5, 5), 0xFF0000u);
+    CHECK_EQ(b.pixel(4, 5), 0u);
+    b.send(0x0A1, {3, 16, 16, 16, 0x13330, 0x23366, 2, 2});  // three pixels from there, the first in the second half
+    b.data({7, 0x00080007});
+    CHECK_EQ(b.pixel(13, 4), 0xFF0000u);
+    CHECK_EQ(b.pixel(14, 4), 0x00FF00u);
+    CHECK_EQ(b.pixel(15, 4), 0xFF0000u);
+    b.send(0x122, {3, 1, 13, 4, 20, 10, 2, 0});
+    CHECK_EQ(b.pixel(21, 10), 0x00FF00u);
+    b.send(0x1C6, {3, 1, 20, 10, 0, 2});
+    CHECK_EQ(b.word(0x62004), 0x00070008u);
+    CHECK_EQ(b.word(0x62008), 0x00070000u);
+    b.send(0x0CD, {0xDEADBEEF});  // on the screen
+    CHECK_EQ(b.word(0x62004), 116u);
+    CHECK_EQ(b.word(0x62008), 1024u - 232 + 4);
 }
 
 // The folder with all ROMs: each file is known by its contents, the newest IO4 PROM wins, and what is missing is named.

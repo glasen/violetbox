@@ -47,6 +47,9 @@ public:
 
     // Carries out a command; false if it is not one of OpenGL's.
     bool command(u32 cmd, std::span<const u32> words);
+    // The number of words of a command that only IRIS GL sends; 0 for the others.
+    static u32 iris_words(u32 cmd);
+    bool iris() const { return iris_.on; }
     // Data (command 1C0) for the last command, if that wants some.
     bool data(std::span<const u32> words);
     // The window: its lower left corner from the screen's lower left, its size, its ID.
@@ -55,6 +58,7 @@ public:
     std::function<void(std::span<const u32>)> to_program;
     bool has_window() const { return window_w_ > 0; }
     // The pixels of a box of the window, from its lower left, in the form that command 114 has set.
+    std::vector<u32> read_shorts(u32 count, u32 width, int x, int y) const;  // IRIS GL's: two pixels in a word
     std::vector<u32> read_pixels(u32 width, u32 height, int x, int y) const;
 
 private:
@@ -129,10 +133,12 @@ private:
         u32 width = 0, height = 0, type = 0, format = 2;
         std::array<u32, 4> at{}, size{};  // the bits of R, G, B, A in a pixel; size 0: not there
         u32 pixel = 0;                    // bits from one pixel to the next
+        u32 skip = 0;                     // bits before the first
+        bool packed = false;              // rows follow each other without a gap
         // Bits from row to row, when the image has this many words in all
         std::size_t row(u32 words) const {
             const std::size_t tight = std::size_t{width} * pixel;
-            return (tight * height + 31) / 32 >= words || height == 0 ? tight : std::size_t{words} / height * 32;
+            return packed || (tight * height + 31) / 32 >= words || height == 0 ? tight : std::size_t{words} / height * 32;
         }
         Vec operator()(std::span<const u32> words, std::size_t bit) const;
     };
@@ -173,6 +179,20 @@ private:
     void smooth_point(const Vertex& v, const Vec& color);
     void smooth_segment(const Vertex& a, const Vertex& b, const std::function<void(float, float*)>& shade);
     void smooth_polygon(std::span<const Vertex> v, float offset);
+
+    bool iris_command(u32 cmd, std::span<const u32> words);
+    void iris_begin(int primitive);
+    void iris_color(const Vec& c);
+    void iris_move(const Vec& object);
+    void iris_draw(const Vec& object);
+    void iris_polygon();
+    bool iris_pixels(u32 cmd, std::span<const u32> words);
+    void iris_clear(std::span<const u32> words);
+    void iris_light(std::span<const u32> words);
+    void iris_material(std::span<const u32> words, bool back);
+    bool lit() const;
+    void cue(Vertex& v) const;
+    float light_index(const Vec& eye, const std::array<float, 3>& normal, unsigned side) const;
 
     Matrix& matrix();
     void restore(u32 groups, const State& old);
@@ -239,6 +259,7 @@ private:
         std::array<bool, 3> clamp{};
         std::vector<std::shared_ptr<const VeniceTexels>> images;
         Vec color{};  // for the environment
+        std::array<float, 2> used{1, 1};  // the part of the image that the coordinates 0 to 1 cover
     } texture_;
     std::vector<u32> load_, loading_;  // a load command and its data so far
 
@@ -270,6 +291,25 @@ private:
     u32 hits_ = 0;
     std::array<Map, 4> curves_, surfaces_;  // vertex, texture coordinates, colour, normal
     Map* filling_ = nullptr;
+
+    // What only IRIS GL has
+    struct {
+        bool on = false;
+        u32 color_sets = 0;        // what a colour changes while lighting is on: nothing special, parts of the material, nothing
+        bool normal_last = false;  // no colour came after the normal
+        bool back_bound = false;
+        bool subpixel = false;  // else vertices move to the centres of pixels
+        bool concave = false;
+        std::array<std::array<float, 3>, 2> indices{};  // a material's: ambient, and how far it is to diffuse and specular
+        bool cueing = false;
+        float cue_from = 0, cue_to = 0;
+        std::array<float, 3> cue_slope{}, cue_offset{};
+        bool placed = false;       // the image that comes has a place of its own; the raster position returns to raster afterwards
+        Vec raster{};
+        u32 draw_mode = 0x10, buffers = 1, read_buffer = 0;  // the first is a constant of the library, the second has a bit for each
+        Vec here{0, 0, 0, 1};  // the current position
+        Vertex here_seen;
+    } iris_;
 };
 
 }  // namespace sg::ip19

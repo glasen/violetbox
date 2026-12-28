@@ -195,13 +195,15 @@ VeniceGl::Vec VeniceGl::from_index(float index) const {
 
 void VeniceGl::draw_pixels() {
     if (mode_ != 0x1C00) return report_raster(0x705);
+    if (iris_.on && indexed() && image_.format != kIndex) image_ = named(image_.width, image_.height, kIndex, image_.pixel == 8 ? kUnsignedByte : image_.pixel == 16 ? kUnsignedShort : kUnsignedInt);
     if (!s_.raster_valid) return;
     target_changed();
     const std::size_t row = image_.row(waiting_words_);
     const auto value = [&](int i, int j) -> Vec {
-        const std::size_t bit = row * static_cast<u32>(j) + std::size_t{image_.pixel} * static_cast<u32>(i);
+        const std::size_t bit = image_.skip + row * static_cast<u32>(j) + std::size_t{image_.pixel} * static_cast<u32>(i);
         if (image_.format == kIndex || image_.format == kStencil) {
             const float index = decode_index(take(pixels_, bit, image_.size[0]), image_.type, image_.size[0]);
+            if (iris_.on && !indexed()) return unpack_color(static_cast<u32>(index) | 0xFF000000);
             return image_.format == kIndex ? from_index(index) : Vec{transferred_index(index, true), 0, 0, 0};
         }
         if (image_.format == kDepth) return {decode(take(pixels_, bit, image_.size[0]), image_.type, image_.size[0]) * transfer_.depth_scale + transfer_.depth_bias, 0, 0, 0};
@@ -217,6 +219,7 @@ void VeniceGl::draw_pixels() {
 }
 
 const std::vector<u32>& VeniceGl::read_plane() const {
+    if (iris_.on) return planes_.color[iris_.read_buffer & 1];
     const unsigned front = planes_.shown[window_id_ & 0xFF] & 1;
     const bool back = read_buffer_ == 0x401 || read_buffer_ == 0x403 || read_buffer_ == 0x405;
     return planes_.color[back ? front ^ 1 : front];
@@ -238,7 +241,8 @@ VeniceGl::Vec VeniceGl::fetch(int x, int y, u32 format) const {
 // The pixels of a box as the program wants them; every row begins with a new word.
 std::vector<u32> VeniceGl::read_pixels(u32 width, u32 height, int x, int y) const {
     if (width > 8192 || height > 8192) return {};
-    const u32 format = settings_[kReadFormat], type = settings_[kReadType], size = type_bits(type);
+    const bool plain = iris_.on && indexed();
+    const u32 format = plain ? u32{kIndex} : settings_[kReadFormat], type = plain ? u32{kUnsignedInt} : settings_[kReadType], size = type_bits(type);
     const bool one = format == kIndex || format == kStencil || format == kDepth;
     const auto parts = one ? components(kRed) : components(format);
     const std::size_t row = (width * parts.size() * size + 31) / 32;
@@ -255,6 +259,74 @@ std::vector<u32> VeniceGl::read_pixels(u32 width, u32 height, int x, int y) cons
         }
     }
     return out;
+}
+
+std::vector<u32> VeniceGl::read_shorts(u32 count, u32 width, int x, int y) const {
+    std::vector<u32> out((std::min(count, 1u << 22) + 1) / 2);
+    for (u32 i = 0; i < std::min(count, 1u << 22); ++i)
+        if (const auto at = place_of(x + static_cast<int>(i % width), y + static_cast<int>(i / width))) out[i / 2] |= (read_plane()[*at] & 0xFFFF) << (i & 1 ? 0 : 16);
+    return out;
+}
+
+// IRIS GL's own ways to write, read and copy; the older ones go on from the character position.
+bool VeniceGl::iris_pixels(u32 cmd, std::span<const u32> w) {
+    const auto n = w.size();
+    const auto place = [&](u32 x, u32 y) {
+        iris_.raster = s_.raster;
+        s_.raster[0] = static_cast<float>(static_cast<s32>(x)), s_.raster[1] = static_cast<float>(static_cast<s32>(y));
+        s_.raster_valid = true;
+        iris_.placed = true;
+    };
+    const auto begin = [&](const Image& image, u32 words) {
+        image_ = image;
+        waiting_words_ = words;
+        pixels_.clear();
+        if (words && image.width <= 8192 && image.height <= 8192) wants_ = Wants::Pixels;
+    };
+    const int x = static_cast<int>(std::floor(s_.raster[0])), y = static_cast<int>(std::floor(s_.raster[1]));
+    switch (cmd) {
+        case 0x028: case 0x12C:
+            if (n < 4 || mode_ != 0x1C00) return false;
+            place(w[2], w[3]);
+            return false;  // for the rest they are as in OpenGL
+        case 0x122: case 0x165:
+            if (n < 6) return true;
+            place(w[4], w[5]);
+            copy_pixels(static_cast<int>(w[0]), static_cast<int>(w[1]), static_cast<int>(w[2]), static_cast<int>(w[3]));
+            s_.raster = iris_.raster;
+            iris_.placed = false;
+            return true;
+        case 0x125: {
+            if (n < 8) return true;
+            Image image = named(w[0], w[1], kIndex, kUnsignedShort);
+            image.skip = w[4], image.packed = true;
+            place(w[2], w[3]);
+            begin(image, w[7]);
+            return true;
+        }
+        case 0x0A1: {
+            if (n < 7) return true;
+            Image image = w[4] >> 16 == 5 ? named(w[0], 1, kAbgr, kUnsignedByte) : named(w[0], 1, kIndex, kUnsignedShort);
+            image.skip = w[1], image.packed = true;
+            place(static_cast<u32>(x), static_cast<u32>(y));
+            iris_.raster[0] += static_cast<float>(w[0]);
+            begin(image, w[6]);
+            return true;
+        }
+        case 0x194: case 0x154: {  // the number of pixels goes first
+            const u32 count = std::min(w[0], 0x780u);
+            std::vector<u32> out{count};
+            if (cmd == 0x154) for (const u32 v : read_shorts(count, count, x, y)) out.push_back(v);
+            else for (u32 i = 0; i < count; ++i) {
+                const auto at = place_of(x + static_cast<int>(i), y);
+                out.push_back(at ? read_plane()[*at] : 0);
+            }
+            s_.raster[0] += static_cast<float>(count);
+            answer_(out);
+            return true;
+        }
+        default: return false;
+    }
 }
 
 void VeniceGl::copy_pixels(int width, int height, int x, int y) {
@@ -353,10 +425,10 @@ Texel texel_form(u32 format) {
         case 2: return {1, [](u32 v) { return std::array<u32, 4>{(v & 0xFF) * 0x1010 >> 8 | (v >> 28 << 12)}; },
                         [](const std::array<u32, 4>& w) { return (w[0] >> 4 & 0xFF) * 0x10101 | (w[0] >> 12) * 0x11000000; }};
         case 3: return {1, [](u32 v) { return std::array<u32, 4>{(v & 0xFF) | (v >> 24 << 8)}; }, [](const std::array<u32, 4>& w) { return (w[0] & 0xFF) * 0x10101 | w[0] >> 8 << 24; }};
-        case 4: return {1, [](u32 v) { return std::array<u32, 4>{(v >> 3 & 0x1F) | (v >> 6 & 0x3E0) | (v >> 9 & 0x7C00)}; },
+        case 4: return {1, [](u32 v) { return std::array<u32, 4>{(v >> 3 & 0x1F) | (v >> 5 & 0x7E0) | (v >> 8 & 0xF800)}; },
                         [](const std::array<u32, 4>& w) {
-                            const auto part = [&](unsigned i) { const u32 p = w[0] >> 5 * i & 0x1F; return (p << 3 | p >> 2) << 8 * i; };
-                            return part(0) | part(1) | part(2) | 0xFF000000;
+                            const u32 r = w[0] & 0x1F, g = w[0] >> 5 & 0x3F, b = w[0] >> 11;
+                            return (r << 3 | r >> 2) | (g << 2 | g >> 4) << 8 | (b << 3 | b >> 2) << 16 | 0xFF000000;
                         }};
         case 5: return {1, [](u32 v) { return std::array<u32, 4>{split4(v)}; },
                         [](const std::array<u32, 4>& w) { return ((w[0] & 0xF) | (w[0] & 0xF0) << 4 | (w[0] & 0xF00) << 8 | (w[0] & 0xF000) << 12) * 0x11; }};
@@ -371,9 +443,12 @@ Texel texel_form(u32 format) {
 // Calls visit(texel's number, the number of its first word, words to the next one of the texel).
 template <typename F>
 void each_texel(u32 width, u32 height, unsigned words, F&& visit) {
-    const u32 across = (width + 1) / 2;
+    const u32 rows = (height + 1) / 2;
     for (u32 y = 0; y < height; ++y)
-        for (u32 x = 0; x < width; ++x) visit(std::size_t{y} * width + x, (std::size_t{y / 2} * across + x / 2) * 4 * words + (y & 1) * 2 + (x & 1), 4u);
+        for (u32 x = 0; x < width; ++x) {  // in strips of 64 texels
+            const u32 strip = x & ~63u, across = (std::min(width - strip, 64u) + 1) / 2;
+            visit(std::size_t{y} * width + x, (std::size_t{strip / 2} * rows + std::size_t{y / 2} * across + (x - strip) / 2) * 4 * words + (y & 1) * 2 + (x & 1), 4u);
+        }
 }
 
 }  // namespace
@@ -391,16 +466,26 @@ std::vector<u32> VeniceGl::texels_out(const VeniceTexels& image, u32 format) {
 
 void VeniceGl::texels_in() {
     const Texel form = texel_form(load_[6]);
-    auto image = std::make_shared<VeniceTexels>();
-    const u32 width = load_[4], height = load_[5];
-    image->width = static_cast<int>(width), image->height = static_cast<int>(height);
-    image->texels.resize(std::size_t{width} * height);
-    each_texel(width, height, form.words, [&](std::size_t texel, std::size_t at, unsigned step) {
-        std::array<u32, 4> words{};
-        for (unsigned i = 0; i < form.words; ++i, at += step) if (at / 2 < loading_.size()) words[i] = loading_[at / 2] >> (at & 1 ? 0 : 16) & 0xFFFF;
-        image->texels[texel] = form.join(words);
-    });
-    planes_.textures[(load_[0] & 0x100000) | load_[1]] = std::move(image);
+    u32 width = load_[4], height = load_[5], address = (load_[0] & 0x100000) | load_[1];
+    // A load can have every other mipmap level behind the first: those that belong into the same bank.
+    for (std::size_t first = 0;;) {
+        auto image = std::make_shared<VeniceTexels>();
+        image->width = static_cast<int>(width), image->height = static_cast<int>(height);
+        image->texels.resize(std::size_t{width} * height);
+        each_texel(width, height, form.words, [&](std::size_t texel, std::size_t at, unsigned step) {
+            std::array<u32, 4> words{};
+            at += first * 2;
+            for (unsigned i = 0; i < form.words; ++i, at += step) if (at / 2 < loading_.size()) words[i] = loading_[at / 2] >> (at & 1 ? 0 : 16) & 0xFFFF;
+            image->texels[texel] = form.join(words);
+        });
+        planes_.textures[address] = std::move(image);
+        const u32 blocks = ((width + 1) / 2) * ((height + 1) / 2);
+        if (width <= 2 && height <= 2) break;
+        first += std::size_t{blocks} * 2 * form.words;
+        address += blocks;
+        width = std::max(width / 4, 1u), height = std::max(height / 4, 1u);
+        if (first + std::size_t{(width + 1) / 2} * ((height + 1) / 2) * 2 * form.words > loading_.size()) break;
+    }
 }
 
 void VeniceGl::load_texture() {

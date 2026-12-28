@@ -121,6 +121,10 @@ void VeniceGl::limits_changed() {
 void VeniceGl::target_changed() {
     const unsigned front = planes_.shown[window_id_ & 0xFF] & 1;
     target_count_ = 0;
+    if (iris_.on) {
+        for (unsigned i = 0; i < 2; ++i) if (iris_.buffers >> i & 1) targets_[target_count_++] = &planes_.color[i];
+        return;
+    }
     switch (s_.draw_buffer) {
         case 0: break;
         case 0x400: case 0x402: case 0x404: case 0x406: targets_[target_count_++] = &planes_.color[front]; break;
@@ -355,6 +359,7 @@ void VeniceGl::bind(std::span<const u32> w, bool levels) {
     texture_.clamp = {wraps[0] != 0, wraps[1] != 0, wraps[2] != 0};
     texture_.environment = w[levels ? 28 : 10];
     texture_.alpha_kept = w[levels ? 29 : 11] != 0;
+    texture_.used = {f(w[levels ? 2 : 1]), f(w[levels ? 3 : 2])};
     texture_.images.clear();
     for (u32 i = 0; i <= (levels ? size >> 12 & 15 : 0) && i < 14; ++i) {  // the levels alternate between the banks
         const u32 at = levels ? (w[12 + i] & 0xFFFFF) | ((first ^ i << 20) & 0x100000) : first;
@@ -438,6 +443,7 @@ void VeniceGl::generate(Vertex& v, const Vec& object, const std::array<float, 3>
         }
     }
     v.tex = times(matrices_[2].back(), c);
+    v.tex[0] *= texture_.used[0], v.tex[1] *= texture_.used[1];
 }
 
 void VeniceGl::light_parameter(std::span<const u32> w, bool integers) {
@@ -554,10 +560,13 @@ VeniceGl::Vertex VeniceGl::transform(const Vec& object) {
     if (!v.outside) to_window(v);
     const bool generated = s_.generators[0].on || s_.generators[1].on || s_.generators[2].on || s_.generators[3].on;
     std::array<float, 3> n{};
-    if (s_.lighting || generated) n = eye_normal();
+    const bool shaded = lit();
+    if (shaded || generated) n = eye_normal();
     generate(v, object, n);
-    if (!s_.lighting || indexed()) {
+    if (!shaded || indexed()) {
         v.color = v.back = indexed() ? Vec{s_.index, 0, 0, 1} : s_.color;
+        if (iris_.on && s_.lighting && indexed()) v.color[0] = light_index(v.eye, eye_normal(), 0), v.back[0] = light_index(v.eye, eye_normal(), 1);
+        if (iris_.cueing) cue(v);
         return v;
     }
     v.color = light(v.eye, n, s_.materials[0]);
@@ -587,6 +596,7 @@ void VeniceGl::to_window(Vertex& v) const {
     v.x = s_.viewport[0] + (v.clip[0] * v.q + 1) * s_.viewport[2] * 0.5f;
     v.y = s_.viewport[1] + (v.clip[1] * v.q + 1) * s_.viewport[3] * 0.5f;
     v.z = s_.near + (v.clip[2] * v.q + 1) * (s_.far - s_.near) * 0.5f;
+    if (iris_.on && !iris_.subpixel) v.x = std::floor(v.x) + 0.5f, v.y = std::floor(v.y) + 0.5f;
 }
 
 void VeniceGl::vertex(float x, float y, float z, float w) {
@@ -639,7 +649,8 @@ void VeniceGl::vertex(float x, float y, float z, float w) {
 
 void VeniceGl::end() {
     if (primitive_ == 2 && count_ > 1) line(kept_[0], first_);
-    if (primitive_ == 9 && kept_.size() > 2) polygon(kept_.data(), static_cast<unsigned>(kept_.size()), ~0u, kept_[0]);
+    if (primitive_ == 9 && kept_.size() > 3 && iris_.concave) iris_polygon();
+    else if (primitive_ == 9 && kept_.size() > 2) polygon(kept_.data(), static_cast<unsigned>(kept_.size()), ~0u, kept_[0]);
     kept_.clear();
     primitive_ = -1;
     ++planes_.changes;
@@ -764,7 +775,8 @@ void VeniceGl::segment(const Vertex& a, const Vertex& b) {
     const float from = steep ? a.y : a.x, to = steep ? b.y : b.x;
     const int step = to >= from ? 1 : -1;
     const int first = static_cast<int>(step > 0 ? std::ceil(from - 0.5f) : std::floor(from - 0.5f));
-    const int last = static_cast<int>(step > 0 ? std::ceil(to - 0.5f) : std::floor(to - 0.5f));
+    const int closed = iris_.on && !iris_.subpixel ? step : 0;  // (then with the last)
+    const int last = static_cast<int>(step > 0 ? std::ceil(to - 0.5f) : std::floor(to - 0.5f)) + closed;
     const bool with_texture = textured();
     std::array<float, 3> before{};
     const auto texture_at = [&](float t) {  // the coordinates divided by w change evenly along the line
@@ -973,9 +985,11 @@ void VeniceGl::bitmap(std::span<const u32> rows) {
     target_changed();
     const Vec color = indexed() ? Vec{s_.raster_index, 0, 0, 1} : s_.raster_color;
     const int x = static_cast<int>(std::floor(s_.raster[0] + tile_[2])), y = static_cast<int>(std::floor(s_.raster[1] + tile_[3]));
-    for (int j = 0; j < static_cast<int>(tile_[1]) && (j + 1) * row_words_ <= static_cast<int>(rows.size()); ++j) {
-        const std::size_t r = static_cast<std::size_t>(j * row_words_);
-        const u64 row = (static_cast<u64>(rows[r]) << 32 | (row_words_ == 2 ? rows[r + 1] : 0)) << row_skip_;
+    for (int j = 0; j < static_cast<int>(tile_[1]); ++j) {
+        const std::size_t r = static_cast<std::size_t>(row_words_ ? j * row_words_ : j / 2);  // none: two rows share a word
+        if (r + static_cast<std::size_t>(std::max(row_words_, 1)) > rows.size()) break;
+        const u32 first = row_words_ ? rows[r] : j & 1 ? rows[r] << 16 : rows[r] & 0xFFFF0000;
+        const u64 row = (static_cast<u64>(first) << 32 | (row_words_ == 2 ? rows[r + 1] : 0)) << row_skip_;
         for (int i = 0; i < static_cast<int>(tile_[0]) && i < 32; ++i)
             if (row << i >> 63) fragment(x + i, y + j, s_.raster[2], color.data(), 0);
     }
@@ -1006,6 +1020,7 @@ bool VeniceGl::data(std::span<const u32> words) {
             pixels_.insert(pixels_.end(), words.begin(), words.end());
             if (pixels_.size() < waiting_words_) return true;
             draw_pixels();
+            if (std::exchange(iris_.placed, false)) s_.raster = iris_.raster;
             wants_ = Wants::Nothing;
             pixels_.clear();
             return true;
@@ -1017,6 +1032,7 @@ bool VeniceGl::command(u32 cmd, std::span<const u32> w) {
     const auto at = [&](std::size_t i) { return i < w.size() ? w[i] : 0; };
     const auto real = [&](std::size_t i) { return i < w.size() ? f(w[i]) : 0.0f; };
     wants_ = Wants::Nothing;
+    if (iris_command(cmd, w)) return true;
     if (cmd >= 0x00A && cmd <= 0x013) {
         primitive_ = static_cast<int>(cmd - 0x00A);
         count_ = 0;
