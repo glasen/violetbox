@@ -6,6 +6,7 @@
 #pragma once
 
 #include <array>
+#include <ctime>
 #include <deque>
 #include <functional>
 #include <map>
@@ -156,6 +157,7 @@ private:
     u32 epc_status_ = 0, epc_mask_ = 0, epc_reset_ = 0;
     unsigned rtc_index_ = 0, xram_page_ = 0;
     std::array<u8, 128> rtc_regs_{};
+    std::time_t started_ = std::time(nullptr);
     std::deque<u8> serial_in_;
 };
 

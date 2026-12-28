@@ -479,8 +479,9 @@ bool Machine::large_write(u32 off, unsigned size, u64 v) {
     return true;
 }
 
+// Starts at the host's time and then goes with the machine, whose speed differs: IRIX 5.3 compares the two clocks.
 u8 Machine::rtc_read(unsigned reg) {
-    const std::time_t now = std::time(nullptr);
+    const std::time_t now = started_ + static_cast<std::time_t>(cpu_.cycles() / static_cast<u64>(kCpuHz));
     const std::tm* t = std::gmtime(&now);
     int v = -1;
     switch (reg) {
