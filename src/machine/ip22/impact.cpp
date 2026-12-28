@@ -1501,8 +1501,9 @@ void Impact::pixel_to_host(u32 px, std::vector<u8>& out) const {
     put(px, 1);
 }
 
-// The read buffer's pixel (PP1FILLMODE bits 25:21: 0 A, 1 B, 4 the overlay)
-// in store_pixel's terms.
+// The read buffer's pixel (PP1FILLMODE bits 25:21: 0 A, 1 and 2 B, 4 the
+// overlay) in store_pixel's terms. The X server says 2 where it moves a
+// window: it copies both buffers, one after the other.
 u32 Impact::read_pixel(int fx, int fy) const {
     settle_pixels();
     if (fx < 0 || fy < 0 || fx >= static_cast<int>(kFbSize) || fy >= static_cast<int>(kFbSize)) return 0;
@@ -1514,10 +1515,10 @@ u32 Impact::read_pixel(int fx, int fy) const {
     const u32 pp1 = rss_[kPp1FillMode], drb = rss_[kDrbPointers];
     const unsigned rf = (pp1 >> 21) & 31, type = (pp1 >> 8) & 7;
     if (rf == 4) return overlay_at(drb & 0x3FF, fx, fy) & 0xFF;
-    const bool same_word = type <= 1 || type >= 4;
-    const unsigned page = rf == 1 && !same_word && ((drb >> 10) & 0x3FF) ? (drb >> 10) & 0x3FF : drb & 0x3FF;
+    const bool same_word = type <= 1 || type >= 4, buffer_b = rf == 1 || rf == 2;
+    const unsigned page = buffer_b && !same_word && ((drb >> 10) & 0x3FF) ? (drb >> 10) & 0x3FF : drb & 0x3FF;
     const u64 w = pixel_at(page, fx, fy);
-    const bool b_half = rf == 1 && same_word;
+    const bool b_half = buffer_b && same_word;
     switch (type) {
         case 0: {
             const u32 h = static_cast<u32>(w >> (b_half ? 12 : 0));

@@ -572,6 +572,24 @@ TEST(impact_dma_pixel_transfers) {
     t.reg(0x102, 9);               // the raster side starts
     CHECK_EQ(load_be<u32>(&ram[0x30000]) & 0xFFFFFF, 0xFF0000u);
     CHECK_EQ(load_be<u32>(&ram[0x30008]) & 0xFFFFFF, 0x0000FFu);
+    // The X server moves a window with both its buffers: draw field 4 writes
+    // buffer B, read select 2 reads it, 0 buffer A.
+    t.reg(kFillMode, 0);
+    t.reg(kPp1FillMode, 0xC012204);
+    t.reg(kPackedColor, 0x123456);
+    t.reg(kBlockStart, 0);
+    t.reg(kBlockEnd, 3u << 16);
+    t.reg(kIrAlias, 0x18, true);
+    CHECK_EQ(t.pixel(0, 0), 0xFF0000u);
+    for (const auto& [pp1, colour] : {std::pair{0x402200u, 0x123456u}, {0x202200u, 0x123456u}, {0x2200u, 0xFF0000u}}) {
+        t.reg(0x102, 0);
+        dma_reg(t, 0x06, 0x1000);
+        arm(t, 0, 0, 3, 1, 4, 0x80);
+        t.reg(kPp1FillMode, pp1);
+        dma_reg(t, 0x0B, 0xB);
+        t.reg(0x102, 9);
+        CHECK_EQ(load_be<u32>(&ram[0x30000]) & 0xFFFFFF, colour);
+    }
 }
 
 // A page-list entry names a slot of the pool's table, 1 << PAGE_SHIFT
