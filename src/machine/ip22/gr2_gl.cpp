@@ -82,6 +82,9 @@ enum : u32 {
     // questions
     kGetCharPos = 0x068, kGetOrigin = 0x0CD, kGetPosition = 0x0CE, kIrisGetColour = 0x0CF, kGetColour = 0x0E9,
     kGetNormal = 0x0EA, kGetRasterPos = 0x107,
+    // IRIS GL's curves: the control points, then the places to draw a line through
+    kCurveMap = 0x088, kCurvePoint3 = 0x08A, kCurvePoint4 = 0x08B, kCurveMapEnd = 0x08D, kCurveBegin = 0x087, kCurveLine = 0x09A,
+    kCurveLineEnd = 0x09C, kCurveEnd = 0x09D,
     // lighting and fog
     kFogOn = 0x027, kFog = 0x028, kSpecularTable = 0x074, kSceneAmbient = 0x075, kMaterial = 0x076, kMaterialLast = 0x07D,
     kIrisLightColour = 0x07E, kLightPosition = 0x07F, kLightParam = 0x080, kColourMaterial = 0x081, kNormalizeB = 0x082,
@@ -186,7 +189,7 @@ void Gr2Lighting::track_colour(const std::array<float, 4>& c) {
 }
 
 // OpenGL's lighting equation at an eye position.
-std::array<float, 4> Gr2Lighting::shade(const std::array<float, 4>& eye, const V3& n0, bool back) const {
+std::array<float, 4> Gr2Lighting::shade(const std::array<float, 4>& eye, const V3& n0, bool back, bool by_index) const {
     const auto& nm = normal_matrix;
     V3 n{nm[0] * n0[0] + nm[3] * n0[1] + nm[6] * n0[2], nm[1] * n0[0] + nm[4] * n0[1] + nm[7] * n0[2],
          nm[2] * n0[0] + nm[5] * n0[1] + nm[8] * n0[2]};
@@ -203,6 +206,8 @@ std::array<float, 4> Gr2Lighting::shade(const std::array<float, 4>& eye, const V
     for (int k = 0; k < kLights && i >= 0 && i < kLights; ++k, i = light[static_cast<unsigned>(i)].next)
         each = each || light[static_cast<unsigned>(i)].position[3] != 0;
 
+    auto bright = [](const V3& v) { return 0.30f * v[0] + 0.59f * v[1] + 0.11f * v[2]; };
+    float all_diffuse = 0, all_specular = 0;
     V3 c;
     for (unsigned k = 0; k < 3; ++k) c[k] = m.emission[k] + m.ambient[k] * ambient[k];
     i = first;
@@ -232,10 +237,15 @@ std::array<float, 4> Gr2Lighting::shade(const std::array<float, 4>& eye, const V
             }
             const float sp = table_value(m.table.data(), 128, m.table_scale, m.table_start, dot(n, unit(h)));
             for (unsigned j = 0; j < 3; ++j) term[j] += sp * m.specular[j] * l.specular[j];
+            all_diffuse += att * nl * bright(l.diffuse), all_specular += att * sp * bright(l.specular);
         }
         for (unsigned j = 0; j < 3; ++j) c[j] += att * term[j];
     }
     auto unit_range = [](float v) { return std::clamp(v, 0.0f, 1.0f); };
+    if (by_index) {
+        const float sp = unit_range(all_specular);
+        return {(m.index[0] + unit_range(all_diffuse) * (1 - sp) * m.index[1] + sp * m.index[2]) / 255.0f, 0, 0, 1};
+    }
     return {unit_range(c[0]), unit_range(c[1]), unit_range(c[2]), unit_range(m.diffuse[3])};
 }
 
@@ -258,6 +268,8 @@ void Gr2Engine::gl_light_param(int address, float value) {
     switch (address) {
         case 2: l.material[0].table_scale = value; break;
         case 3: l.material[0].table_start = value; break;
+        case 18: case 19: case 20: l.material[0].index[static_cast<unsigned>(address - 18)] = value; break;
+        case 21: case 22: case 23: l.material[1].index[static_cast<unsigned>(address - 21)] = value; break;
         case 24: l.material[1].table_scale = value; break;
         case 25: l.material[1].table_start = value; break;
         case 4: l.first = v; break;
@@ -466,7 +478,9 @@ void Gr2Engine::gl_port(u32 index, u32 value) {
             g.mvp_stale = t != kIrisMatrix;  // IRIS GL can send the product itself
             break;
         }
-        case kTextureMatrix: case kLineWidth: case kLineStipplePattern: case kPolygonOffset: break;
+        case kLineWidth: g.line_width = b[0]; break;
+        case kLineStipplePattern: g.dashes = b[0] & 0xFFFF; break;
+        case kTextureMatrix: case kPolygonOffset: break;
         case kNormalMatrix:
             for (unsigned i = 0; i < 9; ++i) g.light.normal_matrix[i] = f(b[i]);
             break;
@@ -519,8 +533,8 @@ void Gr2Engine::gl_port(u32 index, u32 value) {
             Vertex v = transform(point_at());
             const Gr2Lighting& l = g.light;
             if (l.on && !g.unlit) {
-                v.c = l.shade(v.e, g.normal, false);
-                v.cb = l.two_sided ? l.shade(v.e, g.normal, true) : v.c;
+                v.c = l.shade(v.e, g.normal, false, ci());
+                v.cb = l.two_sided ? l.shade(v.e, g.normal, true, ci()) : v.c;
             }
             if (l.fog_on) {
                 const float k = l.fog(v.e);
@@ -559,7 +573,10 @@ u32 Gr2Engine::gl_arg_count(u32 cmd) {
         case kSwapTmesh: case kFullScreen: return 1;
         case kState106: return 10;
         case kClearPackedDepth: case kIrisSetCharPos: case kPixelZoom: return 3;
-        case kPixPlace: case kClipPlane: return 5;
+        case kPixPlace: case kClipPlane: case kCurvePoint4: return 5;
+        case kCurveMap: return 7;
+        case kCurvePoint3: return 4;
+        case kCurveBegin: case kCurveMapEnd: case kCurveLine: case kCurveLineEnd: case kCurveEnd: return 1;
         case kBitmap: return kBitmapHeader + 9;
         case kBitmapTall: return kBitmapHeader + 17;
         case kBitmapHuge: return kBitmapHeader + 33;
@@ -628,6 +645,8 @@ bool Gr2Engine::gl_execute(u32 cmd) {
         case kDepthTest: g.ztest = a[0] & 1; break;
         case kDepthFunc: g.zfunc = a[0] & 7; break;
         case kDepthMask: g.zmask = a[0] & 0xFFFFFF; break;
+        case kLineSmooth: g.line_smooth = a[0]; break;
+        case kLineStipple: g.dash_repeat = a[0]; break;
         case kStencilMode: std::copy_n(a.begin(), 7, g.stencil.begin()); break;
         case kStencilWriteMask: g.stencil_write = a[0] & 0xFF; break;
         case kStencilBits: g.stencil_bits = a[0] & 0xFF; break;
@@ -730,6 +749,17 @@ bool Gr2Engine::gl_execute(u32 cmd) {
         }
         case kBitmap: case kBitmapTall: case kBitmapHuge: bitmap(cmd); break;
 
+        case kCurveMap:  // type, order, and what makes the places 0 to 1: added after the product
+            g.curve_colour = (a[0] & 0xC0) == 0xC0;
+            g.curve[g.curve_colour] = {std::min(a[1], kCurveOrder), f(a[2]), f(a[3]), {}};
+            break;
+        case kCurvePoint3: case kCurvePoint4:
+            if (a[0] < kCurveOrder) g.curve[g.curve_colour].point[a[0]] = {f(a[1]), f(a[2]), f(a[3]), cmd == kCurvePoint4 ? f(a[4]) : 1};
+            break;
+        case kCurveBegin: g.curve = {}; break;
+        case kCurveMapEnd: case kCurveLineEnd: case kCurveEnd: break;
+        case kCurveLine: g.routine = kLineStrip, g.nv = 0, g.pv = {kNoVertex, kNoVertex, kNoVertex}; break;
+
         case kPixelZoom: g.zoom = {f(a[1]), f(a[2])}; break;
         case kPacking: g.packing = a[0] & 3; break;
         case kPixStart: case kPixEnd: pix_n_ = 0; break;
@@ -739,9 +769,24 @@ bool Gr2Engine::gl_execute(u32 cmd) {
         case kPixPlace: place_pixels(); break;
         case kCopyPixels: copy_pixels(); break;
         case kReadRect: mailbox_read(); break;
-        default: break;  // nothing to do for it: lines and points are one pixel wide and not smoothed
+        default: break;  // nothing to do for it: the library draws wide and smooth points itself
     }
     return true;
+}
+
+// The next place on a curve.
+void Gr2Engine::curve_at(float u) {
+    // The points between the points, until one is left.
+    auto at = [u](Curve c) {
+        const float t = u * c.scale + c.offset;
+        for (u32 n = c.order; n > 1; --n)
+            for (u32 i = 0; i + 1 < n; ++i)
+                for (unsigned k = 0; k < 4; ++k) c.point[i][k] += (c.point[i + 1][k] - c.point[i][k]) * t;
+        return c.point[0];
+    };
+    if (gl_.curve[1].order) gl_.colour = at(gl_.curve[1]);
+    if (!gl_.curve[0].order) return;
+    for (float v : at(gl_.curve[0])) gl_port(kVertex | kUseVertex, bits(v));
 }
 
 // ---- transform and clipping ---------------------------------------------------------
@@ -1012,9 +1057,10 @@ void Gr2Engine::vertex(const Vertex& v) {
     switch (g.routine) {
         case kPoints: point(v, v.c); break;
         case kLines:
-            if (n % 2 == 1 && p0 < kVertices) line(g.vb[p0], v, v.c);
+            if (n % 2 == 1 && p0 < kVertices) g.dash_at = 0, line(g.vb[p0], v, v.c);
             break;
         case kLineStrip: case kLineLoop:
+            if (n == 0) g.dash_at = 0;
             if (n >= 1 && p0 < kVertices) line(g.vb[p0], v, v.c);
             break;
         case kTriangles:
@@ -1280,48 +1326,70 @@ void Gr2Engine::line(Vertex a, Vertex b, const V4& flat) {
     int i0 = 0, i1 = (end - first) * dir;
     if (dir > 0) i0 = std::max(i0, -first), i1 = std::min(i1, major_size - first);
     else i0 = std::max(i0, first - (major_size - 1)), i1 = std::min(i1, first + 1);
-    auto inside = [&](int i) {
-        const float m = minor_at(first + dir * i);
-        return m >= 0 && m < static_cast<float>(minor_size);
+    auto piece = [&](int p0, int p1, float aside, u32 instruction) {
+        const int major = first + dir * p0, m16 = ifloor((minor_at(major) + aside) * 16);
+        const float t0 = std::clamp((static_cast<float>(major) + 0.5f - from) / length, 0.0f, 1.0f);
+        const V4 &ca = gl_.smooth ? a.c : flat, &cb = gl_.smooth ? b.c : flat;
+        std::array<u32, 3> start, step;
+        const float scale = colour_scale();
+        for (unsigned k = 0; k < 3; ++k) {
+            start[k] = to_u32(std::clamp((ca[k] + (cb[k] - ca[k]) * t0) * scale, 0.0f, colour_top(k)) * 2048.0f);
+            step[k] = static_cast<u32>(to_int((cb[k] - ca[k]) * scale / steps * 2048.0f));
+        }
+        gl_colour(start);
+        re_.reg(R::kDr, step[0]);
+        re_.reg(R::kDg, step[1]);
+        re_.reg(R::kDb, step[2]);
+        if (depth_stencil()) {
+            const float z = std::clamp(a.z + (b.z - a.z) * t0, -8388608.0f, 8388607.0f);
+            const s64 dz = std::llround(std::clamp(static_cast<double>((b.z - a.z) / steps), -1.6e7, 1.6e7) * 16384.0);
+            re_.reg(R::kZ, static_cast<u32>(to_int(z)));
+            re_.reg(R::kDzi, static_cast<u32>(dz >> 14));
+            re_.reg(R::kDzf, static_cast<u32>(dz));
+        }
+        const u32 whole = static_cast<u32>(dir * 16384), part = static_cast<u32>(to_int(std::round(slope * 16384.0f)));
+        re_.reg(R::kDx, along_x ? whole : part);
+        re_.reg(R::kDy, along_x ? part : whole);
+        re_.reg(R::kXyFrac, static_cast<u32>(m16 & 15));
+        for (const Rect& r : visible_rects()) {
+            re_.reg(R::kXMin, static_cast<u32>(r.x0));
+            re_.reg(R::kXMax, static_cast<u32>(r.x1 - 1));
+            re_.reg(R::kYMin, static_cast<u32>(r.y0));
+            re_.reg(R::kYMax, static_cast<u32>(r.y1 - 1));
+            if (blending())
+                re_.set_alpha(to_u32(std::clamp(ca[3] + (cb[3] - ca[3]) * t0, 0.0f, 1.0f) * 255.0f * 2048.0f),
+                              to_int((cb[3] - ca[3]) * 255.0f / steps * 2048.0f));
+            gl_span(along_x ? major : m16 >> 4, along_x ? m16 >> 4 : major, static_cast<u32>(p1 - p0), instruction, false, 0);
+        }
     };
-    while (i0 < i1 && !inside(i0)) ++i0;
-    while (i1 > i0 && !inside(i1 - 1)) --i1;
+    const u32 dash_start = gl_.dash_at;
+    gl_.dash_at += static_cast<u32>(std::max((end - first) * dir, 0));
     if (i0 >= i1) return;
-
-    const int major = first + dir * i0, m16 = ifloor(minor_at(major) * 16);
-    const float t0 = std::clamp((static_cast<float>(major) + 0.5f - from) / length, 0.0f, 1.0f);
-    const V4 &ca = gl_.smooth ? a.c : flat, &cb = gl_.smooth ? b.c : flat;
-    std::array<u32, 3> start, step;
-    const float scale = colour_scale();
-    for (unsigned k = 0; k < 3; ++k) {
-        start[k] = to_u32(std::clamp((ca[k] + (cb[k] - ca[k]) * t0) * scale, 0.0f, colour_top(k)) * 2048.0f);
-        step[k] = static_cast<u32>(to_int((cb[k] - ca[k]) * scale / steps * 2048.0f));
-    }
+    // As many side by side as it is wide; a smooth line lies between two pixels everywhere, its outer ones cover it in part.
+    const bool smooth = gl_.line_smooth;
+    const int width = s(std::clamp(gl_.line_width, 1u, 256u)), rows = smooth ? width + 1 : width;
     gl_setup();
-    gl_colour(start);
-    re_.reg(R::kDr, step[0]);
-    re_.reg(R::kDg, step[1]);
-    re_.reg(R::kDb, step[2]);
-    if (depth_stencil()) {
-        const float z = std::clamp(a.z + (b.z - a.z) * t0, -8388608.0f, 8388607.0f);
-        const s64 dz = std::llround(std::clamp(static_cast<double>((b.z - a.z) / steps), -1.6e7, 1.6e7) * 16384.0);
-        re_.reg(R::kZ, static_cast<u32>(to_int(z)));
-        re_.reg(R::kDzi, static_cast<u32>(dz >> 14));
-        re_.reg(R::kDzf, static_cast<u32>(dz));
-    }
-    const u32 whole = static_cast<u32>(dir * 16384), part = static_cast<u32>(to_int(std::round(slope * 16384.0f)));
-    re_.reg(R::kDx, along_x ? whole : part);
-    re_.reg(R::kDy, along_x ? part : whole);
-    re_.reg(R::kXyFrac, static_cast<u32>(m16 & 15));
-    for (const Rect& r : visible_rects()) {
-        re_.reg(R::kXMin, static_cast<u32>(r.x0));
-        re_.reg(R::kXMax, static_cast<u32>(r.x1 - 1));
-        re_.reg(R::kYMin, static_cast<u32>(r.y0));
-        re_.reg(R::kYMax, static_cast<u32>(r.y1 - 1));
-        if (blending())
-            re_.set_alpha(to_u32(std::clamp(ca[3] + (cb[3] - ca[3]) * t0, 0.0f, 1.0f) * 255.0f * 2048.0f),
-                          to_int((cb[3] - ca[3]) * 255.0f / steps * 2048.0f));
-        gl_span(along_x ? major : m16 >> 4, along_x ? m16 >> 4 : major, static_cast<u32>(i1 - i0), R::kShaded, false, 0);
+    for (int k = 0; k < rows; ++k) {
+        const u32 instruction = !smooth || (k > 0 && k < width) ? R::kShaded : k ? R::kTopLine : R::kBotLine;
+        const float aside = static_cast<float>(k) - static_cast<float>(rows - 1) / 2;
+        auto inside = [&](int i) {
+            const float m = minor_at(first + dir * i) + aside;
+            return m >= 0 && m < static_cast<float>(minor_size);
+        };
+        int from_i = i0, to_i = i1;
+        while (from_i < to_i && !inside(from_i)) ++from_i;
+        while (to_i > from_i && !inside(to_i - 1)) --to_i;
+        // The pattern begins with its lowest bit.
+        auto on = [&](int i) { return (gl_.dashes >> ((dash_start + static_cast<u32>(i)) / std::max(gl_.dash_repeat, 1u) & 15)) & 1; };
+        while (from_i < to_i) {
+            int stop = to_i;
+            if (gl_.dashes != 0xFFFF) {
+                while (from_i < to_i && !on(from_i)) ++from_i;
+                for (stop = from_i; stop < to_i && on(stop);) ++stop;
+            }
+            if (from_i < stop) piece(from_i, stop, aside, instruction);
+            from_i = stop;
+        }
     }
     full_screen();
     clear_iterators();
@@ -1483,8 +1551,20 @@ void Gr2Engine::pixel_row(int x, int y, u32 row, u32 w, u32 h, u32 format, const
         const u32 v = pixel(k);
         u32 e = k + 1;
         while (e < w && pixel(e) == v) ++e;
-        gl_colour(fixed(colour(v)));
-        for (int j = 0; j < zy; ++j) visible_span(y + j, x + s(k) * zx, x + s(e) * zx);
+        const V4 c = colour(v);
+        gl_colour(fixed(c));
+        for (int j = 0; j < zy; ++j) {
+            if (!blending()) {
+                visible_span(y + j, x + s(k) * zx, x + s(e) * zx);
+                continue;
+            }
+            re_.reg(R::kDx, 1 << 14);
+            for (const Run& r : visible_runs(y + j, x + s(k) * zx, x + s(e) * zx)) {
+                re_.set_alpha(to_u32(c[3] * 255.0f + 0.5f) << 11, 0);
+                gl_span(r.a, y + j, static_cast<u32>(r.b - r.a), R::kShaded, false, 0);
+            }
+            re_.reg(R::kDx, 0);
+        }
         k = e;
     }
     gl_done();
@@ -1535,6 +1615,10 @@ void Gr2Engine::read_source(Read& r) const {
     r.bank = (gl_.swap ^ gl_.read_source[1]) & 1;
     if (gl_.read_source[0] == 2) {
         r.decode = Decode::Depth;
+        return;
+    }
+    if (gl_.read_source[0] == 1) {
+        r.decode = gl_.read_source[1] & 1 ? Decode::Overlay : Decode::Popup;
         return;
     }
     switch (gl_.format) {

@@ -113,6 +113,7 @@ private:
     template <bool kDepthStencil, bool kBlend> void shaded_span();
     template <bool kDepth, bool kDithered> void plain_span();
     void shaded();
+    void smooth_line(bool top);
     void flat_span(unsigned step);
     u32 colour(s64 r, s64 g, s64 b, int x, int y) const;
     u32 blended(const std::array<u32, 3>& s, u32 a, u32 at, int x, int y) const;

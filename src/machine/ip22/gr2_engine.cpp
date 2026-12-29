@@ -47,7 +47,7 @@ enum : u32 { kTpInit = 401, kTpColour, kTpFinish, kTpPoint, kTpRect, kTpMove, kT
 
 // Kernel requests: context switch, save, restore, and two that only finish.
 enum : u32 { kPcx0 = 0x1E0, kSave = 0x1E1, kRestore = 0x1E2, kSaveExt = 0x1E3, kRestoreExt = 0x1E4, kPcx6 = 0x1E6, kSwitch = 0x1F0 };
-enum : u32 { kGlFlush = 0x006, kGlFinish = 0x0A3, kSync2d = 0x155 };
+enum : u32 { kGlFlush = 0x006, kGlFinish = 0x0A3, kSync2d = 0x155, kCurveAt = 0x09B };
 
 // X's 2D commands.
 enum : u32 {
@@ -116,7 +116,7 @@ u32 Gr2Engine::arg_count(u32 cmd) {
         case kTpCopy: return 8;
         case kSwitch: return 3;
         case kSave: case kSaveExt: case kPcx0: case kPcx6: return 1;
-        case kRestore: case kRestoreExt: return kStream;
+        case kRestore: case kRestoreExt: case kCurveAt: return kStream;
         case kSync2d: case kGlFinish: case kGlFlush: return 1;
         case k2dBegin: case k2dAuxMask: case k2dColourOff: case k2dColourOn: case k2dMode: case k2dCid: case k2dEnd:
         case k2dLineMode: case k2dStippleOpaque: return 1;
@@ -152,15 +152,13 @@ void Gr2Engine::push(u32 index, u32 value) {
     const bool data = index == kDmaData || (index < 0x8000 && ((index & 0x1FF) == kData || (index & 0x1FF) == 0));
     if (data) {
         if (!need_) {
-            if (gl_.port == 0x080 && gl_.port_n == 1) {  // the second half of a lighting parameter
-                gl_port(0x080, value);
-                return;
-            }
             if (started_ && (index == kData || index == 0)) {
                 started_ = false;
                 old_numbers_ = index == 0;
                 init_drawing();
                 finish(kFin2);
+            } else if (gl_.port_n && gl_.port_n < port_words(gl_.port)) {  // the rest of a lighting parameter, a line's width or dashes
+                gl_port(gl_.port, value);
             }
             return;
         }
@@ -192,6 +190,7 @@ void Gr2Engine::push(u32 index, u32 value) {
         if (need_ == kStream) {
             stream_words_ = stream_items_ = 0;
             if (tile_data(index)) tile_word(value);
+            if (index == kCurveAt) curve_at(std::bit_cast<float>(value));
             if (index == k2dPolyline || index == k2dPolylineAlt) have_prev_ = false;
             if (image(index)) image_[0] = value, image_rows_ = 0;
             if (index == kRestore) {
@@ -239,6 +238,7 @@ void Gr2Engine::stream_word(u32 value) {
         return;
     }
     if (tile_data(cmd_)) return tile_word(value);
+    if (cmd_ == kCurveAt) return curve_at(std::bit_cast<float>(value));
     if (image(cmd_)) return image_word(value);
 
     unsigned group = 4;
@@ -715,6 +715,8 @@ u32 Gr2Engine::decode(const Read& r, u32 p) const {
     auto rgb = [](const std::array<u32, 3>& c) { return 0xFF000000u | c[0] | c[1] << 8 | c[2] << 16; };
     switch (r.decode) {
         case Decode::Planes2d: return read_value2d(p);
+        case Decode::Overlay: return p >> 26 & 3;
+        case Decode::Popup: return p >> 24 & 3;
         case Decode::Rgb24: return 0xFF000000u | (p & 0xFFFFFF);
         case Decode::Rgb12: {
             const u32 v = p >> (12 * r.bank);

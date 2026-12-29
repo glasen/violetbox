@@ -309,6 +309,71 @@ TEST(gr2_underlay_shows_where_the_picture_is_black) {
 
 // The engines on a thread of their own give the processor every answer, and
 // leave every pixel, as when each command is carried out at once.
+TEST(gr2_wide_dashed_and_smooth_lines) {
+    Rig t;
+    t.window();
+    t.clear(0, 0, 0);
+    const auto line = [&](float x0, float y0, float x1, float y1) {
+        t.cmd(0x17C);
+        t.cmd(0x4EB);
+        t.floats(0x1982, {1, 1, 1});
+        for (const auto& [x, y] : {std::pair{x0, y0}, std::pair{x1, y1}}) t.floats(0xA63, {x * 400 / 399, y * 300 / 299, 0});  // the viewport is that much smaller
+        t.cmd(0x057), t.cmd(0x465), t.cmd(kFlush);
+    };
+    t.cmd(0x017, 4u), t.data({0});
+    line(20, 100, 60, 100);
+    line(100, 20, 100, 60);
+    for (int i = 0; i < 8; ++i) {
+        CHECK_EQ(t.px(40, 96 + i), i >= 2 && i < 6 ? kWhite : 0u);
+        CHECK_EQ(t.px(96 + i, 40), i >= 2 && i < 6 ? kWhite : 0u);
+    }
+    t.cmd(0x017, 1u), t.data({0});
+    t.cmd(0x018, 2u), t.cmd(0x016, 0x0C3Fu), t.data({0});  // 12 on, 8 off, 4 on, 8 off
+    line(20, 150.5f, 120, 150.5f);
+    for (int i = 0; i < 100; ++i) CHECK_EQ(t.px(20 + i, 150), (0x0C3F >> (i / 2 % 16) & 1) ? kWhite : 0u);
+    t.cmd(0x018, 1u), t.cmd(0x016, 0xFFFFu), t.data({0});
+    t.cmd(0x026, 1u), t.cmd(0x025, 1u), t.data({4, 5});
+    t.cmd(0x022, 1u);
+    line(20, 200, 60, 200);        // between two rows: half of each
+    line(20, 220.5f, 60, 220.5f);  // in the middle of one
+    CHECK(near(t.px(40, 199), 0x808080, 2));
+    CHECK(near(t.px(40, 200), 0x808080, 2));
+    CHECK_EQ(t.px(40, 198), 0u);
+    CHECK_EQ(t.px(40, 220), kWhite);
+    CHECK_EQ(t.px(40, 221), 0u);
+}
+
+// IRIS GL leaves its curves to the board.
+TEST(gr2_curves) {
+    Rig t;
+    t.window();
+    t.clear(0, 0, 0);
+    t.floats(0x1982, {1, 1, 1});
+    const auto curve = [&](std::initializer_list<std::array<float, 4>> points, bool rational) {
+        t.cmd(0x087, 0u);
+        t.cmd(0x088, rational ? 0x51u : 0x4Cu), t.data({4}), t.floats(kData, {-0.5f, 0.5f}), t.data({0, 0, 0});  // places from 1 to 3
+        u32 i = 0;
+        for (const auto& p : points) {
+            t.cmd(rational ? 0x08B : 0x08A, i++), t.floats(kData, {p[0], p[1], p[2]});
+            if (rational) t.floats(kData, {p[3]});
+        }
+        t.cmd(0x08D, 0u), t.cmd(0x09A, 0u);
+        t.cmd(0x09B, 1.0f);
+        for (int k = 1; k <= 20; ++k) t.cmd(kData, 1.0f + static_cast<float>(k) / 10);
+        t.cmd(0x09C, 0u), t.cmd(0x09D, 0u), t.cmd(kFlush);
+    };
+    curve({{50, 200.5f, 0}, {100, 200.5f, 0}, {150, 200.5f, 0}, {200, 200.5f, 0}}, false);
+    for (int x : {52, 100, 125, 197}) CHECK_EQ(t.px(x, 199) | t.px(x, 200), kWhite);
+    CHECK_EQ(t.px(48, 200) | t.px(48, 199) | t.px(202, 200) | t.px(202, 199), 0u);
+    // As far to the right as up at its middle, twice as heavy at its end
+    curve({{50, 20, 0, 1}, {50, 45, 0, 1}, {100, 45, 0, 1}, {200, 40, 0, 2}}, true);
+    int height = 0;
+    for (int y = 15; y < 45; ++y)
+        if (t.px(80, y)) height = y;
+    CHECK(height > 28 && height < 38);
+    CHECK_EQ(t.px(102, 20) | t.px(102, 19), 0u);
+}
+
 // X's drawing, as its server on the Elan (and with command 356 on the Extreme) sends it; y counts from the top.
 TEST(gr2_x_lines_dashes_points_and_images) {
     Rig t;

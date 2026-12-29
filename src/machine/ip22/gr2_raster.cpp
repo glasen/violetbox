@@ -196,7 +196,23 @@ void Gr2Raster::execute() {
             read_buffer();
             break;
         case kWriteBuf: stream_ = left_ ? Stream::Write : Stream::None; break;
-        default: break;  // the antialiased lines: nothing here sends them
+        case kTopLine: smooth_line(true); break;
+        case kBotLine: smooth_line(false); break;
+        default: break;
+    }
+}
+
+// One half of a smooth line: the pixels it lies on or the ones above, as opaque as it covers them.
+void Gr2Raster::smooth_line(bool top) {
+    const s64 dx = sext(reg_[kDx], 16);
+    const bool along_x = dx == 0x4000 || dx == -0x4000;
+    for (u32 n = left_; n; --n) {
+        const s64 part = (along_x ? iy_ : ix_) & 0x3FFF, alpha = alpha_;
+        alpha_ = alpha * (top ? part : 0x4000 - part) >> 14;
+        left_ = 1;
+        shaded();
+        alpha_ = alpha;
+        step_iterators();
     }
 }
 
