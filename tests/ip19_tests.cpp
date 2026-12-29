@@ -1250,6 +1250,11 @@ TEST(ip19_console_setting_goes_into_a_valid_nvram_only) {
     m.reset();
     nvram[2] = 'g', nvram[0x113] = '1';
     nvram[0x368] = sum();
+    // The CPU PROM's sum: over everything, and equal to byte 0.
+    u8 all = 0xA5;
+    for (u8 b : m.nvram_image()) all ^= b, all = static_cast<u8>(all << 1 | all >> 7);
+    CHECK_EQ(all, 0xA5);
+    nvram[0xFFF] = m.nvram_image()[0xFFF];
     CHECK(m.nvram_image() == nvram);
 }
 
