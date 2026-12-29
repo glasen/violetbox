@@ -399,7 +399,7 @@ bool VeniceGl::iris_command(u32 cmd, std::span<const u32> w) {
         case 0x1E2: {  // what is drawn into: the mode, how many buffers and which, and which one is read
             iris_.draw_mode = w[1];
             iris_.buffers = 0;
-            for (unsigned i = 0; i < std::min(w[2], 4u); ++i) if (w[3 + i] < 4) iris_.buffers |= 1u << (w[3 + i] & 1);
+            for (unsigned i = 0; i < std::min(w[2], 4u); ++i) if (w[3 + i] < 4) iris_.buffers |= 1u << w[3 + i];
             iris_.read_buffer = w[7];
             choose_planes();
             break;
@@ -482,6 +482,9 @@ bool VeniceGl::iris_command(u32 cmd, std::span<const u32> w) {
             mode_command(0x0B0, std::array<u32, 1>{!w.empty() && w[0] ? 0x1C02u : 0x1C00u});
             names_.clear();
             break;
+        case 0x1DB:  // a register, its bits, which of them: here only bit 0 of this one, clipping by window
+            if (w.size() >= 3 && w[0] == 0x39 && (w[2] & 1)) everywhere_ = !(w[1] & 1);
+            break;
         case 0x10B: mode_command(0x0B0, std::array<u32, 1>{!w.empty() && w[0] ? 0x1C01u : 0x1C00u}); break;  // feedback
         case 0x18F:  // passthrough: the program's own number between the rest
             if (mode_ == 0x1C01 && to_program && !w.empty()) to_program(std::array<u32, 3>{bits(176), bits(1), bits(static_cast<float>(static_cast<s16>(w[0])))});
@@ -494,7 +497,7 @@ bool VeniceGl::iris_command(u32 cmd, std::span<const u32> w) {
             s_.sample_mask = true, s_.mask_value = std::abs(r(3)), s_.mask_inverted = std::signbit(r(3));
             break;
         case 0x16A: sample_positions(w.subspan(1)); break;
-        case 0x049: case 0x10C: case 0x1CB: case 0x1DB: case 0x1CC: case 0x15B: break;
+        case 0x049: case 0x10C: case 0x1CB: case 0x1CC: case 0x15B: break;
         case 0x0A8: case 0x054: break;
         default: return iris_pixels(cmd, w);
     }

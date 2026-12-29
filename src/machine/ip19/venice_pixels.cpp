@@ -248,7 +248,7 @@ std::optional<std::size_t> VeniceGl::place_of(int x, int y) const {
 
 void VeniceGl::write_stencil(int x, int y, u32 value) {
     const auto at = place_of(x, y);
-    if (!at || planes_->window[*at] != (window_id_ & 0xFF)) return;
+    if (!at || !owns(*at)) return;
     const auto write = [&](auto& stencil) { stencil = static_cast<u8>((stencil & ~s_.stencil_write) | (value & s_.stencil_write)); };
     write(planes_->stencil[*at]);
     if (samples_) for (VeniceSample& sample : samples_of(*at)) write(sample.stencil);
@@ -313,16 +313,17 @@ void VeniceGl::draw_pixels() {
 }
 
 const std::vector<u32>& VeniceGl::read_plane() const {
-    if (iris_.on) return planes_->color[iris_.read_buffer & 1];
+    if (iris_.on) return planes_->color[iris_.read_buffer & 3];
     const unsigned front = planes_->shown[window_id_ & 0xFF] & 1;
-    const bool back = read_buffer_ == 0x401 || read_buffer_ == 0x403 || read_buffer_ == 0x405;
-    return planes_->color[back ? front ^ 1 : front];
+    const bool back = read_buffer_ == 0x402 || read_buffer_ == 0x403 || read_buffer_ == 0x405;
+    const bool right = stereo_ && (read_buffer_ == 0x401 || read_buffer_ == 0x403 || read_buffer_ == 0x407);
+    return planes_->color[(back ? front ^ 1 : front) | (right ? 2 : 0)];
 }
 
 u32 VeniceGl::read_pixel(std::size_t at) const {
     const auto& plane = read_plane();
     const int row = static_cast<int>(at) / VenicePlanes::kWidth;
-    planes_->host(&plane == &planes_->color[1], row, row + 1, false);
+    planes_->host(number_of(plane), row, row + 1, false);
     return plane[at];
 }
 
@@ -332,10 +333,10 @@ VeniceGl::Vec VeniceGl::fetch(int x, int y, u32 format, bool whole) const {
     const int row = static_cast<int>(*at) / VenicePlanes::kWidth;
     switch (format) {
         case kDepth:
-            planes_->host(2, row, row + 1, false);
+            planes_->host(VeniceGpu::kDepths, row, row + 1, false);
             return {planes_->depth[*at] * transfer_.depth_scale + transfer_.depth_bias, 0, 0, 0};
         case kStencil:
-            planes_->host(3, row, row + 1, false);
+            planes_->host(VeniceGpu::kStencils, row, row + 1, false);
             return {transferred_index(planes_->stencil[*at], true), 0, 0, 0};
         default: break;
     }

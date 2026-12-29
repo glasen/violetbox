@@ -1262,6 +1262,66 @@ TEST(ip19_venice_iris_gl_draws_in_the_popup_and_underlay_planes) {
     }
 }
 
+// A pixel of one of the four colour buffers: front and back of the left eye, then of the right
+static u32 buffer_pixel(const Board& b, unsigned buffer, u32 x, u32 y) {
+    const auto& planes = b.venice.raster().planes_gl;
+    planes.host(buffer, 0, 1024, false);
+    return planes.color[buffer][(231 - y) * 1280 + 100 + x] & 0xFFFFFF;
+}
+
+TEST(ip19_venice_iris_gl_full_screen_and_stereo) {
+    for (const bool card : {false, true}) {
+        IrisBoard b;
+        if (std::string error; card && !b.venice.use_gpu(error)) return;
+        // Pixels of another window, and drawing that does not mind
+        b.send(0x11F, {1, 7, 110, 211, 119, 221});
+        b.send(0x0C7, {0xFF0000FF});
+        b.box(2, 2, 30, 30);
+        CHECK_EQ(buffer_pixel(b, 0, 5, 15), 0x0000FFu);
+        CHECK_EQ(buffer_pixel(b, 0, 15, 15), 0u);
+        b.send(0x1DB, {0x39, 0, 3});
+        b.box(2, 2, 30, 30);
+        CHECK_EQ(buffer_pixel(b, 0, 15, 15), 0x0000FFu);
+        b.send(0x1DB, {0x39, 1, 3});
+        b.send(0x0C7, {0xFF00FF00});
+        b.box(2, 2, 30, 30);
+        CHECK_EQ(buffer_pixel(b, 0, 15, 15), 0x0000FFu);
+        CHECK_EQ(buffer_pixel(b, 0, 5, 15), 0x00FF00u);
+        // The back buffers of both eyes, then the right one's alone
+        b.send(0x1E2, {1, 0x10, 2, 1, 3, 0, 0, 1});
+        b.box(40, 2, 50, 10);
+        b.send(0x1E2, {1, 0x10, 1, 3, 3, 0, 0, 1});
+        b.send(0x0C7, {0xFFFF0000});
+        b.box(45, 2, 50, 10);
+        CHECK_EQ(buffer_pixel(b, 1, 47, 5), 0x00FF00u);
+        CHECK_EQ(buffer_pixel(b, 3, 42, 5), 0x00FF00u);
+        CHECK_EQ(buffer_pixel(b, 3, 47, 5), 0xFF0000u);
+        CHECK_EQ(buffer_pixel(b, 0, 47, 5) | buffer_pixel(b, 2, 47, 5), 0u);
+    }
+}
+
+TEST(ip19_venice_gl_stereo) {
+    const auto f = Board::f;
+    for (const u32 stereo : {0u, 1u}) {
+        Board b;
+        b.program();
+        b.send(0x12B, {1, 1, 0x10, 1, stereo, 0, 8, 0x20, 12, 2, 1, 1, stereo, 0, 8, 0x20, 12, 2});
+        // Front left, front right, back left, back right, front, back, left, right, all: a bit for each buffer
+        static constexpr std::array<u32, 9> kWith{1, 4, 2, 8, 5, 10, 3, 12, 15};
+        for (u32 i = 0; i < 9; ++i) {
+            b.send(0x0F0, {0x408});
+            b.send(0x01E, {0x4000, 0, 0, 0, f(1)});
+            b.send(0x131, {0x4000});
+            b.send(0x0F0, {0x400 + i});
+            b.send(0x07E, {f(1), 0, 0});
+            b.quad(-1, -1, 1, 1, 0);
+            u32 drawn = 0;
+            for (unsigned k = 0; k < 4; ++k) drawn |= (buffer_pixel(b, k, 10, 10) == 0xFF) << k;
+            if (stereo || (kWith[i] & 3)) CHECK_EQ(drawn, kWith[i] & (stereo ? 15u : 3u));
+        }
+    }
+}
+
 TEST(ip19_venice_iris_gl_feedback) {
     IrisBoard b;
     b.send(0x0C7, {0xFF0000FF});
@@ -2023,7 +2083,7 @@ TEST(ip19_venice_gl_on_the_graphics_card_is_the_same) {
         random_scene(cpu, uses, 400), random_scene(card, uses, 400);
         const auto &a = cpu.venice.raster().planes_gl, &b = card.venice.raster().planes_gl;
         CHECK(b.gpu && !b.gpu->failed());
-        for (unsigned plane = 0; plane < 5; ++plane) b.host(plane, 0, 1024, false);
+        for (unsigned plane = 0; plane < ip19::VeniceGpu::kPlanes; ++plane) b.host(plane, 0, 1024, false);
         unsigned samples = 0;
         for (std::size_t i = 0; i < a.samples.size(); ++i) samples += std::abs(a.samples[i].depth - b.samples[i].depth) > 1e-6f || a.samples[i].stencil != b.samples[i].stencil;
         CHECK((a.samples.empty() == !(uses & kSamples)) && a.samples.size() == b.samples.size());

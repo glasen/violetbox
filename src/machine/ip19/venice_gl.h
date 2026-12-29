@@ -26,7 +26,7 @@ struct VeniceTexels {
     std::vector<u32> texels;  // R in the low byte, then G, B, A
 };
 
-// Pixels that programs share: two colour buffers, depth and stencil. Rows from the top. The normal ones, and an overlay.
+// Pixels that programs share: colour buffers, depth and stencil. Rows from the top. The normal ones, and an overlay.
 // A window can have several samples to a pixel. The normal planes then keep their average colour, and the first one's depth
 // and stencil.
 struct VeniceSample {
@@ -42,7 +42,8 @@ struct VenicePlanes {
     explicit VenicePlanes(VenicePlanes& windows);  // more planes in the same windows
     VenicePlanes(const VenicePlanes&) = delete;
     VenicePlanes& operator=(const VenicePlanes&) = delete;
-    std::array<std::vector<u32>, 2> color;  // R in the low byte, then G, B, A; or an index
+    // Two for the left eye, which is the one on the screen, then two for the right. R in the low byte, then G, B, A; or an index
+    std::array<std::vector<u32>, VeniceGpu::kColors> color;
     std::vector<float> depth;
     std::vector<std::array<float, 4>> accumulation;  // empty until used
     std::vector<u8> stencil;
@@ -56,7 +57,7 @@ struct VenicePlanes {
     std::map<u32, std::shared_ptr<const VeniceTexels>> textures;  // by address; bit 20 is the bank
 
     // With the host's graphics card the newest pixels can be there. Before rows (from the top, y2 exclusive) of a plane
-    // are read or written here: 0 and 1 the colour buffers, 2 depth, 3 stencil, 4 the samples.
+    // are read or written here (the numbers are VeniceGpu's):
     void host(unsigned plane, int y1, int y2, bool write) const {
         if (!gpu) return;
         for (int c = y1 / kChunk; c * kChunk < y2; ++c) gpu->host(plane, static_cast<unsigned>(c), write);
@@ -339,7 +340,10 @@ private:
     int window_x_ = 0, window_y_ = 0, window_w_ = 0, window_h_ = 0;
     u32 window_id_ = 0;
     int x1_ = 0, y1_ = 0, x2_ = 0, y2_ = 0;  // where may be drawn, from the window's lower left; ends exclusive
-    std::array<std::vector<u32>*, 2> targets_{};
+    std::array<std::vector<u32>*, VeniceGpu::kColors> targets_{};
+    u32 target_set_ = 0;  // the same as bits, and whose they are
+    const VenicePlanes* target_planes_ = nullptr;
+    unsigned number_of(const std::vector<u32>& color) const { return static_cast<unsigned>(&color - planes_->color.data()); }
     unsigned target_count_ = 0;
     bool indexed() const { return planes_->indexed[window_id_ & 0xFF]; }
     bool textured() const { return texture_.on && !indexed() && !texture_.images.empty(); }
@@ -429,9 +433,12 @@ private:
     std::array<std::vector<float>, 10> maps_{};  // in the order of GL's names, from I_TO_I to A_TO_A
     std::size_t map_ = 0, map_at_ = 0;
     std::array<float, 2> zoom_{1, 1};
+    bool everywhere_ = false;  // draws whoever owns the pixel (IRIS GL's fullscrn)
+    bool owns(std::size_t pixel) const { return everywhere_ || planes_->window[pixel] == (window_id_ & 0xFF); }
     unsigned samples_ = 0;  // that the planes have to a pixel
     unsigned window_samples_ = 0;  // that the window has
     u32 read_buffer_ = 0x404;
+    bool stereo_ = false;  // the window has buffers for the right eye
     Image image_;  // being drawn
     u32 waiting_words_ = 0;
     std::vector<u32> pixels_;

@@ -25,6 +25,7 @@ struct Batch {
     int tx0, ty0, ntx, nty;  // its tiles of 8 x 8 pixels
     uint items, big_words;   // items, and words of them with large ones
     uint sample_room;        // samples that a pixel has room for
+    uint colours;            // colour buffers in use, from the first: 2, or 4 with those of the right eye
 };
 
 // Flags of a State

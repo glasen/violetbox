@@ -91,14 +91,14 @@ VeniceGl::Vec factor(u32 which, const VeniceGl::Vec& s, const VeniceGl::Vec& d, 
 }  // namespace
 
 VenicePlanes::VenicePlanes()
-    : color{std::vector<u32>(kWidth * kHeight), std::vector<u32>(kWidth * kHeight)},
-      depth(kWidth * kHeight, 1.0f), stencil(kWidth * kHeight), owned_(kWidth * kHeight) {
+    : depth(kWidth * kHeight, 1.0f), stencil(kWidth * kHeight), owned_(kWidth * kHeight) {
+    for (auto& c : color) c.resize(kWidth * kHeight);
     window = owned_;
 }
 
 VenicePlanes::VenicePlanes(VenicePlanes& windows)
-    : color{std::vector<u32>(kWidth * kHeight), std::vector<u32>(kWidth * kHeight)},
-      depth(kWidth * kHeight, 1.0f), stencil(kWidth * kHeight), window(windows.window) {
+    : depth(kWidth * kHeight, 1.0f), stencil(kWidth * kHeight), window(windows.window) {
+    for (auto& c : color) c.resize(kWidth * kHeight);
     indexed.fill(true);
 }
 
@@ -137,24 +137,19 @@ void VeniceGl::limits_changed() {
     }
 }
 
-void VeniceGl::target_changed() {
-    const unsigned front = planes_->shown[window_id_ & 0xFF] & 1;
+void VeniceGl::target_changed() {  // (often called, seldom with something new)
+    // The constants from 0x400: front left, front right, back left, back right, front, back, left, right, all. Without stereo there are only left ones.
+    static constexpr std::array<u8, 9> kWhich{1, 4, 2, 8, 5, 10, 3, 12, 15};  // a bit each for front left, back left, front right, back right
+    u32 set = 0;
+    if (iris_.on) set = iris_draws() ? iris_.buffers : 0;
+    else if (s_.draw_buffer - 0x400 < kWhich.size()) {
+        set = kWhich[s_.draw_buffer - 0x400] & (stereo_ ? 15u : 3u);
+        if (planes_->shown[window_id_ & 0xFF] & 1) set = (set & 5) << 1 | (set >> 1 & 5);  // what is shown is the front
+    }
+    if (set == target_set_ && planes_ == target_planes_) return;
+    target_set_ = set, target_planes_ = planes_;
     target_count_ = 0;
-    if (iris_.on) {
-        if (!iris_draws()) return;
-        for (unsigned i = 0; i < 2; ++i) if (iris_.buffers >> i & 1) targets_[target_count_++] = &planes_->color[i];
-        return;
-    }
-    switch (s_.draw_buffer) {
-        case 0: break;
-        case 0x400: case 0x402: case 0x404: case 0x406: targets_[target_count_++] = &planes_->color[front]; break;
-        case 0x408: case 0x407:
-            targets_[0] = &planes_->color[0];
-            targets_[1] = &planes_->color[1];
-            target_count_ = 2;
-            break;
-        default: targets_[target_count_++] = &planes_->color[front ^ 1]; break;
-    }
+    for (unsigned i = 0; i < targets_.size(); ++i) if (set >> i & 1) targets_[target_count_++] = &planes_->color[i];
 }
 
 VeniceGl::Matrix& VeniceGl::matrix() { return matrices_[std::clamp(s_.matrix_mode, 1u, 4u) - 1].back(); }
@@ -1101,7 +1096,7 @@ void VeniceGl::fragment(int x, int y, float z, const float* given, float distanc
         return;
     }
     const std::size_t at = static_cast<std::size_t>(VenicePlanes::kHeight - 1 - (window_y_ + y)) * VenicePlanes::kWidth + static_cast<std::size_t>(window_x_ + x);
-    if (planes_->window[at] != (window_id_ & 0xFF)) return;
+    if (!owns(at)) return;
     Vec c{given[0], given[1], given[2], given[3]};
     if (s_.fog) {
         float k = 1;
@@ -1263,7 +1258,7 @@ void VeniceGl::clear(u32 mask) {
         const std::size_t row = static_cast<std::size_t>(VenicePlanes::kHeight - 1 - (window_y_ + y)) * VenicePlanes::kWidth + static_cast<std::size_t>(window_x_);
         for (int x = x1_; x < x2_; ++x) {
             const std::size_t at = row + static_cast<std::size_t>(x);
-            if (planes_->window[at] != (window_id_ & 0xFF)) continue;
+            if (!owns(at)) continue;
             if (samples_) for (VeniceSample& sample : samples_of(at)) {
                 if (mask & 0x4000) sample.color = (sample.color & ~writable) | (color & writable);
                 if ((mask & 0x100) && s_.depth_write) sample.depth = s_.clear_depth;
@@ -1641,6 +1636,7 @@ bool VeniceGl::command(u32 cmd, std::span<const u32> w) {
         }
         case 0x12B:  // the start of a program: about its visual
             s_.draw_buffer = read_buffer_ = at(3) ? 0x405 : 0x404;  // double buffered?
+            stereo_ = at(4) != 0;
             sample_window(at(5));
             break;
         case 0x09A: {  // glTagSampleBufferSGIX: all depths to the farthest, whatever the depth settings are

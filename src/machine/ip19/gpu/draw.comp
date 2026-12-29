@@ -8,7 +8,7 @@
 #extension GL_GOOGLE_include_directive : require
 #include "common.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
-layout(std430, binding = 4) buffer Colours { uint colour[]; };  // both buffers, one after the other
+layout(std430, binding = 4) buffer Colours { uint colour[]; };  // all buffers, one after the other
 layout(std430, binding = 5) buffer Depths { float depth[]; };
 layout(std430, binding = 6) buffer Stencils { uint stencil[]; };
 layout(std430, binding = 7) readonly buffer Windows { uint window[]; };
@@ -21,7 +21,7 @@ uint fl;
 uint n;
 
 // What the pixel holds
-uint pixel[2];
+uint pixel[4];
 float pixel_depth;
 uint pixel_stencil;
 uint first_sample;  // of the pixel, in `samples`
@@ -258,7 +258,7 @@ void resolve() {
         sum += uvec4(c & 0xFF, c >> 8 & 0xFF, c >> 16 & 0xFF, c >> 24);
     }
     sum /= count;
-    for (uint t = 0; t < 2; ++t)
+    for (uint t = 0; t < 4; ++t)
         if ((unresolved >> (8 + t) & 1) != 0) pixel[t] = sum.x | sum.y << 8 | sum.z << 16 | sum.w << 24;
     pixel_depth = uintBitsToFloat(samples[first_sample + 1]), pixel_stencil = samples[first_sample + 2];
     unresolved = 0;
@@ -405,7 +405,7 @@ void draw_item(ivec2 p) {
         default: {
             uint which = uint(item[n].at[1]);
             if ((which & 1) != 0)
-                for (uint t = 0; t < 2; ++t)
+                for (uint t = 0; t < 4; ++t)
                     if ((st[s].targets >> t & 1) != 0) pixel[t] = (pixel[t] & ~st[s].mask) | (uint(item[n].at[0]) & st[s].mask);
             if ((which & 2) != 0) pixel_depth = item[n].z[0];
             if ((which & 4) != 0) pixel_stencil = ((pixel_stencil & ~st[s].st_write) | (uint(item[n].at[2]) & st[s].st_write)) & 0xFF;
@@ -429,7 +429,7 @@ void draw_item(ivec2 p) {
         write_samples(f.c, z, f.e, f.cover);
         return;
     }
-    for (uint t = 0; t < 2; ++t)
+    for (uint t = 0; t < 4; ++t)
         if ((st[s].targets >> t & 1) != 0) pixel[t] = mixed(f.c, pixel[t]);
 }
 
@@ -439,8 +439,9 @@ void main() {
     if (words == 0) return;
     const uint kPlane = kWidth * kHeight;
     uint at = uint(p.y) * kWidth + uint(p.x);
-    pixel[0] = colour[at], pixel[1] = colour[kPlane + at], pixel_depth = depth[at], pixel_stencil = stencil[at];
-    uint first = pixel[0], second = pixel[1], old_stencil = pixel_stencil;
+    for (uint t = 0; t < 4; ++t) pixel[t] = t < batch.colours ? colour[t * kPlane + at] : 0;
+    pixel_depth = depth[at], pixel_stencil = stencil[at];
+    uint old[4] = pixel, old_stencil = pixel_stencil;
     float old_depth = pixel_depth;
     first_sample = at * batch.sample_room * kSampleWords;
     for (; words != 0; words &= words - 1) {
@@ -451,8 +452,8 @@ void main() {
         }
     }
     resolve();
-    if (pixel[0] != first) colour[at] = pixel[0];
-    if (pixel[1] != second) colour[kPlane + at] = pixel[1];
+    for (uint t = 0; t < 4; ++t)
+        if (pixel[t] != old[t]) colour[t * kPlane + at] = pixel[t];
     if (pixel_depth != old_depth) depth[at] = pixel_depth;
     if (pixel_stencil != old_stencil) stencil[at] = pixel_stencil;
 }

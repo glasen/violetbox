@@ -32,7 +32,8 @@ struct VeniceTexels;
 
 class VeniceGpu {
 public:
-    static constexpr unsigned kChunkRows = 16, kChunks = gpu::kHeight / kChunkRows, kPlanes = 5;
+    static constexpr unsigned kChunkRows = 16, kChunks = gpu::kHeight / kChunkRows;
+    static constexpr unsigned kColors = 4, kDepths = 4, kStencils = 5, kSamplesAt = 6, kPlanes = 7;  // the numbers of the planes; the colour buffers come first
 
     // Null, with the reason in `error`, if there is no card that can do it or this program was built without Vulkan.
     static std::unique_ptr<VeniceGpu> create(VenicePlanes& planes, std::string& error);
@@ -89,6 +90,7 @@ private:
     u32 count_ = 0, states_ = 0, spans_ = 0;
     int x0_ = 0, x1_ = 0, y0_ = 0, y1_ = 0;
     double work_ = 0;
+    bool right_eye_ = false;  // something is drawn for it
     std::array<u32, 2 * gpu::kItemWords> large_{};
     std::vector<std::pair<unsigned, unsigned>> up_;
     std::vector<std::pair<const VeniceTexels*, u32>> textures_up_;

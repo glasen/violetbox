@@ -11,6 +11,8 @@
 
 namespace sg::ip19 {
 
+static constexpr u32 kDepthBit = 1u << VeniceGpu::kDepths, kStencilBit = 1u << VeniceGpu::kStencils;
+
 void VenicePlanes::windows_changing(int y1, int y2) {
     for (int c = y1 / kChunk; c * kChunk < y2; ++c) {
         if (gpu) gpu->windows_changing(static_cast<unsigned>(c));
@@ -37,6 +39,7 @@ void VenicePlanes::show() const {
 }
 
 VeniceGpu* VeniceGl::card() {
+    if (everywhere_) return nullptr;  // (rare, and seldom much)
     if (planes_->gpu && planes_->gpu->failed()) {
         SG_LOG(Error, "venice", "the graphics card (%s) stopped answering: drawing on the processor from here on", planes_->gpu->device().c_str());
         planes_->gpu.reset();
@@ -46,14 +49,13 @@ VeniceGpu* VeniceGl::card() {
 
 // What a fragment can need or change
 u32 VeniceGl::card_planes() const {
-    if (samples_) return card_state_.targets | 4 | 8 | 16;
-    return card_state_.targets | (s_.depth_test ? 4u : 0) | (s_.stencil_test ? 8u : 0);
+    if (samples_) return card_state_.targets | kDepthBit | kStencilBit | 1u << VeniceGpu::kSamplesAt;
+    return card_state_.targets | (s_.depth_test ? kDepthBit : 0) | (s_.stencil_test ? kStencilBit : 0);
 }
 
 bool VeniceGl::card_state(VeniceGpu& gpu) {
     target_changed();
-    u32 targets = 0;
-    for (unsigned t = 0; t < target_count_; ++t) targets |= targets_[t] == &planes_->color[1] ? 2u : 1u;
+    const u32 targets = target_set_;
     if (!card_stale_ && targets == card_state_.targets && indexed() == ((card_state_.flags & gpu::kIndex) != 0) && card_forgotten_ == gpu.forgotten())
         return card_usable_;
     gpu::State o{};
@@ -181,7 +183,7 @@ bool VeniceGl::card_clear(u32 mask, u32 color) {
     const u32 which = (mask & 0x4000 ? 1u : 0) | ((mask & 0x100) && s_.depth_write ? 2u : 0) | (mask & 0x400 ? 4u : 0);
     t.at[0] = static_cast<int>(color), t.at[1] = static_cast<int>(which), t.at[2] = static_cast<int>(s_.clear_stencil);
     t.z[0] = s_.clear_depth;
-    const u32 planes = samples_ ? kFragments : (which & 1 ? card_state_.targets : 0) | (which & 2 ? 4u : 0) | (which & 4 ? 8u : 0);
+    const u32 planes = samples_ ? kFragments : (which & 1 ? card_state_.targets : 0) | (which & 2 ? kDepthBit : 0) | (which & 4 ? kStencilBit : 0);
     return card_add(t, x1_, y1_, x2_, y2_, planes, static_cast<double>(std::max(0, x2_ - x1_)) * std::max(0, y2_ - y1_));
 }
 
@@ -190,10 +192,10 @@ void VeniceGl::to_host(int y1, int y2, bool stencil) {
     y1 = std::max(y1, y1_), y2 = std::min(y2, y2_);
     if (y1 >= y2) return;
     const int top = VenicePlanes::kHeight - (window_y_ + y2), bottom = VenicePlanes::kHeight - (window_y_ + y1);
-    for (unsigned t = 0; t < target_count_; ++t) planes_->host(targets_[t] == &planes_->color[1], top, bottom, true);
-    if (samples_) planes_->host(4, top, bottom, true);
-    if (s_.depth_test || samples_) planes_->host(2, top, bottom, true);
-    if (s_.stencil_test || stencil || samples_) planes_->host(3, top, bottom, true);
+    for (unsigned t = 0; t < target_count_; ++t) planes_->host(number_of(*targets_[t]), top, bottom, true);
+    if (samples_) planes_->host(VeniceGpu::kSamplesAt, top, bottom, true);
+    if (s_.depth_test || samples_) planes_->host(VeniceGpu::kDepths, top, bottom, true);
+    if (s_.stencil_test || stencil || samples_) planes_->host(VeniceGpu::kStencils, top, bottom, true);
 }
 
 bool VeniceGl::spans_begin() {
