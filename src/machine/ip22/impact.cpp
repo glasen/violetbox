@@ -64,6 +64,13 @@ using pp1::logic_op;
 
 int half(u32 v) { return static_cast<s16>(v & 0xFFFF); }  // a signed 16-bit field
 
+// Bytes as the words they arrive in, the last one filled up with zeros.
+std::vector<u32> be_words(const std::vector<u8>& bytes) {
+    std::vector<u32> words((bytes.size() + 3) / 4);
+    for (std::size_t i = 0; i < bytes.size(); ++i) words[i / 4] |= u32{bytes[i]} << (24 - 8 * (i % 4));
+    return words;
+}
+
 bool pixel_type_ci(u32 pp1) { return ((pp1 >> 8) & 7) >= 4; }  // PP1FILLMODE pixel types 4-7
 
 }  // namespace
@@ -614,8 +621,7 @@ SG_NOINLINE void Impact::fifo_push(FifoPort& port, u32 word) {
 // (raster register lists, images, bitmaps).
 void Impact::pixel_data(FifoPort& port, const std::vector<u8>& bytes) {
     fifo_->drain();
-    std::vector<u32> words((bytes.size() + 3) / 4);
-    for (std::size_t i = 0; i < bytes.size(); ++i) words[i / 4] |= u32{bytes[i]} << (24 - 8 * (i % 4));
+    std::vector<u32> words = be_words(bytes);
     if (eram_in_) {
         eram_in_->insert(eram_in_->end(), words.begin(), words.end());
         return;
@@ -634,8 +640,7 @@ void Impact::pixel_data(FifoPort& port, const std::vector<u8>& bytes) {
         if (gl_.wants_image() && (formatter_ & 0xC0)) {
             std::vector<u8> b = bytes;
             format_bytes(b);
-            std::fill(words.begin(), words.end(), 0);
-            for (std::size_t i = 0; i < b.size(); ++i) words[i / 4] |= u32{b[i]} << (24 - 8 * (i % 4));
+            words = be_words(b);
         }
         gl_pixels_.insert(gl_pixels_.end(), words.begin(), words.end());
         if (gl_pixels_.size() >= gl_.pixel_words_needed()) {
@@ -1777,7 +1782,10 @@ void Impact::dma_run(u32 word) {
             }
             if (gl_.wants_pixel_data()) {  // an image for the GE (glDrawPixels by DMA)
                 format_bytes(bytes);
-                for (std::size_t k = 0; k + 3 < bytes.size(); k += 4) gl_pixels_.push_back(be_value(&bytes[k], 4));
+                // Each line fills whole words: a row of three-byte pixels
+                // may end within one.
+                const std::vector<u32> words = be_words(bytes);
+                gl_pixels_.insert(gl_pixels_.end(), words.begin(), words.end());
                 if (gl_pixels_.size() >= gl_.pixel_words_needed()) {
                     gl_.pixel_data(gl_pixels_.data(), static_cast<unsigned>(gl_pixels_.size()));
                     gl_pixels_.clear();

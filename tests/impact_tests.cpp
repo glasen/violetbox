@@ -1200,6 +1200,37 @@ TEST(impact_gl_draw_pixels_through_the_pipeline) {
     CHECK_EQ(gl_pixel(t, 33, 32), 0xCCBBAAu);
 }
 
+// An image by DMA whose rows end within a word: one pixel of three bytes a
+// row, each row filling a whole word.
+TEST(impact_gl_image_dma_rows_fill_whole_words) {
+    Rig t;
+    std::vector<u8> ram(1u << 20);
+    Bus bus;
+    bus.map_ram(0, ram.size(), ram.data());
+    t.board.set_bus(&bus);
+    gl_context(t, 0x1000, true);
+    gl_rgb24(t);
+    tok(t, 0x038, {fbits(0), fbits(0), fbits(0), fbits(1)});  // raster position: the window's centre (32, 32)
+    tok(t, 0x07F, {1, 2});
+    t.w(kFifo, 0x80000000u | 8);
+    t.w(kFifo, 0x159), t.w(kFifo, 0xC00070);  // XFRMODE: RGB bytes, red first
+    tok(t, 0x0CD, {1, 2, 20, 0xD88, 0, 2, 5, 0, 0, 1, 0, 0x30001});  // the rectangle: 1 x 3
+    store_be<u32>(&ram[0x10000], 0x20);  // pool 1's page 0 -> frame 0x20
+    const u8 rows[3][3] = {{0x11, 0x22, 0x33}, {0x44, 0x55, 0x66}, {0x77, 0x88, 0x99}};
+    for (unsigned r = 0; r < 3; ++r) std::copy(rows[r], rows[r] + 3, &ram[0x20000 + 0x102 * r]);
+    dma_reg(t, 0x22, 0), dma_reg(t, 0x23, 0x10000);
+    dma_reg(t, 0x00, 0x80000000);
+    dma_reg(t, 0x04, 0x102);  // stride
+    dma_reg(t, 0x05, 0), dma_reg(t, 0x06, 0);
+    dma_reg(t, 0x07, 3);  // three lines
+    dma_reg(t, 0x08, 3);  // of three bytes
+    tok(t, 0x08D, {1, 0, 0, 3, 0, 1, 0x49C0, 0});  // SEND_PIXELS: three rows of a word, drawn
+    dma_reg(t, 0x0B, 0x3);
+    CHECK_EQ(gl_pixel(t, 32, 32), 0x332211u);
+    CHECK_EQ(gl_pixel(t, 32, 33), 0x665544u);
+    CHECK_EQ(gl_pixel(t, 32, 34), 0x998877u);
+}
+
 // A display list: a jump from the FIFO runs segments from host memory
 // through the display-list page table; a segment's link (a push of a
 // return segment and a jump to a called one; a return) runs after its
