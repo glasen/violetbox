@@ -124,8 +124,8 @@ TEST(settings_round_trip_and_validation) {
     CHECK(!app::set_option(s, "console", "d", error));
     CHECK(s.quick_scsi_scan);  // the default
     CHECK(app::set_option(s, "quick_scsi_scan", "0", error));
-    CHECK(!s.graphics_gpu && !s.gpu_draws());  // the default
-    CHECK(app::set_option(s, "graphics_gpu", "1", error));
+    CHECK(s.graphics_gpu);  // the default
+    CHECK(app::set_option(s, "graphics_gpu", "0", error));
     CHECK(app::set_option(s, "share", "/some folder/x", error));
     CHECK(app::set_option(s, "share_read_only", "1", error));
     CHECK(!app::set_option(s, "ram_mb", "100", error));  // not a multiple of 16
@@ -150,7 +150,7 @@ TEST(settings_round_trip_and_validation) {
     CHECK_STR(loaded.wheel_keys, std::string("arrows"));
     CHECK_STR(loaded.console, std::string("serial"));
     CHECK(!loaded.quick_scsi_scan);
-    CHECK(loaded.gpu_draws());
+    CHECK(!loaded.graphics_gpu);
     CHECK_STR(loaded.share, std::string("/some folder/x"));
     CHECK(loaded.share_read_only);
     const auto config = loaded.indy_config();
@@ -332,11 +332,11 @@ TEST(settings_onyx_describes_its_own_machine) {
     CHECK(app::parse_options({"--machine", "onyx"}, o, error));
     CHECK_EQ(o.settings.ram_mb, 128u);
     CHECK_STR(o.settings.graphics_board, std::string("re2"));
-    CHECK(!o.settings.graphics_gpu && o.settings.onyx_config().graphics_gpu);  // the host's graphics card draws, unless told otherwise
+    CHECK(o.settings.onyx_config().graphics_gpu);  // the host's graphics card draws, unless told otherwise
     const std::string path = temp_path("sg_settings_gpu_test.ini");
     app::Settings loaded;
     CHECK(app::save_settings(path, o.settings, error) && app::load_settings(path, loaded, error));
-    CHECK(!loaded.graphics_gpu);  // (nothing chosen stays so)
+    CHECK(loaded.graphics_gpu);
     // One processor, or several.
     CHECK_EQ(o.settings.onyx_config().processors, 1u);
     CHECK(app::parse_options({"--machine", "onyx", "--cpu", "4x"}, o, error));
@@ -353,7 +353,7 @@ TEST(settings_onyx_describes_its_own_machine) {
     CHECK(app::parse_options({"--machine", "onyx", "--graphics", "re2,cpu"}, o, error));
     CHECK(!o.settings.onyx_config().graphics_gpu);
     CHECK(app::save_settings(path, o.settings, error) && app::load_settings(path, loaded, error));
-    CHECK(loaded.graphics_gpu && !loaded.gpu_draws());
+    CHECK(!loaded.graphics_gpu);
     std::remove(path.c_str());
 }
 
@@ -477,12 +477,12 @@ TEST(options_describe_a_machine) {
     CHECK(!o.machine_given);
     CHECK(parse({"--log", "info"}, o));  // the messages only: nothing to power on
     CHECK(!o.machine_given && o.foreground);
-    CHECK(parse({"--machine", "indigo2-impact", "--cpu", "r4400sc-2mb@250", "--graphics", "high-impact,gpu", "--roms", "some/roms"}, o));
+    CHECK(parse({"--machine", "indigo2-impact", "--cpu", "r4400sc-2mb@250", "--graphics", "high-impact,cpu", "--roms", "some/roms"}, o));
     CHECK(o.machine_given && !o.headless);
     CHECK_STR(o.settings.cpu, std::string("r4400sc-2mb"));
     CHECK_EQ(o.settings.cpu_mhz, 250.0);
     CHECK_STR(o.settings.graphics_board, std::string("high-impact"));
-    CHECK(o.settings.gpu_draws());
+    CHECK(!o.settings.graphics_gpu);
     CHECK_STR(o.settings.prom_dir, std::string("some/roms"));
     // What is left out comes from the machine.
     CHECK(parse({"--machine", "indigo2-r10000", "--ram", "128"}, o));

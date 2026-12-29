@@ -267,7 +267,7 @@ ip22::IndyConfig Settings::indy_config() const {
     c.graphics = graphics;
     if (const GraphicsModel* g = find_graphics_model(graphics_board)) c.graphics_board = g->board.value_or(c.graphics_board);
     c.graphics_revision = graphics_rev;
-    c.graphics_gpu = gpu_draws();
+    c.graphics_gpu = graphics_gpu;
     c.test_device = test_device;
     c.test_run_config = test_run_config;
     c.disk_image = disk;
@@ -280,7 +280,7 @@ ip22::IndyConfig Settings::indy_config() const {
 ip19::Config Settings::onyx_config() const {
     ip19::Config c;
     c.graphics = graphics;
-    c.graphics_gpu = gpu_draws();
+    c.graphics_gpu = graphics_gpu;
     c.processors = processors;
     c.dip_switches = 4;
     if (!disk.empty()) c.drives.push_back({0, 1, ScsiDisk::Kind::Disk, disk});
@@ -401,11 +401,7 @@ bool set_option(Settings& s, const std::string& key, const std::string& v, std::
         else ok = parse_number(v, n) && n >= 0 && n <= 7 && n == static_cast<int>(n) &&
                   (s.graphics_rev = static_cast<int>(n), true);
     }
-    else if (key == "graphics_gpu") {
-        bool on = false;
-        ok = parse_bool(v, on);
-        if (ok) s.graphics_gpu = on;
-    }
+    else if (key == "graphics_gpu") ok = parse_bool(v, s.graphics_gpu);
     else if (key == "console") ok = (v.empty() || v == "graphics" || v == "serial") && (s.console = v, true);
     else if (key == "mac") {
         std::array<u8, 6> mac{};
@@ -508,7 +504,7 @@ bool save_settings(const std::string& path, const Settings& s, std::string& erro
           << "\ngraphics_rev=" << (s.graphics_rev >= 0 ? std::to_string(s.graphics_rev) : "")
           << "\nconsole=" << s.console << "\nmac=" << (s.mac ? mac_text(*s.mac) : "") << "\nnet=" << s.net << "\n";
         if (s.processors != 1) f << "processors=" << s.processors << "\n";
-        if (s.graphics_gpu) f << "graphics_gpu=" << *s.graphics_gpu << "\n";
+        f << "graphics_gpu=" << s.graphics_gpu << "\n";
         for (const auto& fw : s.forwards) f << "hostfwd=" << forward_text(fw) << "\n";
         if (!s.net_install.empty()) f << "net_install=" << s.net_install << "\n";
         if (!s.share.empty()) f << "share=" << s.share << "\n";
