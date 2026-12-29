@@ -88,6 +88,16 @@ Machine::Machine(const Config& config)
           asked_ = (asked_ + 1) % processors();
           controller_timer_.schedule_in(static_cast<u64>(kCpuHz / 10));
       }),
+      // The port to the controller interrupts for each character that came or went; the kernel takes one at a time.
+      uart_timer_(scheduler_, [this] {
+          for (auto& p : cpus_) {
+              if (!(p->enables & kIleUart) || (!p->sent && p->rx.empty())) continue;
+              p->sent = false;
+              p->uart_pending = true;
+              lines_of(*p);
+              run_uart();
+          }
+      }),
       serial_timer_(scheduler_, [this] {
           if (feed_serial(duarts_[kConsoleDuart], 1)) serial_timer_.schedule_in(static_cast<u64>(kCpuHz / 1000));
       }),
@@ -287,7 +297,7 @@ void Machine::Cpu::reset() {
     compare_timer.cancel();
     pending = {};
     cel = group_mask = enables = 0;
-    compare_pending = uart_pending = false;
+    compare_pending = uart_pending = sent = false;
     regs.clear();
     rx.clear();
     std::fill(bus_tags.begin(), bus_tags.end(), 0);
@@ -689,13 +699,20 @@ void Machine::cc_write(u32 reg, u64 v) {
             return;
         case kSendInt: send_interrupt(static_cast<u32>(v)); return;
         case kUartStatus: return;
-        case kUartData: uart_to_controller(static_cast<u8>(v)); return;
+        case kUartData:
+            uart_to_controller(static_cast<u8>(v));
+            p.sent = true;
+            run_uart();
+            return;
         case kIp0: p.pending[0] = v; break;
         case kIp1: p.pending[1] = v; break;
         case kCel: p.cel = v & 0x7F; break;
         case kCipl0: p.pending[(v >> 6) & 1] &= ~(u64{1} << (v & 63)); break;
         case kGroupMask: p.group_mask = v & 0xFFFF; return;
-        case kIle: p.enables = v & 0x1F; break;
+        case kIle:
+            p.enables = v & 0x1F;
+            if ((v & kIleUart) && !p.rx.empty()) run_uart();
+            break;
         case kCipl124:
             if (v & kIleCompare) p.compare_pending = false;
             if (v & kIleUart) p.uart_pending = false;
@@ -751,9 +768,12 @@ void Machine::to_cc_uart(const std::string& s) {
     for (auto& p : cpus_) {  // all hear it; the kernel reads only one's
         p->rx.insert(p->rx.end(), s.begin(), s.end());
         if (p->rx.size() > 256 && p->number) p->rx.clear();
-        p->uart_pending = true;
-        lines_of(*p);
     }
+    run_uart();
+}
+
+void Machine::run_uart() {
+    if (!uart_timer_.active()) uart_timer_.schedule_in(static_cast<u64>(kCpuHz / 1000));  // (about 9600 baud)
 }
 
 void Machine::uart_to_controller(u8 b) {
@@ -787,14 +807,25 @@ void Machine::controller_command() {
     }
     if (command_[0] != 'G' || command_.size() < 3) return;
     std::string answer = "R" + command_.substr(1, 2);
-    char s[32] = "";
     switch (command_[2]) {
-        case 'D': std::snprintf(s, sizeof s, "%04X", config_.dip_switches); break;
-        case 'S': std::snprintf(s, sizeof s, "S00001"); break;
-        case 'P': std::snprintf(s, sizeof s, "E"); break;
+        case 'C': answer += "N"; break;  // commands come without their lengths
+        case 'D': {
+            char s[8];
+            std::snprintf(s, sizeof s, "%04X", config_.dip_switches);
+            answer += s;
+            break;
+        }
+        case 'E':
+            // Six voltages, temperature, two fans (a deskside has one), fan control, firmware; since power-on
+            // the highest and lowest temperature and fan speeds; then the firmware's own counters.
+            answer += "48.0;12.0;5.0;1.6;-5.2;-12.0;25.0;1200;0;128;2.02;25.0;25.0;1200;1200;0;0;0;0;0;0;0;0;0;0;0";
+            break;
+        case 'L': break;  // no events
+        case 'P': answer += "E"; break;  // the small panel
+        case 'S': answer += "S00001"; break;
         default: trace("system controller: unknown request", static_cast<u8>(command_[2]), 1, 0, false); break;
     }
-    to_cc_uart(answer + s + std::string(1, '\0'));
+    to_cc_uart(answer + std::string(1, '\0'));
 }
 
 // ---- IO4 ------------------------------------------------------------------

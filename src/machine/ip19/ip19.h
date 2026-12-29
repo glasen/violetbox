@@ -176,6 +176,7 @@ private:
         std::array<u64, 2> pending{};  // interrupt levels 0-63, 64-127
         u32 cel = 0, group_mask = 0, enables = 0;
         bool compare_pending = false, uart_pending = false;
+        bool sent = false;  // a character to the system controller, and no interrupt for it yet
         std::map<u32, u64> regs;  // registers that only hold a value
         std::array<u8, 0x800> earom{};
         std::vector<u64> bus_tags;
@@ -232,6 +233,7 @@ private:
     void set_epc_source(u32 bit, bool level);
     void epc_changed(u32 before);
     void uart_to_controller(u8 byte);
+    void run_uart();
     void controller_command();
     void to_cc_uart(const std::string& s);
     void trace(const char* what, u64 where, unsigned size, u64 value, bool write);
@@ -261,7 +263,7 @@ private:
     // CPU board
     u64 rtc_start_ = 0;  // the bus clock counter starts at a reset; the PROM checks that
     std::array<std::array<u64, 256>, 16> cfg_{};
-    Timer controller_timer_, serial_timer_, rtc_timer_;
+    Timer controller_timer_, uart_timer_, serial_timer_, rtc_timer_;
 
     // System controller, at the other end of the processors' ports
     unsigned asked_ = 0;  // the processor last asked to be the boot master
