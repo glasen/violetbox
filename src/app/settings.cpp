@@ -131,7 +131,7 @@ const Platform& platform_of(const Settings& s) {
 }
 
 std::vector<unsigned> Platform::ram_sizes() const {
-    if (!board) return {ip19::Machine::kRamBytes >> 20};
+    if (!board) return {128, 256};
     std::vector<unsigned> sizes;
     for (unsigned mb = 16; mb <= 1024; mb += 16)
         if (ip22::ram_size_fits(mb, *board)) sizes.push_back(mb);
@@ -282,6 +282,7 @@ ip19::Config Settings::onyx_config() const {
     c.graphics = graphics;
     c.graphics_gpu = graphics_gpu;
     c.processors = processors;
+    c.ram_mb = ram_mb;
     c.dip_switches = 4;
     if (!disk.empty()) c.drives.push_back({0, 1, ScsiDisk::Kind::Disk, disk});
     c.cdrom_drive = true;

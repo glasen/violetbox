@@ -41,6 +41,7 @@ struct Config {
     // about on the serial console, waiting for an answer.
     u16 dip_switches = 0;
     unsigned processors = 1;  // 1, 2 or 4, all on one board
+    unsigned ram_mb = 128;    // or 256: one or two banks of 64 MiB in each leaf of the memory board
     // Several processors: each on its own thread of the host, always or while
     // two or more have work. Otherwise they take turns on one, which is
     // cheaper for idle ones and repeats exactly.
@@ -69,7 +70,6 @@ class Machine final : public sg::Machine {
 public:
     static constexpr double kCpuHz = 150e6;
     static constexpr u32 kBusHz = 47619048;  // Everest bus and real-time counter
-    static constexpr u32 kRamBytes = 128u << 20;
     static constexpr unsigned kMaxProcessors = 4;
     // How many cycles a processor runs at a time, and so how far it gets ahead
     // of the others (100 us), whether they take turns on one thread or have

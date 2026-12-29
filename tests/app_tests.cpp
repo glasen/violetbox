@@ -205,7 +205,7 @@ TEST(settings_platform_limits_processor_clock_and_memory) {
     CHECK_STR(offered(onyx), std::string("r4400sc 150"));
     CHECK_EQ(onyx.graphics.size(), 1u);
     CHECK(onyx.takes("re2"));
-    CHECK(onyx.ram_sizes() == std::vector<unsigned>{128});
+    CHECK((onyx.ram_sizes() == std::vector<unsigned>{128, 256}));
     for (const app::Platform& p : app::platforms()) CHECK(app::find_cpu_model(p.cpu)->fits(p));
     CHECK_EQ(indy.ram_sizes().back(), 256u);
     CHECK_EQ(teal.ram_sizes().back(), 384u);
@@ -317,6 +317,10 @@ TEST(settings_onyx_describes_its_own_machine) {
     CHECK_EQ(config.cdroms.size(), 1u);
     CHECK_EQ(config.console, 'g');
     CHECK_EQ(config.dip_switches, 4);  // the PROM asks no questions
+    CHECK_EQ(config.ram_mb, 128u);
+    s.ram_mb = 256;
+    CHECK(app::check_hardware(s, false, error));
+    CHECK_EQ(s.onyx_config().ram_mb, 256u);
     s.ram_mb = 64;
     CHECK(!app::check_hardware(s, false, error));
     CHECK(error.find("it takes 128") != std::string::npos);

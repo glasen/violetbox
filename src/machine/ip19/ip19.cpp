@@ -76,7 +76,7 @@ mips::R4000::Options cpu_options(bool several) {
 }  // namespace
 
 Machine::Machine(const Config& config)
-    : config_(config), ram_(kRamBytes), nvram_(config.nvram),
+    : config_(config), ram_(std::size_t{config.ram_mb} << 20), nvram_(config.nvram),
       local_(*this, "ip19-local", &Machine::local_read, &Machine::local_write),
       small_(*this, "io4-small-windows", &Machine::small_read, &Machine::small_write),
       large_(*this, "io4-large-windows", &Machine::large_read, &Machine::large_write),
@@ -104,12 +104,13 @@ Machine::Machine(const Config& config)
     if (config_.cpu_prom.size() != 0x20000) throw std::invalid_argument("the IP19 PROM must be 128 KiB");
     if (config_.processors != 1 && config_.processors != 2 && config_.processors != 4)
         throw std::invalid_argument("the Onyx has 1, 2 or 4 processors here");
+    if (config_.ram_mb != 128 && config_.ram_mb != 256) throw std::invalid_argument("the Onyx has 128 or 256 MiB here");
     for (unsigned i = 0; i < config_.processors; ++i) cpus_.push_back(std::make_unique<Cpu>(*this, i));
     nvram_.resize(4096);
     fix_large_window_code();
     skip_cache_fills();
     scheduler_.set_clock([this] { return now(); });
-    bus_.map_ram(0, kRamBytes, ram_.data());
+    bus_.map_ram(0, ram_.size(), ram_.data());
     bus_.map_ram(kProm, config_.cpu_prom.size(), config_.cpu_prom.data(), false);
     bus_.map_device(kLocal, kLocalSize, &local_);
     bus_.set_read_stall(kLocal, kLocalSize, kLocalReadCycles / 2);  // (that is for a word, a doubleword takes twice as long)
@@ -213,11 +214,11 @@ void Machine::describe_boards() {
     word(0x2C, kBusHz);
     for (auto& p : cpus_) p->earom = earom;
 
-    // Memory board: one bank of 64 MiB in each leaf, the others empty.
+    // Memory board: banks of 64 MiB in each leaf, the others empty.
     auto& mem = cfg_[kMemSlot];
     mem[0x01] = 2;
     for (unsigned leaf = 0; leaf < 2; ++leaf)
-        for (unsigned bank = 0; bank < 4; ++bank) mem[0x10 + leaf * 0x40 + bank * 4] = bank == 0 ? 1 : 7;
+        for (unsigned bank = 0; bank < 4; ++bank) mem[0x10 + leaf * 0x40 + bank * 4] = bank < config_.ram_mb / 128 ? 1 : 7;
     // CPU board: a bit for each processor, and 0x40 registers of its own.
     cfg_[kCpuSlot][0x00] = (1u << processors()) - 1;
     cfg_[kCpuSlot][0x01] = 1;
