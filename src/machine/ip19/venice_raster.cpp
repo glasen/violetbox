@@ -326,6 +326,8 @@ bool VeniceRaster::command(u32 cmd, std::span<const u32> w) {
         case 0x095:
             // Windows with two buffers: a move copies, a new clip clears, one after the other. (6.5 also sets bit 14 to copy, 5.3 does not.)
             if (n == 2 && w[0] == 7) buffer_ = w[1] >> 12 & 1;
+            // Where points and lines count from: the window, or for lines the screen
+            if (n == 2 && w[0] == 5) ctx_.x = high(w[1]), ctx_.y = low(w[1]);
             return true;
 
         // Boxes, spans, points, lines, arcs
@@ -351,11 +353,11 @@ bool VeniceRaster::command(u32 cmd, std::span<const u32> w) {
                 fill({high(w[i]), low(w[i]), high(w[i]) + s(i + 4), low(w[i]) + 1});
             return true;
         case 0x176: case 0x0A2:
-            for (const u32 p : w) paint(high(p), low(p));
+            for (const u32 p : w) paint(ctx_.x + high(p), ctx_.y + low(p));
             return true;
         case 0x1D6:
             if (n < 2) return false;
-            line(high(w[0]), low(w[0]), high(w[1]), low(w[1]));
+            line(ctx_.x + high(w[0]), ctx_.y + low(w[0]), ctx_.x + high(w[1]), ctx_.y + low(w[1]));
             return true;
         case 0x0D6:
             if (n < 2) return false;
@@ -370,7 +372,7 @@ bool VeniceRaster::command(u32 cmd, std::span<const u32> w) {
         case 0x050: case 0x13A: case 0x1D0: case 0x0D0: return true;
         case 0x1A4: case 0x1E4:
             if (n < 9) return false;
-            layout_ = {ctx_.x + s(0), ctx_.y + s(1), std::clamp(s(2), 1, 32), s(3), s(5) + 1, 32 / std::clamp(s(2), 1, 32), w[6], cmd == 0x1A4};
+            layout_ = {ctx_.x + s(0), ctx_.y + s(1), std::clamp(s(2), 1, 32), s(3), s(5), 32 / std::clamp(s(2), 1, 32), w[6], cmd == 0x1A4};
             sink_ = Sink::Text;
             return true;
         case 0x1E0:

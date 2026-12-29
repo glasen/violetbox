@@ -221,7 +221,7 @@ struct Board {
         send(0x002, {f(x1), f(y2), f(z)});
         send(0x007, {0});
     }
-    void send(u32 cmd, std::initializer_list<u32> words) {
+    void send(u32 cmd, const std::vector<u32>& words) {
         u32 at = cmd << 5;
         for (const u32 w : words) venice.fifo_write(at, w), at = 0;
         venice.fifo_write(0xFF << 5, 0);
@@ -383,6 +383,15 @@ TEST(ip19_venice_boxes_and_clipping) {
     CHECK(b.row(118, 210, 6) == Pixels({0, 5, 0, 5, 0, 0}));
 }
 
+TEST(ip19_venice_eight_points) {
+    Board b;
+    b.context(3, 0);
+    std::vector<u32> points;
+    for (u32 i = 0; i < 8; ++i) points.push_back((10 + 2 * i) << 16 | 10);  // in the window
+    b.send(0x0A2, points);
+    CHECK(b.row(109, 210, 17) == Pixels({0, 5, 0, 5, 0, 5, 0, 5, 0, 5, 0, 5, 0, 5, 0, 5, 0}));
+}
+
 TEST(ip19_venice_copies_and_images) {
     Board b;
     b.context(3, 0);
@@ -424,7 +433,7 @@ TEST(ip19_venice_text) {
     CHECK(b.row(103, 203, 5) == Pixels({0, 0, 5, 0, 0}));
     CHECK(b.row(103, 204, 5) == Pixels({0, 5, 5, 5, 0}));
     b.send(0x13A, {0x02461111});
-    b.send(0x1A4, {0, 10, 12, 1, 0, 2, 2, 0, 1});  // three cells of 12, two of them in the first word
+    b.send(0x1A4, {0, 10, 12, 1, 2, 3, 2, 1, 0});  // three cells of 12, two of them in the first word
     b.data({0x80080000, 0xC0000000});
     const auto line = b.row(100, 210, 37);
     for (u32 x = 0; x < 36; ++x) CHECK_EQ(line[x], x == 0 || x == 12 || x == 24 || x == 25 ? 5u : 9u);
