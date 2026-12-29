@@ -583,23 +583,25 @@ Texel texel_form(u32 format) {
 }
 
 // Calls visit(texel's number, the number of its first word, words to the next one of the texel).
+// The blocks stand in rows that are as wide as `strip`, one strip after the other.
 template <typename F>
-void each_texel(u32 width, u32 height, unsigned words, F&& visit) {
+void each_texel(u32 width, u32 height, u32 strip_width, unsigned words, F&& visit) {
     const u32 rows = (height + 1) / 2;
     for (u32 y = 0; y < height; ++y)
-        for (u32 x = 0; x < width; ++x) {  // in strips of 64 texels
-            const u32 strip = x & ~63u, across = (std::min(width - strip, 64u) + 1) / 2;
+        for (u32 x = 0; x < width; ++x) {
+            const u32 strip = x - x % strip_width, across = (std::min(width - strip, strip_width) + 1) / 2;
             visit(std::size_t{y} * width + x, (std::size_t{strip / 2} * rows + std::size_t{y / 2} * across + (x - strip) / 2) * 4 * words + (y & 1) * 2 + (x & 1), 4u);
         }
 }
 
 }  // namespace
 
+// What the board converted for the library: whole rows. The library cuts it into strips before it loads it.
 std::vector<u32> VeniceGl::texels_out(const VeniceTexels& image, u32 format) {
     const Texel form = texel_form(format);
     const u32 width = static_cast<u32>(image.width), height = static_cast<u32>(image.height * image.depth);
     std::vector<u32> out((std::size_t{(width + 1) / 2} * ((height + 1) / 2) * 4 * form.words + 1) / 2);
-    each_texel(width, height, form.words, [&](std::size_t texel, std::size_t at, unsigned step) {
+    each_texel(width, height, std::max(width, 1u), form.words, [&](std::size_t texel, std::size_t at, unsigned step) {
         const auto words = form.split(image.texels[texel]);
         for (unsigned i = 0; i < form.words; ++i, at += step) out[at / 2] |= (words[i] & 0xFFFF) << (at & 1 ? 0 : 16);
     });
@@ -614,7 +616,7 @@ void VeniceGl::texels_in() {
         auto image = std::make_shared<VeniceTexels>();
         image->width = static_cast<int>(width), image->height = static_cast<int>(height);
         image->texels.resize(std::size_t{width} * height);
-        each_texel(width, height, form.words, [&](std::size_t texel, std::size_t at, unsigned step) {
+        each_texel(width, height, 64 / form.words, form.words, [&](std::size_t texel, std::size_t at, unsigned step) {
             std::array<u32, 4> words{};
             at += first * 2;
             for (unsigned i = 0; i < form.words; ++i, at += step) if (at / 2 < loading_.size()) words[i] = loading_[at / 2] >> (at & 1 ? 0 : 16) & 0xFFFF;

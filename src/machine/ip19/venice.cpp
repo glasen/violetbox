@@ -20,6 +20,7 @@ constexpr u32 kVideo = 0x800000;  // in the large window: the video board's 16-b
 constexpr int kFirstPixel = 330;  // of a line, as the cursor counts (1280x1024 at 60 Hz)
 constexpr u32 kContextMark = 0x53474354;  // what a saved context begins with
 constexpr u32 kSwitchMark = 0x30A;  // the driver's first word when it takes a context off the board
+constexpr u32 kLoaderWords = 14;  // of the geometry engines
 constexpr u32 kDisplayChain = 4, kDisplayId = 0x01808057;
 // The board's ROM holds a table of programs for its engines and logic chips, which the IO4 PROM loads. Ours has only
 // empty ones, as nothing here runs them: mark, size, checksum, protocol, table's address in the IO4 PROM's memory.
@@ -34,13 +35,16 @@ void seal(std::vector<u8>& rom) {
 // A ROM of our own with nothing in it but a video format: enough for the IO4 PROM of IRIX 6.5.
 const std::vector<u8>& plain_rom() {
     static const std::vector<u8> rom = [] {
-        constexpr u32 kSize = 0x2000, kPrograms = 24, kAt = 0x81700000, kVideoFormat = 20, kFormat = 0x100, kOneWord = 0xC0;
+        constexpr u32 kSize = 0x2000, kPrograms = 24, kAt = 0x81700000, kVideoFormat = 20, kFormat = 0x100, kLength = 0xBC, kProgram = 0xC0;
         std::array<u32, kSize / 4> words{0x11EE, kSize, 0, 0xD};
         words[7] = kAt + 0x20;
         for (u32 i = 0; i < kPrograms; ++i) words[8 + i] = kAt + 0x80;  // a length of 0
-        // The programs for the geometry engines have one word: with none, the PROM pads them by a count it never set.
-        for (u32 i : {16u, 17u}) words[8 + i] = kAt + kOneWord;
-        words[kOneWord / 4] = 4;
+        // The program for the geometry engines is just its loader, after the number of its words. It has the length of SGI's,
+        // since that decides how long the commands are which bring the program.
+        words[8 + 14] = kAt + kProgram;
+        for (const u32 i : {16u, 17u}) words[8 + i] = kAt + kLength;  // the program's and its data's
+        words[kProgram / 4] = kLoaderWords << 24;  // (programs are little-endian)
+        words[kLength / 4] = 4 * (1 + kLoaderWords);
         words[8 + kVideoFormat] = kAt + kFormat;
         words[kFormat / 4 + 4] = VeniceRaster::kWidth;
         words[kFormat / 4 + 5] = VeniceRaster::kHeight;
@@ -66,7 +70,7 @@ void Venice::set_rom(std::vector<u8> rom) {
     raster_.arrow_first_pixel = kFirstPixel;  // (its video format has the blank start of a line, the plain one has not)
 }
 
-// The number of words of the commands that programs send; 0 for the others.
+// The number of words of each command; 0 where it is not known, or stands in the first word (1C0).
 static u32 words_wanted(u32 cmd) {
     if (cmd >= 0x00A && cmd <= 0x013) return 1;
     switch (cmd) {
@@ -96,14 +100,40 @@ static u32 words_wanted(u32 cmd) {
         case 0x138: return 26;
         case 0x12E: return 30;
         case 0x12F: case 0x16F: case 0x1AF: return 32;
+        // The driver's, and the X server's
+        case 0x039: case 0x03A: case 0x0C0: case 0x040: case 0x050: case 0x0D0: case 0x100: case 0x103: case 0x111: case 0x130: case 0x14D:
+        case 0x151: case 0x176: case 0x1B0: case 0x1CB: case 0x1D0: case 0x1FF: case 0x303: case 0x307: case 0x312: case 0x340: case 0x380:
+        case 0x38A: case 0x38B: case 0x399: case 0x3CA: case 0x3CB: case 0x3D2: return 1;
+        case 0x095: case 0x096: case 0x0D5: case 0x1D6: case 0x304: case 0x381: return 2;
+        case 0x318: case 0x342: case 0x382: case 0x3C2: case 0x3D9: return 3;
+        case 0x19D: return 4;
+        case 0x11F: return 6;
+        case 0x1E0: case 0x320: return 7;
+        case 0x022: case 0x163: return 8;
+        case 0x164: return 9;
+        case 0x166: return 12;
+        case 0x169: return 16;
+        case 0x12D: return 27;
+        case 0x06F: case 0x3AF: return 32;
+        // Rarer ones, from the libraries
+        case 0x049: case 0x0A2: case 0x10C: case 0x124: case 0x13A: case 0x14B: case 0x14F: case 0x17F: case 0x187: case 0x189: case 0x191: case 0x1CC:
+        case 0x1F3: return 1;
+        case 0x054: case 0x0D6: case 0x117: case 0x132: case 0x174: case 0x196: case 0x197: return 2;
+        case 0x15B: case 0x17E: case 0x1DB: case 0x1F4: return 3;
+        case 0x11D: case 0x15D: case 0x1DD: return 4;
+        case 0x0DF: return 6;
+        case 0x1A4: case 0x1E4: return 9;
+        case 0x1A5: return 10;
         // The IO4 PROM's, for its own screen
-        case 0x0CE: case 0x170: case 0x327: case 0x343: return 1;
+        case 0x0CE: case 0x170: case 0x343: return 1;
         case 0x017: case 0x185: case 0x301: return 2;
         case 0x302: return 3;
         case 0x01D: case 0x05D: case 0x308: return 4;
         case 0x1B7: return 5;
         case 0x306: return 6;
-        case 0x32B: return 32;  // part of a program: its address, how many words of it are used, and room for 30
+        // A program for the geometry engines: its loader, and a part: the address, how many words are used, and room for 16.
+        case 0x327: return 1 + kLoaderWords;
+        case 0x32B: return 18;
         default: return VeniceGl::iris_words(cmd);
     }
 }
@@ -255,6 +285,7 @@ void Venice::fifo_word(u32 at, u32 v) {
             words_.clear();
             cmd_ = v & 0x7FF;  // (with 0x400, its first word is how many follow)
             in_list_ = true;
+            if (!kWords[cmd_] && cmd_ != 0x1C0 && !(cmd_ & 0x400)) SG_LOG(Warn, "venice", "command %03X: its length is not known", cmd_);
             return;
         }
         words_.push_back(v);
@@ -311,12 +342,12 @@ void Venice::command_now(u32 cmd, const std::vector<u32>& words) {
     if ((cmd == 0x306 || raster_.text_screen()) && raster_.text_screen_command(cmd, words)) return;
     switch (cmd) {
         case 0x040:
-            if (words.size() == 3) {
-                if (const auto mark = fetch(params_[0x340], 2); mark[0] == kContextMark) {
+            if (!words.empty()) {
+                if (const auto mark = fetch(params_[0x100], 2); mark[0] == kContextMark) {
                     load_context(mark[1]);
                     break;
                 }
-                const auto data = fetch(params_[0x340], words[0]);
+                const auto data = fetch(params_[0x100], words[0]);
                 if (!contexts_[context_]->gl->data(data)) raster_.data(data);
                 if (!on_trace) break;
                 std::string s = "venice DMA";
@@ -338,9 +369,6 @@ void Venice::command_now(u32 cmd, const std::vector<u32>& words) {
             mail_.push_back({mail_target_, {0, 256, 8, 12}});  // the geometry engines are ready: pages of memory to give away, kinds of it, engines
             notify();
             break;
-        case 0x340:
-            if (words.size() == 3) params_[cmd] = words[2];
-            break;
         case 0x342:
             if (words.size() < 3) break;
             if (words[1] == 2) {
@@ -350,13 +378,14 @@ void Venice::command_now(u32 cmd, const std::vector<u32>& words) {
             mail_.push_back({words[0], {words[1], words[2]}});
             notify();
             break;
+        case 0x100:  // the address for a transfer
         case 0x3CA:  // the number of the context that the following is for
             params_[cmd] = words[0];
             break;
         case 0x3C2:
             if (words.size() == 3) params_[cmd] = words[1];
             break;
-        case 0x080: case 0x0C0: case 0x140: case 0x300: case kSwitchMark: break;  // the course of a transfer or a switch
+        case 0x080: case 0x0C0: case 0x140: case 0x300: case 0x340: case kSwitchMark: break;  // the course of a transfer or a switch
         case 0x382:
             if (words.size() == 3) contexts_[context_]->return_area = words[1];
             break;

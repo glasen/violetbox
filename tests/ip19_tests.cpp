@@ -615,8 +615,9 @@ TEST(ip19_venice_commands_as_words) {
     words({0x308, 5, 0, 0, 0});
     CHECK_EQ(b.reg(0x9000), 5u);
     words({0x7F7, 3, 0, 1, 0x306});  // microcode: how many words follow, then those, which are no commands
+    words({0x327, 1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14});  // the geometry engines' loader, and a part of a program
     words({0x32B, 0x1000, 1});
-    for (int i = 0; i < 30; ++i) words({0xDEADBEEF});
+    for (int i = 0; i < 16; ++i) words({0xDEADBEEF});
     words({0x306, 1, 0, 0, 0, 0, 0, 0x01D, 7, 255, 0, 0, 0x170, 7, 0x05D, 10, 20, 11, 21});
     words({0x017, 100, 50, 0x0CE, 0, 0x1B7, 0, 3, 2, 1, ~0u, 0x1C0, 1, 0x8000A000, 0x185, 9, 0});
     std::vector<u32> out;
@@ -680,8 +681,8 @@ TEST(ip19_venice_switches_contexts) {
     // Back to the first
     b.interrupts.clear();
     b.send(0x3CA, {1});
-    b.send(0x340, {0, 0, 0x61000});
-    b.send(0x040, {0x4000, 0, 0});
+    b.send(0x340, {~0u, 0x100, 0x61000});
+    b.send(0x040, {0x4000, 0x300, 0});
     CHECK_EQ(b.interrupts.size(), 1u);
     CHECK_EQ(b.word(Board::kMail), 10u);
     b.send(0x380, {0});
@@ -879,6 +880,39 @@ TEST(ip19_venice_gl_pixels) {
     CHECK_EQ(b.word(0x70010), 0u);
 }
 
+// Drawn twice at the same depth, the second is in front when its offset brings it nearer, by steps of the depth buffer or by a depth.
+TEST(ip19_venice_gl_polygon_offset) {
+    for (const auto& [bias, steps, seen] : {std::tuple{0.f, 1u, false}, {1.f, 1u, false}, {-1.f, 1u, true}, {-0.01f, 0u, true}}) {
+        Board b;
+        b.program();
+        b.send(0x071, {0xB71});
+        b.send(0x0BD, {Board::f(1), 0, 0, Board::f(1)});
+        b.quad(-1, -1, 1, 1, 0.5f);
+        b.send(0x071, {0x8037});
+        b.send(0x17E, {Board::f(bias), Board::f(bias), steps});
+        b.send(0x0BD, {0, Board::f(1), 0, Board::f(1)});
+        b.quad(-1, -1, 1, 1, 0.5f);
+        CHECK_EQ(b.pixel(5, 5), seen ? 0x00FF00u : 0xFF0000u);
+    }
+}
+
+// The fast clear puts every depth at the farthest and keeps the colours, also while depths are not written.
+TEST(ip19_venice_gl_tag_clear) {
+    Board b;
+    b.program();
+    b.send(0x071, {0xB71});
+    b.send(0x0BD, {Board::f(1), 0, 0, Board::f(1)});
+    b.quad(-1, -1, 1, 1, -0.5f);
+    b.send(0x1B1, {0});
+    b.send(0x1D2, {0});
+    b.send(0x09A, {7, 0, 0});
+    CHECK_EQ(b.pixel(5, 5), 0xFF0000u);
+    b.send(0x0BD, {0, Board::f(1), 0, Board::f(1)});
+    b.quad(-1, -1, 0, 0, 0.5f);
+    CHECK_EQ(b.pixel(5, 5), 0x00FF00u);
+    CHECK_EQ(b.pixel(50, 25), 0xFF0000u);
+}
+
 TEST(ip19_venice_gl_modes) {
     Board b;
     b.program();
@@ -1009,6 +1043,29 @@ TEST(ip19_venice_gl_texture) {
     b.send(0x126, {5, Board::f(1), Board::f(1), 5, 0x05, 0, 0, 0, 0x60, 0x100400 + 128, 8, 1});
     quad(1);
     CHECK_EQ(b.pixel(20, 16), 0x00FF00u);
+    // 64 by 4 texels of two words: strips 32 wide
+    b.send(0x166, {0x100000, 0x800, 3, 256, 64, 4, 7, 0, 0, 256, 0, 0});
+    for (const auto& [alpha_blue, green_red] : {std::pair{0xFF00FF00u, 0x00FF00FFu}, {0xFFFFFFFFu, 0u}})
+        for (unsigned i = 0; i < 4; ++i) {
+            b.venice.fifo_write(0x1C0 << 5, 32);
+            for (unsigned k = 0; k < 32; ++k) b.venice.fifo_write(0, k & 2 ? green_red : alpha_blue);
+            b.venice.fifo_write(0xFF << 5, 0);
+        }
+    b.send(0x126, {9, Board::f(1), Board::f(1), 4, 0x26, 0, 0, 0, 0x60, 0x100800, 8, 1});
+    quad(1);
+    CHECK_EQ(b.pixel(20, 16), 0xFF0000u);
+    CHECK_EQ(b.pixel(44, 16), 0x0000FFu);
+    // Converted only, for the program: blocks of two by two in rows over the whole width, here half of it white
+    load[2] = load[3] = 0, load[5] = 3, load[6] = 128, load[7] = 4, load[9] = 0x104, load[23] = 4, load[29] = load[30] = 0x8080808, load[35] = 512;
+    b.send(0x358, {0, 0x70000, 256});
+    variable(0x139, load);
+    for (unsigned i = 0; i < 16; ++i) {
+        b.venice.fifo_write(0x1C0 << 5, 32);
+        for (unsigned k = 0; k < 32; ++k) b.venice.fifo_write(0, i & 2 ? ~0u : 0xFF);
+        b.venice.fifo_write(0xFF << 5, 0);
+    }
+    for (const u32 i : {0u, 63u, 128u, 191u}) CHECK_EQ(b.word(0x70000 + i * 4), 0u);
+    for (const u32 i : {64u, 127u, 192u, 255u}) CHECK_EQ(b.word(0x70000 + i * 4), ~0u);
 }
 
 // IRIS GL: its own values for nearly everything
