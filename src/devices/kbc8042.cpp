@@ -2,6 +2,8 @@
 // Copyright (C) 2026 Andy Taylor
 #include "devices/kbc8042.h"
 
+#include <algorithm>
+
 #include "core/log.h"
 
 namespace sg {
@@ -300,10 +302,12 @@ void Kbc8042::mouse_motion(int dx, int dy, unsigned buttons, int dz) {
     buttons &= mouse_id_ == 4 ? 31 : 7;
     if (mouse_id_ < 3) dz = 0;
     do {
-        // Movement is a 9-bit two's complement count per packet; the wheel
-        // a 4-bit one (-8 to 7) here, as in Explorer mode.
-        const int px = dx < -256 ? -256 : dx > 255 ? 255 : dx;
-        const int py = dy < -256 ? -256 : dy > 255 ? 255 : dy;
+        // A packet holds a 9-bit count, but the PROMs lose track of packets
+        // with more than 127, and they and IRIX take the byte 0xAA (-86, 170)
+        // for a mouse just plugged in and reset it. The wheel has 4 bits (-8
+        // to 7) here, as in Explorer mode.
+        constexpr int kMost = 80;
+        const int px = std::clamp(dx, -kMost, kMost), py = std::clamp(dy, -kMost, kMost);
         const int pz = dz < -8 ? -8 : dz > 7 ? 7 : dz;
         dx -= px;
         dy -= py;

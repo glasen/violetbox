@@ -1336,17 +1336,20 @@ TEST(kbc_mouse_wheel_modes) {
 TEST(kbc_mouse_splits_large_movements_into_packets) {
     Kbc8042 k;
     to_mouse(k, 0xF4);
-    k.mouse_motion(-300, 600, 4);
+    k.mouse_motion(-386, 600, 4);
     std::vector<u8> b;
     while (k.read_status() & 0x01) b.push_back(k.read_data());
-    CHECK_EQ(b.size(), 9u);
+    CHECK_EQ(b.size(), 24u);
     int x = 0, y = 0;
     for (std::size_t i = 0; i + 2 < b.size(); i += 3) {
         CHECK_EQ(b[i] & 0x0Fu, 0x08u | 0x04u);
+        // What the PROMs check, and what looks like a new mouse to them and IRIX.
+        CHECK_EQ(b[i] & 0x30, (b[i + 1] & 0x80) >> 3 | (b[i + 2] & 0x80) >> 2);
+        CHECK(b[i + 1] != 0xAA && b[i + 2] != 0xAA);
         x += (b[i] & 0x10) ? static_cast<int>(b[i + 1]) - 256 : b[i + 1];
         y += (b[i] & 0x20) ? static_cast<int>(b[i + 2]) - 256 : b[i + 2];
     }
-    CHECK_EQ(x, -300);
+    CHECK_EQ(x, -386);
     CHECK_EQ(y, 600);
 }
 
