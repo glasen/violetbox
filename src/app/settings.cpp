@@ -273,9 +273,11 @@ ip22::IndyConfig Settings::indy_config() const {
     c.disk_image = disk;
     c.cdrom_images = cdroms;
     c.mac = mac;
-    c.console = console == "graphics" ? 'g' : console == "serial" ? 'd' : 0;
+    c.console = prom_console();
     return c;
 }
+
+char Settings::prom_console() const { return !graphics || console == "serial" ? 'd' : 'g'; }
 
 ip19::Board Settings::onyx_board() const {
     const CpuModel* model = find_cpu_model(cpu);
@@ -292,9 +294,7 @@ ip19::Config Settings::onyx_config() const {
     c.cdrom_drive = true;
     c.cdroms = cdroms;
     if (mac) c.mac = *mac;
-    // (With nothing chosen, a new NVRAM gets the console a graphics board makes sense with.)
-    c.console = !graphics || console == "serial" ? 'd' : console == "graphics" ? 'g' : 0;
-    c.graphical_if_new = graphics && console.empty();
+    c.console = prom_console();
     return c;
 }
 

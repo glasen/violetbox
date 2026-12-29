@@ -1317,6 +1317,7 @@ TEST(ip19_console_setting_goes_into_a_valid_nvram_only) {
     ip19::Machine m(c);
     CHECK_EQ(m.nvram_image()[2], 'g');  // blank: made as the PROM would, but with this console
     CHECK_EQ(m.nvram_image()[1], 10);
+    CHECK_EQ(m.nvram_image()[0xC6], 'Y');  // AutoLoad
     CHECK(ip19::Machine(empty_machine()).nvram_image() == std::vector<u8>(4096));  // not asked for: left to the PROM
     std::vector<u8> nvram(4096);
     nvram[0] = 0xA5, nvram[1] = 10, nvram[2] = 'd', nvram[0x31B] = 0x77;

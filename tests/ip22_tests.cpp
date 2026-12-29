@@ -399,14 +399,31 @@ TEST(ip22_nvram_console_setting) {
         CHECK_EQ(env[253], 0x11);  // the address is set too,
         CHECK_EQ(env[0], env_checksum(env));  // and the checksum still holds
     }
-    // A blank environment is left for the PROM to set up with its defaults.
+}
+
+// A new NVRAM gets values that start the installed system. Without a console asked for, and when it is damaged, it is left to the PROM.
+TEST(ip22_nvram_new) {
+    for (const u8 blank : {0x00, 0xFF})
+        for (const char console : {'g', 'd', '\0'}) {
+            IndyConfig c;
+            c.console = console;
+            Indy m{c};
+            m.load_nvram_image(std::vector<u8>(m.nvram_size(), blank));
+            m.reset();
+            const u8* env = &m.rtc().memory()[0x40];
+            CHECK_EQ(env[0] == env_checksum(env), console != 0);
+            CHECK_EQ(env[2], console ? static_cast<u8>(console) : blank);
+            CHECK_EQ(env[0xB2], console ? 'Y' : blank);  // AutoLoad
+            CHECK_EQ(env[250], 0x08);
+        }
     IndyConfig c;
-    c.console = 'd';
+    c.console = 'g';
     Indy m{c};
+    std::vector<u8> image(m.nvram_size());
+    image[0x40 + 5] = 1;
+    m.load_nvram_image(image);
     m.reset();
-    const u8* env = &m.rtc().memory()[0x40];
-    CHECK_EQ(env[2], 0);
-    CHECK(env[0] != env_checksum(env));
+    CHECK_EQ(m.rtc().memory()[0x40 + 2], 0);
 }
 
 TEST(ip22_second_scsi_port_unconnected) {

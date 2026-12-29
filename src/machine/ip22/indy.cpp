@@ -13,6 +13,7 @@
 #include <fstream>
 #include <iterator>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
 #include "core/log.h"
@@ -334,7 +335,25 @@ u8 Indy::nvram_checksum() {
 // The factory programs each machine's Ethernet address into NVRAM bytes
 // 250-255. The checksum covers them, and the console variable, so it is
 // brought up to date when the PROM's environment was valid to begin with.
+// A new NVRAM gets what the PROM would fill it with, with the wanted console
+// and the machine's address in the built-in network, so that the first start
+// is like every other.
 void Indy::apply_nvram_settings() {
+    const auto all = [this](u8 v) {
+        for (unsigned i = 0; i < kNvramEaddr; ++i) if (nvram_byte(i) != v) return false;
+        return true;
+    };
+    if (config_.console && (all(0) || all(0xFF))) {
+        static constexpr struct { u8 at; std::string_view value; } kDefaults[] = {
+            {0x74, "9600"}, {0x79, "0"}, {0x7A, "PST8PDT"},                               // dbaud, diskless, TimeZone
+            {0xB2, "Y"}, {0xB5, {"\x0A\0\2\x0F", 4}}, {0xE8, "80"}, {0xEC, "y"}, {0xEF, "y"},  // AutoLoad, netaddr, volume, sgilogo, autopower
+        };
+        for (unsigned i = 0; i < kNvramEaddr; ++i) set_nvram_byte(i, 0);
+        set_nvram_byte(kNvramVersion, config_.board == Board::Indigo2R10000 ? 9 : 8);
+        for (const auto& d : kDefaults)
+            for (unsigned i = 0; i < d.value.size(); ++i) set_nvram_byte(d.at + i, static_cast<u8>(d.value[i]));
+        set_nvram_byte(kNvramChecksum, nvram_checksum());
+    }
     static constexpr std::array<u8, 6> kDefaultMac = {0x08, 0x00, 0x69, 0x0C, 0x5E, 0x01};  // SGI OUI
     const bool valid = nvram_checksum() == nvram_byte(kNvramChecksum);
     std::array<u8, 6> nv{};

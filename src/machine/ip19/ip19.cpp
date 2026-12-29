@@ -8,6 +8,7 @@
 #include <cstring>
 #include <ctime>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
 #include "core/log.h"
@@ -588,26 +589,25 @@ u8 Machine::nvram_checksum() const {
 // list it has saved. Then the CPU PROM's checksum.
 void Machine::apply_nvram_settings() {
     const auto all = [this](u8 v) { return std::all_of(nvram_.begin(), nvram_.end(), [v](u8 b) { return b == v; }); };
-    const bool graphical = (config_.console == 'g' || config_.graphical_if_new) && (all(0) || all(0xFF));
-    if (graphical) {
+    if (config_.console && (all(0) || all(0xFF))) {
         // A new one: the PROM would fill it with its defaults, but with the
-        // console on the serial port. So these are the same but for that.
-        static constexpr struct { u16 at; const char* text; } kDefaults[] = {
+        // console on the serial port and stop in its menu. These are the
+        // same but for that and the address in the built-in network.
+        static constexpr struct { u16 at; std::string_view text; } kDefaults[] = {
             {0x004, "dksc(0,1,8)"}, {0x010, "dksc(0,1,0)"}, {0x01C, "sash"}, {0x024, "unix"}, {0x034, "sash"}, {0x03C, "unix"},
             {0x046, "unix"}, {0x052, "PST8PDT"}, {0x05A, "d"}, {0x074, "9600"}, {0x079, "multi(0)serial(0)"}, {0x08D, "0"},
             {0x08E, "PST8PDT"}, {0x096, "dksc(0,1,0)"}, {0x0A2, "sash"}, {0x0AA, "unix"}, {0x0B6, "PST8PDT"}, {0x0BE, "d"},
-            {0x0C6, "Ndks0d1s0"}, {0x0D7, "0"}, {0x111, "y"}, {0x316, "19200"},
+            {0x0C6, "Ydks0d1s0"}, {0x0D7, "0"}, {0x0DD, {"\x0A\0\2\x0F", 4}}, {0x111, "y"}, {0x316, "19200"},
         };
         std::fill(nvram_.begin(), nvram_.end(), u8{0});
         nvram_[0] = 0xA5;
         nvram_[kNvramVersion] = 10;
-        for (const auto& d : kDefaults) std::copy_n(d.text, std::strlen(d.text), nvram_.begin() + d.at);
+        for (const auto& d : kDefaults) std::copy(d.text.begin(), d.text.end(), nvram_.begin() + d.at);
         nvram_[kNvramChecksum] = nvram_checksum();
     }
-    const char console = config_.console ? config_.console : graphical ? 'g' : '\0';
     if (nvram_[kNvramVersion] < 10 || nvram_[kNvramChecksum] != nvram_checksum()) return;
-    if (console) {
-        nvram_[kNvramConsole] = static_cast<u8>(console);
+    if (config_.console) {
+        nvram_[kNvramConsole] = static_cast<u8>(config_.console);
         nvram_[kNvramConsole + 1] = 0;
         nvram_[kNvramNonstop] = '1';
         nvram_[kNvramNonstop + 1] = 0;

@@ -89,7 +89,8 @@ struct Settings {
     int graphics_rev = -1;  // its board revision, 0-7; -1 for the usual one
     bool graphics_gpu = true;  // drawing on the host's graphics card: IMPACT's GL, RealityEngine2
     // Where the PROM puts its console, written to NVRAM at power-on (see
-    // IndyConfig::console): "graphics", "serial", or empty to leave it.
+    // IndyConfig::console): "graphics", "serial", or empty: the screen, if
+    // there is a graphics board.
     std::string console;
     std::optional<std::array<u8, 6>> mac;
     std::string net = "user";  // user | tap:NAME | none
@@ -119,6 +120,7 @@ struct Settings {
     u32 test_run_config = 0;
 
     ip22::IndyConfig indy_config() const;
+    char prom_console() const;  // 'g' or 'd'
     ip19::Board onyx_board() const;  // the processor board it needs
     ip19::Config onyx_config() const;  // but for its ROMs
 };

@@ -61,9 +61,9 @@ struct IndyConfig {
     // use a default when the NVRAM has none (IRIX requires one).
     std::optional<std::array<u8, 6>> mac;
     // The PROM's console variable, written to NVRAM at power-on: 'g'
-    // (graphics) or 'd' (serial port 1); 0 leaves what the NVRAM has. Only
-    // an environment the PROM has already set up is changed: a blank or
-    // damaged one is left for the PROM to fill with its defaults.
+    // (graphics) or 'd' (serial port 1); 0 leaves what the NVRAM has. A new
+    // NVRAM gets a whole set of values with it, a damaged one is left for
+    // the PROM to fill with its defaults.
     char console = 0;
     // The bare-metal test device in GIO expansion slot 0 (see TestDevice),
     // and the run configuration it reports.
@@ -151,6 +151,7 @@ private:
     static constexpr unsigned kNvramBase = 0x40;   // NVRAM byte 0 within the DS1386
     static constexpr unsigned kNvramBytes = 256;
     static constexpr unsigned kNvramChecksum = 0;  // over every other byte
+    static constexpr unsigned kNvramVersion = 1;   // of the layout
     static constexpr unsigned kNvramConsole = 2;   // "g" or "d", 2 bytes
     static constexpr unsigned kNvramEaddr = 250;   // Ethernet address, 6 bytes
     u8 nvram_byte(unsigned offset);

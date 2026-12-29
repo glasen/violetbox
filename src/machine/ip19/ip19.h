@@ -62,8 +62,8 @@ struct Config {
     net::NetBackend* network = nullptr;  // null: no cable
     std::array<u8, 6> mac = {0x08, 0x00, 0x69, 0x06, 0x19, 0x01};
     // The PROM's console variable, written to a valid NVRAM at power-on: 'g' (graphics) or 'd' (serial port); 0 leaves it.
+    // A new NVRAM gets a whole set of values with it.
     char console = 0;
-    bool graphical_if_new = false;  // with 0: a blank NVRAM gets the graphics console
 };
 
 class Machine final : public sg::Machine {

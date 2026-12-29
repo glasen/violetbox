@@ -107,7 +107,7 @@ std::string help_text() {
            "                      needs is found by its contents\n"
            "                      (default: ./roms, else roms in the Violetbox folder)\n"
            "  --nvram FILE        the machine's settings memory, kept in this file\n"
-           "  --console WHERE     graphics or serial: where the PROM talks (default: as in the NVRAM)\n"
+           "  --console WHERE     graphics or serial: where the PROM talks (default: graphics, if there is a board)\n"
            "\n"
            "Drives and network\n"
            "  --disk FILE         hard disk image\n"

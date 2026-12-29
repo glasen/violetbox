@@ -231,7 +231,7 @@ what that machine can be fitted with and whether its PROM is there):
 | `--graphics xl8\|xl24\|xz\|elan\|extreme\|solid-impact\|high-impact\|high-impact-aa\|max-impact\|none` | the machine's own board is the default: the 24-bit Newport in the Indy and the teal Indigo², Maximum IMPACT with 4 MB of texture memory in the two IMPACT models. `high-impact-1mb` and `max-impact-1mb` have 1 MB of texture memory. The Onyx has `re2`. The Indy and the teal Indigo² also run with no board (the console is then on the first serial port). The 3D graphics of the IMPACT boards and of `re2` are drawn on this computer's graphics card (Vulkan 1.2), which textured programs need to run at full speed; a colour may differ by a step here and there from what the processor draws. `BOARD,cpu` leaves the drawing to the processor, which also draws where there is no suitable card |
 | `--roms DIR` | the folder with all ROM files, from which the one the machine needs is chosen (default `./roms`, else `roms` in the Violetbox folder) |
 | `--nvram FILE` | NVRAM (the DS1386, and on the Indigo² the serial EEPROM), loaded at start and saved whenever the guest changes it |
-| `--console graphics\|serial` | write the PROM's console setting to the NVRAM at power-on: the screen and keyboard, or serial port 1 (default: leave it as the NVRAM has it) |
+| `--console graphics\|serial` | write the PROM's console setting to the NVRAM at power-on: the screen and keyboard, or serial port 1 (default: the screen, if there is a graphics board) |
 | `--disk FILE` / `--cdrom FILE` | SCSI disk (ID 1) / CD-ROM (ID 4) image; repeat `--cdrom` for a set of discs |
 | `--net user\|tap:NAME\|none` | Ethernet through user-mode NAT (default), a TAP interface, or none |
 | `--mac ADDR` | Ethernet address stored in the NVRAM |
@@ -257,9 +257,7 @@ It needs these ROM files in the ROM folder, under any names:
   is used, which starts both systems; `--debug prom=3.14` takes another;
 - only for IO4 PROMs before version 4.00: the graphics board's ROM, IRIX 5.3's `GE10prom.u`.
 
-A new NVRAM starts with the graphical PROM's menu (`--console serial`: on the
-first serial port). Start the installed system there; `setenv AutoLoad Yes` in the command
-monitor makes that automatic. The Onyx has a key switch, not
+The Onyx has a key switch, not
 a power button: shut IRIX down (`init 0`, or *System > Shut Down System* on the desktop), and the machine
 goes off when it has finished. (A real one then waits in the PROM's menu for somebody to turn the key. To
 get to that menu, choose *Stop for Maintenance* while it starts.)
@@ -349,8 +347,8 @@ a second instead.
   a machine with graphics), the PROM and IRIX use the screen; set to `d`
   they use serial port 1 (View → Serial Port 1). Choose it in Settings →
   Machine → Console or with `--console`, which write it to the NVRAM at
-  power-on, or from the Command Monitor (`setenv console d`). A new NVRAM
-  takes the setting from its second power-on, once the PROM has set it up.
+  power-on. Unless told otherwise, the console is the screen, or
+  serial port 1 without a graphics board.
 
 ### Installing IRIX on a new disk
 
@@ -379,9 +377,6 @@ install IRIX anew for it. To add the Newport's to a system installed without gra
 *Install System Software* again with the board present, install
 `eoe1.sw.unix`, `eoe1.sw.gfx_lib` and `x_eoe.sw.Server`, and let it rebuild
 the kernel.
-
-With `--graphics none`, an NVRAM set to `console=g` disables autoboot; choose
-*Start System* from the menu, or start with `--console serial`.
 
 ### Sharing a folder with the guest
 
@@ -420,7 +415,7 @@ machine can reach it. The folder holds the contents of the CDs, one folder
 each (their `dist`, and `stand` from the Installation Tools), here
 `disc1/dist` and `disc1/stand`; the paths may be any.
 
-1. In the PROM's Command Monitor, set the address and label a new disk with
+1. In the PROM's Command Monitor, set the address (a new NVRAM has it already) and label a new disk with
    `fx` (`fx.64` on the R10000 Indigo², else `fx.ARCS`), then in it
    `repartition/rootdrive` and `label/sync`:
    ```

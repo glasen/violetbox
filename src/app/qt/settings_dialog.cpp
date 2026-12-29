@@ -107,11 +107,10 @@ QWidget* SettingsDialog::machine_page() {
     connect(graphics_gpu_, &QCheckBox::clicked, this, [this](bool on) { edit_.graphics_gpu = on; });
     form->addRow(QString(), graphics_gpu_);
     console_ = new QComboBox;
-    console_->addItem("As the NVRAM has it", "");
-    console_->addItem("Graphics screen and keyboard", "graphics");
+    console_->addItem("Screen and keyboard", "");
     console_->addItem("Serial port 1", "serial");
     console_->setToolTip("Where the PROM and the system show their console, written to the NVRAM at power-on.\n"
-                         "A new NVRAM takes it from the second power-on, once the PROM has set it up.");
+                         "Without a graphics board it is always serial port 1.");
     select(console_, str(edit_.console));
     form->addRow("Console", console_);
     prom_ = new QLabel;
