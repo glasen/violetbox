@@ -6,12 +6,14 @@
 // is then done here, on the registers and the memory, and the processor goes
 // on at the caller's return address.
 //
-// For now it talks over the serial console only. It needs no memory of its
+// It talks over the serial console, or with a graphics board over the screen
+// (see screen.h), the keyboard and the mouse. It needs no memory of its
 // own but the system parameter block (physical page 1): tables, settings and
 // what the calls return lie in the ROM.
 #pragma once
 
 #include <array>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -23,6 +25,7 @@
 #include "core/types.h"
 #include "cpu/r4000/r4000.h"
 #include "devices/scsi_disk.h"
+#include "firmware/screen.h"
 #include "firmware/volume.h"
 #include "mem/bus.h"
 
@@ -59,7 +62,9 @@ public:
         std::function<void(unsigned, u8)> write_nvram;
         std::function<void()> finish_nvram;  // after changes (its checksum)
         std::function<Time()> time;
-        std::function<void(u8)> put;             // the console
+        std::function<u64()> board_version;      // the graphics board's display_version(), if there is one
+        std::function<std::optional<std::pair<u8, bool>>()> key;  // a byte from the keyboard, or (true) the mouse
+        std::function<void(u8)> put;             // the serial console
         std::function<std::optional<u8>()> get;
         std::function<bool()> waiting;  // get() has something
         std::function<void()> power_on;  // sets the chips up as a PROM leaves them
@@ -77,9 +82,12 @@ public:
     bool pending() const { return task_ != Task::None; }
     // Does what can be done now. With pending() still true: ask again later.
     void service();
+    // The PROM's picture, while it is the one to show; else null: the board's.
+    Display* picture();
+    const Screen& screen() const { return screen_; }
 
 private:
-    enum class Task { None, Call, Autoboot, Monitor };
+    enum class Task { None, Call, Autoboot, Monitor, Menu };
     struct Open {
         enum class Kind { Console, Disk, File, Directory } kind = Kind::Console;
         ScsiDisk* disk = nullptr;
@@ -153,6 +161,19 @@ private:
 
     // The console
     void say(const std::string& text);
+    void read_keyboard();
+    void keyboard_byte(u8 code);
+    void mouse_byte(u8 value);
+    std::optional<u8> next_key();    // characters, and the keys of the menu
+    std::optional<u8> next_character();
+    bool character_waiting();
+    void take_screen();
+    void open_window();
+    // After power-on, with the settings that ask for it: the menu, or the monitor on the serial console.
+    void wait_for_user();
+    void enter_menu();
+    void draw_menu();
+    void choose(std::size_t item);
     void autoboot();
     void enter_monitor();
     void monitor_key(u8 c);
@@ -165,7 +186,17 @@ private:
     Host host_;
     Task task_ = Task::None;
     unsigned number_ = 0;
-    bool stay_in_monitor_ = false;  // over a restart
+    bool stay_ = false;  // over a restart: do not start the system
+    std::string notice_;  // for the menu, over a restart too
+    Screen screen_;
+    bool graphical_ = false;   // the console is the screen
+    bool window_ = false;      // which shows the text window
+    u64 board_version_ = 0;    // when the PROM took the screen
+    std::deque<u8> keys_;
+    bool shift_ = false, control_ = false, caps_ = false, extended_ = false;
+    std::vector<u8> packet_;   // from the mouse
+    bool button_ = false, clicked_ = false;
+    std::size_t chosen_ = 0;   // in the menu
     u64 autoboot_at_ = 0;
     u8 last_put_ = 0;
     u32 read_done_ = 0;  // of a console read that waits

@@ -343,7 +343,23 @@ void Indy::use_builtin_prom() {
     };
     h.get = [this] { return take_serial(1); };
     h.waiting = [this] { return serial_waiting(); };
-    h.power_on = [this] { mc_.map_banks_as_post(); };
+    if (gfx_) h.board_version = [this] { return gfx_->display_version(); };
+    h.key = [this]() -> std::optional<std::pair<u8, bool>> {
+        constexpr u8 kFull = 0x01, kFromMouse = 0x20;
+        const u8 status = ioc_.kbc().read_status();
+        if (!(status & kFull)) return std::nullopt;
+        return std::pair{ioc_.kbc().read_data(), (status & kFromMouse) != 0};
+    };
+    h.power_on = [this] {
+        mc_.map_banks_as_post();
+        Kbc8042& kbc = ioc_.kbc();
+        // Out of reset: the parallel port, keyboard and mouse, and ISDN; the light is green.
+        constexpr unsigned kIocReset = 0x1C;
+        ioc_.write(kIocReset, 0x1B);
+        kbc.reset();
+        kbc.write_command(0xD4), kbc.write_data(0xF4);  // the mouse reports
+        while (kbc.read_status() & 1) kbc.read_data();
+    };
     h.restart = [this] { reset_pending_ = true; };
     h.power_off = [this] { powered_off_ = true; };
     firmware_ = std::make_unique<firmware::Arcs>(cpu_, bus_, std::span<u8>(prom_.get(), kPromMaxSize), std::move(h));

@@ -277,7 +277,7 @@ ip22::IndyConfig Settings::indy_config() const {
     return c;
 }
 
-char Settings::prom_console() const { return !graphics || console == "serial" || builtin_prom() ? 'd' : 'g'; }
+char Settings::prom_console() const { return !graphics || console == "serial" ? 'd' : 'g'; }
 
 ip19::Board Settings::onyx_board() const {
     const CpuModel* model = find_cpu_model(cpu);

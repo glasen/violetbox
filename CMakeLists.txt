@@ -50,7 +50,9 @@ add_library(sg_emu STATIC
   src/core/command_queue.cpp
   src/core/worker_pool.cpp
   src/firmware/arcs.cpp
+  src/firmware/font.cpp
   src/firmware/program.cpp
+  src/firmware/screen.cpp
   src/firmware/volume.cpp
   src/jit/exec_buffer.cpp
   src/mem/bus.cpp

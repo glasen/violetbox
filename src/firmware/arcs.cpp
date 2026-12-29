@@ -45,6 +45,12 @@ constexpr u32 kRestartBlock = 0x1100, kSaveArea = 512;  // in the same page; pro
 constexpr u32 kPage = 4096, kStack = 0x10000;
 constexpr u32 kSector = 512;
 
+// Keys that are no characters
+enum Key : u8 { kUp = 0x80, kDown };
+constexpr Screen::Box kStopButton{140, 420, 440, 60};
+constexpr const char* kMenu[] = {"Start System", "Command Monitor", "Restart", "Switch Off"};
+constexpr Screen::Box menu_button(std::size_t n) { return {140, 280 + static_cast<int>(n) * 84, 440, 60}; }
+
 // ARCS component classes and types
 enum Class : u32 { kSystemClass, kProcessorClass, kCacheClass, kMemoryClass, kAdapterClass, kControllerClass, kPeripheralClass };
 enum Type : u32 {
@@ -97,6 +103,9 @@ void Arcs::reset() {
     files_[0]->type = files_[1]->type = kLinePeripheral;
     files_[1]->readable = false, files_[1]->writable = true;
     running_.clear();
+    keys_.clear();
+    packet_.clear();
+    shift_ = control_ = caps_ = extended_ = button_ = clicked_ = window_ = false;
     load_environment();
     write_components();
 }
@@ -123,20 +132,37 @@ void Arcs::service() {
             return;
         }
         case Task::Autoboot:
-            while (const auto c = host_.get()) {
+            while (const auto c = next_key()) {
                 if (*c != 0x1B) continue;
-                enter_monitor();
+                wait_for_user();
                 return;
             }
+            if (std::exchange(clicked_, false) && kStopButton.holds(screen_.pointer_x(), screen_.pointer_y())) return wait_for_user();
             if (cpu_.cycles() >= autoboot_at_) autoboot();
             return;
         case Task::Monitor:
             while (task_ == Task::Monitor) {
-                const auto c = host_.get();
+                const auto c = next_character();
                 if (!c) return;
                 monitor_key(*c);
             }
             return;
+        case Task::Menu: {
+            const auto c = next_key();
+            const std::size_t items = std::size(kMenu);
+            if (std::exchange(clicked_, false)) {
+                for (std::size_t n = 0; n < items; ++n)
+                    if (menu_button(n).holds(screen_.pointer_x(), screen_.pointer_y())) return choose(n);
+            }
+            if (!c) return;
+            if (*c >= '1' && *c < '1' + items) return choose(*c - std::size_t{'1'});
+            if (*c == '\r') return choose(chosen_);
+            if (*c == kUp || *c == kDown) {
+                chosen_ = (chosen_ + (*c == kUp ? items - 1 : 1)) % items;
+                draw_menu();
+            }
+            return;
+        }
     }
 }
 
@@ -238,8 +264,9 @@ void Arcs::write_components() {
     if (host_.scache_bytes) add(cpu, kCacheClass, kSecondaryCache, 0, cache(1, r4000 ? 16u << (config >> 22 & 3) : 32, host_.scache_bytes), "");
     add(cpu, kMemoryClass, kMemory, 0, host_.ram_bytes / kPage, "main");
     if (!host_.graphics.empty()) {
-        const u32 display = add(root, kControllerClass, kDisplayController, kOutput, 0, host_.graphics);
-        add(display, kPeripheralClass, kMonitorPeripheral, kOutput, 0, "");
+        const u32 screen = kOutput | (graphical_ ? u32{kConsoleOut} : 0);
+        const u32 display = add(root, kControllerClass, kDisplayController, screen, 0, host_.graphics);
+        add(display, kPeripheralClass, kMonitorPeripheral, screen, 0, "");
     }
     const u32 network = add(root, kControllerClass, kNetworkController, kInput | kOutput, 0, "ec0");
     add(network, kPeripheralClass, kNetworkPeripheral, kInput | kOutput, 0, "");
@@ -251,13 +278,14 @@ void Arcs::write_components() {
         add(drive, kPeripheralClass, kDiskPeripheral, flags, 0, "");
     }
     for (u32 port = 0; port < 2; ++port) {
-        const u32 flags = kInput | kOutput | (port ? 0 : kConsoleIn | kConsoleOut);
+        const u32 flags = kInput | kOutput | (port || graphical_ ? 0 : kConsoleIn | kConsoleOut);
         const u32 serial = add(root, kControllerClass, kSerialController, flags, port, "IP22 tty");
         add(serial, kPeripheralClass, kLinePeripheral, flags, 0, "");
     }
     add(root, kControllerClass, kAudioController, kOutput, 0x4010, "HAL2");
-    const u32 keyboard = add(root, kControllerClass, kKeyboardController, kInput, 0, "pckbd");
-    add(keyboard, kPeripheralClass, kKeyboardPeripheral, kInput, 0, "");
+    const u32 keys = kInput | (graphical_ ? u32{kConsoleIn} : 0);
+    const u32 keyboard = add(root, kControllerClass, kKeyboardController, keys, 0, "pckbd");
+    add(keyboard, kPeripheralClass, kKeyboardPeripheral, keys, 0, "");
     const u32 pointer = add(root, kControllerClass, kPointerController, kInput, 0, "pcms");
     add(pointer, kPeripheralClass, kPointerPeripheral, kInput, 0, "");
 }
@@ -355,9 +383,14 @@ void Arcs::load_environment() {
         if (name == "passwd_key" || name == "netpasswd_key" || name == "rbaud") continue;
         define(name, saved(s));
     }
-    define("console", "d");
-    define("ConsoleOut", "serial(0)");
-    define("ConsoleIn", "serial(0)");
+    const std::string* const console = environment("console");
+    graphical_ = host_.board_version && (!console || (*console)[0] != 'd');
+    define("console", graphical_ ? "g" : "d");
+    define("ConsoleOut", graphical_ ? "video()" : "serial(0)");
+    define("ConsoleIn", graphical_ ? "keyboard()" : "serial(0)");
+    // Programs would draw their own dialogs with the original PROM's data; so they write text.
+    if (graphical_) define("nogui", "y");
+    define("gfx", graphical_ ? "alive" : "");  // else IRIX writes to the serial port
     define("cpufreq", format("%u", static_cast<unsigned>(host_.cpu_hz / 1e6 + 0.5)));
     unsigned id = 1;
     for (const Drive& d : host_.drives)
@@ -441,6 +474,10 @@ bool Arcs::parse(const std::string& path, std::vector<std::pair<std::string, uns
 u32 Arcs::find_device(const std::string& path, Device& out) const {
     std::vector<std::pair<std::string, unsigned>> parts;
     if (!parse(path, parts, out.file)) return kNoDevice;
+    if (graphical_ && (parts[0].first == "video" || parts[0].first == "keyboard")) {
+        out.kind = Device::Kind::Console;
+        return out.file.empty() ? kOk : kInvalid;
+    }
     if (parts[0].first == "serial" || parts[0].first == "console" || parts[0].first == "tty") {
         if (parts[0].second != 0 && parts[0].first != "console") return kNoDevice;
         out.kind = Device::Kind::Console;
@@ -551,7 +588,7 @@ u32 Arcs::read(u32 fd, u32 buffer, u32 count, u32 result, bool& finished) {
     if (f->kind == Open::Kind::Directory) return kIsDirectory;
     if (f->kind == Open::Kind::Console) {
         while (read_done_ < count) {
-            const auto c = host_.get();
+            const auto c = next_character();
             if (!c) {
                 finished = false;
                 return kOk;
@@ -660,7 +697,7 @@ u32 Arcs::control(u32 fd, u32 command, u32 argument) {
         case kDisk | 13:  // the number of blocks
             if (f->kind != Open::Kind::Disk) return kInvalid;
             return put32(argument, static_cast<u32>(f->disk->host_size() / kSector)) ? kOk : kFault;
-        case kTerminal | 9: return kInvalid;  // is it a screen?
+        case kTerminal | 9: return put32(argument, f->kind == Open::Kind::Console && graphical_) ? kOk : kFault;  // is it a screen?
         case kTerminal | 10: return 0;        // the interrupt characters: there were none
         case kTerminal | 12: return f->kind == Open::Kind::Console ? kOk : kInvalid;
         default: return f->kind == Open::Kind::Console ? kOk : kInvalid;
@@ -789,12 +826,18 @@ bool Arcs::call(unsigned number) {
             u32 sum = 0;
             for (u32 i = 0; i < 3; ++i) put32(restart + i * 4, fields[i]), sum += fields[i];
             put32(restart + 32, 0u - sum - kSaveArea), put32(restart + 36, kSaveArea);
-            say("\nVioletbox built-in PROM, " + host_.system + "\n");
+            if (!graphical_) say("\nVioletbox built-in PROM, " + host_.system + "\n");
             const std::string* const automatic = environment("AutoLoad");
-            if (std::exchange(stay_in_monitor_, false) || !automatic || (*automatic)[0] != 'Y') {
-                enter_monitor();
+            if (std::exchange(stay_, false) || !automatic || (*automatic)[0] != 'Y') {
+                wait_for_user();
             } else {
-                say("Starting up the system... (press Esc for the command monitor)\n");
+                if (graphical_) {
+                    take_screen();
+                    screen_.text(140, 300, "Starting up the system...", 2, 0xFFFFFFFF);
+                    screen_.button(kStopButton, "Menu (Esc)", false);
+                } else {
+                    say("Starting up the system... (press Esc for the command monitor)\n");
+                }
                 autoboot_at_ = cpu_.cycles() + static_cast<u64>(2 * host_.cpu_hz);
                 task_ = Task::Autoboot;
             }
@@ -835,13 +878,15 @@ bool Arcs::call(unsigned number) {
             if (number == kInteractive) {
                 enter_monitor();
             } else {
-                say("\nThe system is down: the machine can be switched off (\"off\").\n");  // IRIX restarts to halt
-                stay_in_monitor_ = true;
+                // IRIX restarts to halt.
+                notice_ = "The system is down: the machine can be switched off.";
+                if (!graphical_) say("\n" + notice_ + "\n");
+                stay_ = true;
                 host_.restart();
             }
             return true;
         case kReboot:
-            stay_in_monitor_ = false;
+            stay_ = false;
             host_.restart();
             return true;
         case kPowerDown: host_.power_off(); return true;
@@ -909,7 +954,7 @@ bool Arcs::call(unsigned number) {
             const Open* const f = opened(a(0));
             if (!f || !f->readable) result = kBadFile;
             else if (f->kind == Open::Kind::Directory) result = kIsDirectory;
-            else if (f->kind == Open::Kind::Console) result = host_.waiting() ? kOk : kTryAgain;
+            else if (f->kind == Open::Kind::Console) result = character_waiting() ? kOk : kTryAgain;
             else result = f->position < (f->kind == Open::Kind::Disk ? f->size : f->file.size()) ? kOk : kTryAgain;
             break;
         }
@@ -958,10 +1003,123 @@ bool Arcs::call(unsigned number) {
 // ---- The console ----------------------------------------------------------
 
 void Arcs::say(const std::string& s) {
+    if (graphical_ && !window_) open_window();
+    const auto put = [this](u8 c) { graphical_ ? screen_.put(c) : host_.put(c); };
     for (char c : s) {
-        if (c == '\n' && last_put_ != '\r') host_.put('\r');
-        host_.put(static_cast<u8>(c));
+        if (c == '\n' && last_put_ != '\r') put('\r');
+        put(static_cast<u8>(c));
         last_put_ = static_cast<u8>(c);
+    }
+}
+
+// The keyboard's codes are the ones the controller translates to (set 1).
+void Arcs::keyboard_byte(u8 code) {
+    static constexpr char kPlain[] = "\0\x1B" "1234567890-=\b\tqwertyuiop[]\r\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
+    static constexpr char kShifted[] = "\0\x1B" "!@#$%^&*()_+\b\tQWERTYUIOP{}\r\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 ";
+    static constexpr char kPad[] = "789-456+1230.";  // from 47
+    if (code == 0xE0) {
+        extended_ = true;
+        return;
+    }
+    const bool extended = std::exchange(extended_, false), down = code < 0x80;
+    code &= 0x7F;
+    if (code == 0x2A || code == 0x36) {
+        if (!extended) shift_ = down;
+    } else if (code == 0x1D) {
+        control_ = down;
+    } else if (!down) {
+        return;
+    } else if (code == 0x3A) {
+        caps_ = !caps_;
+    } else if (extended) {
+        if (code == 0x48 || code == 0x50) keys_.push_back(code == 0x48 ? kUp : kDown);
+        if (code == 0x1C || code == 0x35) keys_.push_back(code == 0x1C ? '\r' : '/');
+    } else if (code >= 0x47 && code < 0x47 + sizeof kPad - 1) {
+        keys_.push_back(static_cast<u8>(kPad[code - 0x47]));
+    } else if (code < sizeof kPlain - 1 && kPlain[code]) {
+        const bool letter = kPlain[code] >= 'a' && kPlain[code] <= 'z';
+        const char c = (letter ? shift_ != caps_ : shift_) ? kShifted[code] : kPlain[code];
+        keys_.push_back(static_cast<u8>(control_ && c >= '@' ? c & 0x1F : c));
+    }
+}
+
+void Arcs::mouse_byte(u8 value) {
+    if (packet_.empty() && !(value & 8)) return;  // not the first of three
+    packet_.push_back(value);
+    if (packet_.size() < 3) return;
+    const u8 first = packet_[0];
+    screen_.move_pointer(packet_[1] - (first & 0x10 ? 256 : 0), packet_[2] - (first & 0x20 ? 256 : 0));
+    const bool down = first & 1;
+    if (down && !button_) clicked_ = true;
+    button_ = down;
+    packet_.clear();
+}
+
+void Arcs::read_keyboard() {
+    while (const auto k = host_.key()) k->second ? mouse_byte(k->first) : keyboard_byte(k->first);
+}
+
+std::optional<u8> Arcs::next_key() {
+    if (!graphical_) return host_.get();
+    read_keyboard();
+    if (keys_.empty()) return std::nullopt;
+    const u8 k = keys_.front();
+    keys_.pop_front();
+    return k;
+}
+
+std::optional<u8> Arcs::next_character() {
+    if (!graphical_) return host_.get();
+    return character_waiting() ? next_key() : std::nullopt;
+}
+
+bool Arcs::character_waiting() {
+    if (!graphical_) return host_.waiting();
+    read_keyboard();
+    while (!keys_.empty() && keys_.front() >= 0x80) keys_.pop_front();
+    return !keys_.empty();
+}
+
+// ---- The screen -----------------------------------------------------------
+
+Display* Arcs::picture() { return graphical_ && host_.board_version() == board_version_ ? &screen_ : nullptr; }
+
+void Arcs::take_screen() {
+    board_version_ = host_.board_version();
+    window_ = false;
+    screen_.clear("Violetbox", format("Built-in PROM    %s, %u MHz, %u MB", host_.system.c_str(), static_cast<unsigned>(host_.cpu_hz / 1e6 + 0.5), host_.ram_bytes >> 20));
+    screen_.show_pointer(true);
+}
+
+void Arcs::open_window() {
+    take_screen();
+    screen_.show_pointer(false);
+    screen_.open_window();
+    window_ = true;
+}
+
+void Arcs::wait_for_user() { graphical_ ? enter_menu() : enter_monitor(); }
+
+void Arcs::enter_menu() {
+    task_ = Task::Menu;
+    chosen_ = 0;
+    clicked_ = false;
+    take_screen();
+    screen_.text(140, 280 + static_cast<int>(std::size(kMenu)) * 84 + 20, std::exchange(notice_, {}), 1, 0xFFFFFFFF);
+    draw_menu();
+}
+
+void Arcs::draw_menu() {
+    for (std::size_t n = 0; n < std::size(kMenu); ++n) screen_.button(menu_button(n), format("%u  %s", static_cast<unsigned>(n + 1), kMenu[n]), n == chosen_);
+}
+
+void Arcs::choose(std::size_t item) {
+    task_ = Task::None;
+    switch (item) {
+        case 0: autoboot(); break;
+        case 1: enter_monitor(); break;
+        case 2: stay_ = true, host_.restart(); break;
+        default: host_.power_off(); break;
     }
 }
 
@@ -1032,6 +1190,7 @@ void Arcs::command(const std::string& line) {
     if (name == "help" || name == "?") {
         say("  auto                  start the system\n"
             "  boot [-f FILE] [ARGS] start a program, such as dksc(0,1,8)sash\n"
+            "  exit                  back to the menu (on the screen)\n"
             "  hinv                  the hardware\n"
             "  init                  restart the PROM\n"
             "  ls PATH               a directory, such as dksc(0,1,0)/\n"
@@ -1052,10 +1211,12 @@ void Arcs::command(const std::string& line) {
         else if (file.find('(') == std::string::npos) file = *environment(file[0] == '/' ? "OSLoadPartition" : "SystemPartition") + file;
         words.insert(words.begin(), file);
         if (const u32 error = run(words)) say("Cannot start " + file + ": " + explain(error) + "\n");
+    } else if (name == "exit" && graphical_) {
+        enter_menu();
     } else if (name == "hinv") {
         show_hardware();
     } else if (name == "init") {
-        stay_in_monitor_ = true;
+        stay_ = true;
         task_ = Task::None;
         host_.restart();
     } else if (name == "ls" && words.size() == 1) {

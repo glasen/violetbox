@@ -80,7 +80,7 @@ public:
     // Loads a raw big-endian PROM image (as dumped from the machine).
     bool load_prom(const std::string& path, std::string& error);
     void load_prom_image(const u8* data, std::size_t size);
-    // The built-in PROM instead of an image (see firmware/arcs.h); the Indy only, on the serial console.
+    // The built-in PROM instead of an image (see firmware/arcs.h); the Indy only.
     void use_builtin_prom();
 
     void reset() override;
@@ -136,7 +136,11 @@ public:
     // Wd33c93::set_quick_selection_timeout).
     void set_quick_scsi_scan(bool quick) override { hpc3_.set_quick_scsi_scan(quick); }
     Mc& mc() { return mc_; }
-    GfxBoard* graphics() override { return gfx_.get(); }
+    // The board's picture, or the built-in PROM's before a system has started the board.
+    Display* graphics() override {
+        Display* const prom = firmware_ && gfx_ ? firmware_->picture() : nullptr;
+        return prom ? prom : gfx_.get();
+    }
     // The PS/2 mouse, which counts up as positive.
     void mouse_motion(int right, int up, unsigned buttons, int wheel = 0) override {
         ioc_.kbc().mouse_motion(right, up, buttons, wheel);

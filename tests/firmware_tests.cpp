@@ -10,6 +10,7 @@
 
 #include "firmware/program.h"
 #include "firmware/volume.h"
+#include "firmware/screen.h"
 #include "machine/ip22/indy.h"
 #include "mips_asm.h"
 #include "test.h"
@@ -235,11 +236,11 @@ struct TestIndy {
     std::string path = (std::filesystem::temp_directory_path() / ("sg_firmware_test" + std::to_string(std::random_device{}()) + ".img")).string();
     std::unique_ptr<ip22::Indy> indy;
     std::string out;
-    explicit TestIndy(unsigned ram_mb = 32) {
+    explicit TestIndy(unsigned ram_mb = 32, bool graphics = false) {
         const Bytes image = disk();
         std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(image.data()), static_cast<std::streamsize>(image.size()));
         ip22::IndyConfig c;
-        c.graphics = false, c.ram_mb = ram_mb, c.cpu_hz = 100e6, c.disk_image = path, c.console = 'd';
+        c.graphics = graphics, c.ram_mb = ram_mb, c.cpu_hz = 100e6, c.disk_image = path, c.console = graphics ? 'g' : 'd';
         indy = std::make_unique<ip22::Indy>(c);
         indy->use_builtin_prom();
         indy->rtc().power_on();
@@ -270,6 +271,49 @@ struct TestIndy {
         for (char c : s) indy->serial_input(1, static_cast<u8>(c));
     }
     std::string seen;
+
+    // The PROM's screen while it is shown, else null.
+    const Screen* screen() { return dynamic_cast<const Screen*>(indy->graphics()); }
+    // Runs until a line of the screen's text window holds `text`.
+    bool shows(const std::string& text) {
+        std::string all;
+        for (int i = 0; i < 1500; ++i) {
+            indy->run(200000);
+            all.clear();
+            if (const Screen* s = screen())
+                for (int l = 0; l < Screen::kLines; ++l, all += '\n')
+                    for (int c = 0; c < Screen::kColumns; ++c) all += s->character(c, l);
+            if (all.find(text) != std::string::npos) return true;
+        }
+        std::fprintf(stderr, "  the screen does not show \"%s\", but:\n%s\n", text.c_str(), all.c_str());
+        return false;
+    }
+    // Presses keys: characters, by the codes the keyboard sends (set 2).
+    void press(const std::string& s) {
+        static constexpr char kKeys[] = "\x1B" "1234567890abcdefghijklmnopqrstuvwxyz -,\r";
+        static constexpr u8 kCodes[] = {0x76, 0x16, 0x1E, 0x26, 0x25, 0x2E, 0x36, 0x3D, 0x3E, 0x46, 0x45, 0x1C, 0x32, 0x21,
+                                        0x23, 0x24, 0x2B, 0x34, 0x33, 0x43, 0x3B, 0x42, 0x4B, 0x3A, 0x31, 0x44, 0x4D, 0x15,
+                                        0x2D, 0x1B, 0x2C, 0x3C, 0x2A, 0x1D, 0x22, 0x35, 0x1A, 0x29, 0x4E, 0x41, 0x5A};
+        for (char c : s) {
+            const bool shifted = c == '(' || c == ')' || (c >= 'A' && c <= 'Z');
+            const char key = c == '(' ? '9' : c == ')' ? '0' : shifted ? static_cast<char>(c + 32) : c;
+            const u8 code = kCodes[std::strchr(kKeys, key) - kKeys];
+            if (shifted) send({0x12});
+            send({code, 0xF0, code});
+            if (shifted) send({0xF0, 0x12});
+        }
+    }
+    void send(const std::vector<u8>& codes) {
+        for (u8 c : codes) indy->ioc().kbc().key_input(c);
+    }
+    void click(int x, int y) {
+        const Screen* s = screen();
+        if (!s) return;
+        indy->mouse_motion(x - s->pointer_x(), s->pointer_y() - y, 0);
+        indy->mouse_motion(0, 0, 1);
+        indy->mouse_motion(0, 0, 0);
+        indy->run(1000000);
+    }
 };
 
 }  // namespace
@@ -390,4 +434,83 @@ TEST(firmware_monitor) {
     m.type("off\r");
     m.indy->run(10000000);
     CHECK(m.indy->powered_off());
+}
+
+TEST(firmware_screen_is_a_terminal) {
+    Screen s;
+    const auto put = [&s](const std::string& t) { for (char c : t) s.put(static_cast<u8>(c)); };
+    const auto line = [&s](int l) {
+        std::string t;
+        for (int c = 0; c < Screen::kColumns; ++c) t += s.character(c, l);
+        return t.substr(0, t.find_last_not_of(' ') + 1);
+    };
+    s.open_window();
+    put("one\r\ntwo\x1B[5;10Hthree\x1B[A\x1B[2Dup\x1B[7m!\x1B[0m");
+    CHECK(line(0) == "one" && line(1) == "two" && line(4) == "         three" && line(3) == "            up!");
+    put("\x1B[5;12H\x1B[K\x1B[2;1H\x1B[33h\x1B[25l");
+    CHECK(line(4) == "         th" && line(1) == "two");
+    put("\x1B[2J\x1B[H" + std::string(Screen::kColumns, 'x') + "y\b \bz");
+    CHECK(line(0) == std::string(Screen::kColumns, 'x') && line(1) == "z" && line(4).empty());
+    for (int i = 0; i < Screen::kLines + 5; ++i) put("\r\n" + std::to_string(i));
+    CHECK(line(Screen::kLines - 1) == std::to_string(Screen::kLines + 4) && line(0) == "5");
+    put(std::string(Screen::kColumns + 1, 'w'));  // over the last corner
+    CHECK(line(Screen::kLines - 1).find_first_not_of('w') == std::string::npos);
+    // Any bytes at all; the picture changes with what is written.
+    u32 r = 1;
+    for (int i = 0; i < 20000; ++i) r = r * 1664525u + 1013904223u, s.put(i % 5 ? static_cast<u8>("\x1B[;0123456789ABCDHJKmhl"[(r >> 20) % 23]) : static_cast<u8>(r >> 24));
+    std::vector<u32> before, after;
+    unsigned w = 0, h = 0;
+    put("\x1B[0m\x1B[2J");
+    const u64 version = s.display_version();
+    CHECK(s.render(before, w, h) && w == 1280 && h == 1024 && before.size() == 1280u * 1024u);
+    put("A");
+    CHECK(s.render(after, w, h) && before != after && s.display_version() != version);
+}
+
+TEST(firmware_menu_on_the_screen) {
+    TestIndy m(32, true);
+    m.indy->run(1000000);
+    CHECK(m.screen() != nullptr);
+    m.press("\x1B");
+    m.indy->run(1000000);
+    m.send({0xE0, 0x72, 0xE0, 0xF0, 0x72});  // down
+    m.press("\r");
+    CHECK(m.shows(">> "));
+    m.press("printenv\r");
+    CHECK(m.shows("console=g") && m.shows("ConsoleOut=video()") && m.shows("gfx=alive"));
+    CHECK(m.out.empty());  // nothing on the serial port
+    // A program writes to the screen and reads the keyboard.
+    m.press("boot dksc(0,1,8)prog\r");
+    CHECK(m.shows("dksc(0,1,0)/dir/link10.0.2.15"));
+    m.press("K");
+    CHECK(m.shows("Kback"));
+    // Back to the menu, and there with the mouse: restart, which leads to the menu again, then switch off.
+    m.press("exit\r");
+    m.indy->run(2000000);
+    int x = 0, y = 0;
+    CHECK(m.screen() && m.screen()->cursor_position(x, y));
+    m.click(300, 280 + 2 * 84 + 30);
+    m.indy->run(400000000);  // (longer than the wait before the system starts)
+    CHECK(m.screen() && m.screen()->cursor_position(x, y) && !m.indy->powered_off());
+    m.click(20, 20);
+    CHECK(!m.indy->powered_off());
+    m.click(300, 280 + 3 * 84 + 30);
+    CHECK(m.indy->powered_off());
+}
+
+TEST(firmware_leaves_the_screen_to_the_system) {
+    TestIndy m(32, true);
+    m.indy->run(1000000);
+    const u64 version = m.indy->graphics()->display_version();
+    CHECK(m.screen() != nullptr);
+    m.indy->run(2000000);
+    CHECK(m.screen() != nullptr);
+    // DCBMODE and DCBDATA: a register of the VC2.
+    m.indy->bus().write<u32>(0x1F0F0000 + 0x238, 0x101);
+    m.indy->bus().write<u32>(0x1F0F0000 + 0x240, 0x12345678);
+    m.indy->run(100000);
+    CHECK(m.screen() == nullptr && m.indy->graphics() != nullptr && m.indy->graphics()->display_version() != version);
+    m.indy->reset();
+    m.indy->run(1000000);
+    CHECK(m.screen() != nullptr);
 }
