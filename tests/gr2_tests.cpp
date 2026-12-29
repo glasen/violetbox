@@ -309,6 +309,49 @@ TEST(gr2_underlay_shows_where_the_picture_is_black) {
 
 // The engines on a thread of their own give the processor every answer, and
 // leave every pixel, as when each command is carried out at once.
+// X's drawing, as its server on the Elan (and with command 356 on the Extreme) sends it; y counts from the top.
+TEST(gr2_x_lines_dashes_points_and_images) {
+    Rig t;
+    const auto begin = [&](u32 mode, u32 colour, u32 op) {
+        t.cmd(300, 0u), t.cmd(331, mode), t.cmd(309, 0u);
+        t.cmd(332, colour), t.data({0xFFFFFF, op, 0});
+    };
+    const auto at = [&](u32 x, u32 y) { return t.at(static_cast<int>(x), static_cast<int>(1023 - y)); };
+    const auto box = [&](u32 colour) { begin(0, colour, 3), t.cmd(304, 0u), t.data({100, 100, 160, 160}), t.cmd(490, 0u); };
+    box(0x202020);
+    begin(0, 0x0000FF, 3);  // two whole lines, their last points too
+    t.cmd(356, 0u), t.data({100, 100, 110, 100, 100, 102, 100, 106, 1280, 1024, 1280, 1024}), t.cmd(490, 0u);
+    CHECK_EQ(at(110, 100), 0xFFu);
+    CHECK_EQ(at(100, 106), 0xFFu);
+    CHECK_EQ(at(111, 100), 0x202020u);
+    t.cmd(303, 0u), t.data({120, 120, 122, 121, 1280, 1024}), t.cmd(490, 0u);
+    CHECK_EQ(at(120, 120), 0xFFu);
+    CHECK_EQ(at(122, 121), 0xFFu);
+    CHECK_EQ(at(121, 120), 0x202020u);
+    t.cmd(354, 0u), t.data({0x863F, 100, 110, 120, 110, 0xFFFF, 0, 0, 0, 0}), t.cmd(490, 0u);  // 6 on, 3 off, 2 on, 4 off, 1 on
+    for (u32 i = 0; i < 20; ++i) CHECK_EQ(at(100 + i, 110), (0x863F >> i % 16 & 1) ? 0xFFu : 0x202020u);
+    CHECK_EQ(at(120, 110), 0x202020u);  // without the last point
+    t.cmd(307, 0u), t.data({140, 140, 4, static_cast<u32>(-2), 4, 3}), t.cmd(490, 0u);  // three points of a line left and down
+    CHECK_EQ(at(140, 140), 0xFFu);
+    CHECK_EQ(at(139, 141), 0xFFu);  // halfway: aside
+    CHECK_EQ(at(139, 142), 0xFFu);
+    CHECK_EQ(at(138, 143), 0x202020u);
+    // A small bitmap with its ground, and a copy that combines
+    t.cmd(312, 0x0000FFu), t.cmd(311, 0x00FF00u), t.cmd(313, 1u);
+    t.cmd(323, 104u), t.data({130, 4, 1, 0xA0000000, 0, 0, 0, 0, 0, 0, 0}), t.cmd(313, 0u);
+    CHECK_EQ(at(104, 130), 0xFFu);
+    CHECK_EQ(at(105, 130), 0xFF00u);
+    CHECK_EQ(at(108, 130), 0x202020u);
+    begin(0, 0, 6);
+    t.cmd(340, 0u), t.data({0, 104, 130, 2, 1, 105, 130});
+    CHECK_EQ(at(105, 130), 0xFFFFu);
+    // 16-bit pixels, the first two bytes unused
+    begin(0, 0, 3);
+    t.cmd(342, 150u), t.data({150, 2, 1, 2, 1, 2, 0x11112222, 0x33334444});
+    CHECK_EQ(at(150, 150), 0x2222u);
+    CHECK_EQ(at(151, 150), 0x3333u);
+}
+
 TEST(gr2_thread_changes_nothing_the_processor_sees) {
     Rig with(Gr2::kXz, true), without(Gr2::kXz, false);
     with.ports = true;

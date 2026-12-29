@@ -105,7 +105,7 @@ private:
     void draw_aline();
     void scr2scr();
     void pixel_read();
-    void write_x_start(u32 v) { xstart_ = v & 0x07FFFF80u; }
+    void write_x_start(u32 v) { xstart_ = v & 0x07FFFF80u, fetched_ = false; }
     void write_y_start(u32 v) { ystart_ = v & 0x07FFFF80u; }
     void write_x_end(u32 v) { xend_ = v & 0x07FFFF80u; }
     void write_y_end(u32 v) { yend_ = v & 0x07FFFF80u; }
@@ -244,6 +244,7 @@ private:
     u32 slopered_ = 0, slopealpha_ = 0, slopegrn_ = 0, slopeblue_ = 0;
     u32 wrmask_ = 0, colori_ = 0, colorx_ = 0;
     u64 hostrw_ = 0;
+    bool fetched_ = false;  // HOSTRW has the pixels before the start position
     bool zfail_next_ = false, zfail_ = false;  // STEPZ: the next GO's first pixel fails the Z test
     bool fastclear_ = false;                   // the primitive running writes COLORVRAM (fast clear)
     u64 last_retrace_ = 0;                     // when the last vertical interrupt came

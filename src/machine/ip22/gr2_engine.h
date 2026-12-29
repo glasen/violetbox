@@ -135,7 +135,7 @@ private:
     struct State2d {
         u32 mode = 0, aux_mask = 0, fg = 0, on = 0, off = 0, planes = 0, op = 0, flag = 0;
         u32 cid = 0;                          // window ID writes
-        u32 image_format = 0, image_skip = 0;  // 2: 8-bit pixels, 1: 16, 0: 32; the first one's place in its word
+        u32 image_format = 0, image_skip = 0;  // 2: 8-bit pixels, 1: 16, 0: 32; the first one's place in its word, in bytes
     };
     void init_drawing();
     void full_screen();
@@ -155,6 +155,7 @@ private:
     void image_word(u32 value);
     void image_row(int x, int y, u32 w, u32 format, u32 skip, u32 words);
     void line2d(int x0, int y0, int x1, int y1, bool last);
+    void line_run(int x, int y, int error, int dx, int dy, int length, u32 pattern);
     void stippled_span(int x, int y, int w, u32 pattern);
     void stipple_rect(int ox, int oy, int x1, int y1, int x2, int y2);
     void tile_rect(int ox, int oy, int x1, int y1, int x2, int y2);

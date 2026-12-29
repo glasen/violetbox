@@ -10,6 +10,7 @@
 
 #include "core/log.h"
 #include "core/worker_pool.h"
+#include "machine/ip22/line_direction.h"
 
 namespace sg::ip22 {
 
@@ -1353,7 +1354,9 @@ void Impact::point() {
 }
 
 // Bresenham between the integer end points (the last left out when FILLMODE
-// bit 10 asks), with the 32-bit line stipple when bit 5 is set.
+// bit 10 asks), with the 32-bit line stipple when bit 5 is set. Halfway between
+// two pixels it steps aside in four of the eight directions (as the X server of
+// IRIX 6.5 expects; CONFIG bit 4 would change that, but is never set).
 void Impact::xline() {
     const u32 fm = rss_[kFillMode];
     int x0 = half(rss_[kXlineStart] >> 16), y0 = half(rss_[kXlineStart]);
@@ -1362,16 +1365,19 @@ void Impact::xline() {
     const int sx = x1 >= x0 ? 1 : -1, sy = y1 >= y0 ? 1 : -1;
     const bool skip_last = fm & (1u << 10), stipple = fm & 0x20, opaque = fm & 0x40;
     const u32 colour = draw_colour(), background = background_colour(), pattern = rss_[kLsPat];
-    int err = adx - ady;
-    for (unsigned k = 0;; ++k) {
-        const bool last = x0 == x1 && y0 == y1;
+    const bool flat = adx > ady;
+    const int major = std::max(adx, ady), minor = std::min(adx, ady);
+    int d = 2 * minor - major - (0xE1 >> line_direction(sx < 0, sy < 0, flat) & 1 ? 0 : 1);
+    for (int k = 0;; ++k) {
+        const bool last = k == major;
         if (last && skip_last) break;
         if (!stipple || ((pattern >> (31 - (k & 31))) & 1)) plot(x0, y0, colour);
         else if (opaque) plot(x0, y0, background);
         if (last) break;
-        const int e2 = 2 * err;
-        if (e2 > -ady) err -= ady, x0 += sx;
-        if (e2 < adx) err += adx, y0 += sy;
+        const bool aside = d >= 0;
+        d += 2 * (aside ? minor - major : minor);
+        if (flat || aside) x0 += sx;
+        if (!flat || aside) y0 += sy;
     }
     ++display_version_;
 }

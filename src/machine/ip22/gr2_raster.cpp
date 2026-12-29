@@ -539,8 +539,7 @@ void Gr2Raster::copy(int sx, int sy, int w, int h, int dx, int dy) {
         for (int ii = 0; ii < w; ++ii) {
             const int i = dx > sx ? w - 1 - ii : ii, xs = sx + i, xd = dx + i;
             if (xs < 0 || xs >= kWidth || !clip(xd, yd)) continue;
-            u32& d = fb_[offset(xd, yd)];
-            d = (d & ~m) | (fb_[offset(xs, ys)] & m);
+            store(offset(xd, yd), fb_[offset(xs, ys)], m);
             ++drawn_;
         }
         touch(yd);

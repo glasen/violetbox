@@ -51,13 +51,13 @@ enum : u32 { kGlFlush = 0x006, kGlFinish = 0x0A3, kSync2d = 0x155 };
 
 // X's 2D commands.
 enum : u32 {
-    k2dBegin = 300, k2dLineSeg = 301, k2dPolyline = 302, k2dRects = 304, k2dSpans = 305, k2dAuxMask = 309,
+    k2dBegin = 300, k2dLineSeg = 301, k2dPolyline = 302, k2dPointList = 303, k2dRects = 304, k2dSpans = 305, k2dLineRun = 307, k2dAuxMask = 309,
     k2dColourOff = 311, k2dColourOn = 312, k2dStippleOpaque = 313, k2dTileSetup = 314, k2dTileData = 315,
     k2dTileDataLast = 318, k2dStippleBox = 319, k2dStippleBoxOdd = 320, k2dTileRect = 321, k2dTileRectOdd = 322,
     k2dGlyph8 = 323, k2dGlyph64 = 326, k2dDmaWrite = 327, k2dLineMode = 328, k2dLineClip = 330, k2dMode = 331,
     k2dRop = 332, k2dCid = 336, k2dImageFormat = 337, k2dDmaRead = 338, k2dCopy = 340, k2dImage = 342,
     k2dImageSmall = 343, k2dReadImage = 344, k2dSegments = 345, k2dStippledSpans = 346, k2dStippledSpans32 = 347,
-    k2dStippleRect = 348, k2dMono8 = 349, k2dMono64 = 352, k2dPoints = 353, k2dPolylineAlt = 357, k2dEnd = 490,
+    k2dStippleRect = 348, k2dMono8 = 349, k2dMono64 = 352, k2dPoints = 353, k2dDashes = 354, k2dSegmentsAlt = 356, k2dPolylineAlt = 357, k2dEnd = 490,
 };
 // Pixel rectangles the kernel sends or fetches by DMA for the GL.
 enum : u32 { kGlDmaRead = 0x0AC, kGlDmaWrite = 0x0B5, kGlDmaWriteZoom = 0x0B8 };
@@ -129,7 +129,8 @@ u32 Gr2Engine::arg_count(u32 cmd) {
         case k2dGlyph8: case k2dGlyph8 + 1: case k2dGlyph8 + 2: case k2dGlyph64: return 4 + (8u << (cmd - k2dGlyph8));
         case k2dStippleRect: case k2dStippleBox: case k2dStippleBoxOdd: case k2dTileRect: case k2dTileRectOdd: return 7;
         case k2dCopy: return 8;
-        case k2dSpans: case k2dPolyline: case k2dPolylineAlt: case k2dSegments: case k2dLineSeg: case k2dPoints: case k2dRects:
+        case k2dSpans: case k2dPolyline: case k2dPolylineAlt: case k2dSegments: case k2dSegmentsAlt: case k2dLineSeg:
+        case k2dPoints: case k2dPointList: case k2dLineRun: case k2dDashes: case k2dRects:
         case k2dStippledSpans: case k2dStippledSpans32: return kStream;
         default: break;
     }
@@ -242,7 +243,9 @@ void Gr2Engine::stream_word(u32 value) {
 
     unsigned group = 4;
     if (cmd_ == k2dSpans) group = 3;
-    if (cmd_ == k2dPolyline || cmd_ == k2dPolylineAlt || cmd_ == k2dPoints) group = 2;
+    if (cmd_ == k2dPolyline || cmd_ == k2dPolylineAlt || cmd_ == k2dPoints || cmd_ == k2dPointList) group = 2;
+    if (cmd_ == k2dLineRun) group = 6;
+    if (cmd_ == k2dDashes) group = 10;
     args_[1 + stream_words_] = value;
     if (++stream_words_ < group) return;
     stream_words_ = 0;
@@ -258,11 +261,21 @@ void Gr2Engine::stream_word(u32 value) {
         case k2dStippledSpans:
         case k2dStippledSpans32: stippled_span(s(a[0]), s(a[1]), s(a[2]), a[3]); break;
         case k2dPoints:
+        case k2dPointList:
             if (!pad) line2d(s(a[0]), s(a[1]), s(a[0]), s(a[1]), true);
             break;
+        case k2dLineRun:  // a piece of a dashed line: its start, the error there, the line's width and height, the piece's length
+            if (!pad) line_run(s(a[0]), s(a[1]), s(a[2]), s(a[3]), s(a[4]), s(a[5]), ~0u);
+            break;
+        case k2dDashes: {  // a whole one without its last point; the pattern begins with its lowest bit and has 16
+            const int dx = s(a[3]) - s(a[1]), dy = s(a[4]) - s(a[2]), length = std::max(std::abs(dx), std::abs(dy));
+            if (length < 0x10000) line_run(s(a[1]), s(a[2]), length, dx, dy, length, a[0] << 16 | (a[0] & 0xFFFF));
+            break;
+        }
         case k2dSegments:  // with the last point
+        case k2dSegmentsAlt:
         case k2dLineSeg:   // without
-            if (!pad && !(a[0] == kPadX && a[2] == kPadX)) line2d(s(a[0]), s(a[1]), s(a[2]), s(a[3]), cmd_ == k2dSegments);
+            if (!pad && !(a[0] == kPadX && a[2] == kPadX)) line2d(s(a[0]), s(a[1]), s(a[2]), s(a[3]), cmd_ != k2dLineSeg);
             break;
         default:  // polylines: joints once, the last point not at all
             if (pad) {
@@ -348,7 +361,7 @@ void Gr2Engine::execute(u32 cmd) {
             Read r;
             r.x = s(a[dma ? 0 : 1]), r.top = kH - 1 - s(a[dma ? 1 : 2]);
             r.w = a[dma ? 2 : 3], r.rows = a[dma ? 3 : 4], r.words = a[dma ? 4 : 0];
-            r.format = s2_.image_format, r.skip = s2_.image_skip;
+            r.format = s2_.image_format, r.skip = s2_.image_skip >> (2 - std::min(r.format, 2u));
             if (dma) read_to_dma(r);
             else read_to_shared(r, kReadImageAt);
             return;
@@ -497,6 +510,10 @@ void Gr2Engine::mono_image(unsigned words) {
     const int x = s(a[0]), y = s(a[1]);
     const u32 w = std::min(a[2], 64u);
     const u32 rows = std::min(a[3], w <= 16 ? words * 2 : w <= 32 ? words : words / 2);
+    if (stipple_opaque_) {
+        setup2d(s2_.off);
+        for (u32 r = 0; r < rows; ++r) span(x, kH - 1 - (y + s(r)), s(w));
+    }
     setup2d(s2_.on);
     for (u32 r = 0; r < rows; ++r) {
         const int gy = kH - 1 - (y + s(r));
@@ -511,7 +528,7 @@ void Gr2Engine::mono_image(unsigned words) {
     }
 }
 
-// Images: x; y, width, rows, words a row, format, pixels to skip, then the
+// Images: x; y, width, rows, words a row, format, bytes to skip, then the
 // rows. The kernel's DMA has 0 in the last two.
 void Gr2Engine::image_word(u32 value) {
     const u32 k = stream_words_++;
@@ -535,7 +552,7 @@ void Gr2Engine::image_word(u32 value) {
     if (cmd_ == kGlDmaWrite || cmd_ == kGlDmaWriteZoom)
         pixel_row(s(x), s(y), image_rows_, w, rows, format, image_row_.data(), kept, cmd_ == kGlDmaWriteZoom ? Zoom::Both : Zoom::None);
     else
-        image_row(s(x), s(y + image_rows_), w, format, skip, kept);
+        image_row(s(x), s(y + image_rows_), w, format, skip >> (2 - std::min(format, 2u)), kept);
     if (++image_rows_ == rows && pixel_dma(cmd_)) finish(kFin2);
 }
 
@@ -592,6 +609,21 @@ void Gr2Engine::line2d(int x, int y, int x1, int y1, bool last) {
         if (e2 <= dx) err += dx, y += sy;
     }
     flush();
+}
+
+// Part of a line, where the pattern (lowest bit first) has bits: each step along the longer side takes twice the
+// shorter one off the error, and with nothing left the line steps aside, as line2d()'s do.
+void Gr2Engine::line_run(int x, int y, int error, int dx, int dy, int length, u32 pattern) {
+    const bool flat = std::abs(dx) > std::abs(dy);
+    const int major = std::max(std::abs(dx), std::abs(dy)), minor = std::min(std::abs(dx), std::abs(dy)), sx = dx < 0 ? -1 : 1, sy = dy < 0 ? -1 : 1;
+    for (int i = 0; i < std::min(length, 0x10000); ++i) {
+        if (pattern >> (i & 31) & 1) line2d(x, y, x, y, true);
+        error -= 2 * minor;
+        const bool aside = error <= 0;
+        if (aside) error += 2 * major;
+        if (flat || aside) x += sx;
+        if (!flat || aside) y += sy;
+    }
 }
 
 // The pattern's top bit is the span's first pixel; it repeats every 32.

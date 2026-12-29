@@ -1153,6 +1153,73 @@ TEST(ip22_mc_dma_page_table_in_high_memory) {
     CHECK_EQ(t.r32(kRex3 + 0x230), 0x40414243u);
 }
 
+// A line of two by one pixels passes halfway between two; BRESRND says for each direction whether it steps aside there.
+TEST(ip22_newport_lines_halfway_between_pixels) {
+    IndyRig t;
+    constexpr u32 kRex3 = 0x1F0F0000, kGo = 0x800;
+    static constexpr int kTo[8][2] = {{2, -1}, {1, -2}, {-1, -2}, {-2, -1}, {-2, 1}, {-1, 2}, {1, 2}, {2, 1}};  // counter-clockwise
+    for (const u32 round : {0xFFu, 0xE1u, 0x00u})
+        for (u32 i = 0; i < 8; ++i) {
+            const u32 x = 20 + 10 * i, y = 20;
+            const auto at = [](u32 px, u32 py) { return px << 16 | py; };
+            t.w32(kRex3 + 0x220, 0xFF);
+            t.w32(kRex3 + 0x1328, 0x1E00);
+            t.w32(kRex3 + 0x000, 0x30027109u);
+            t.w32(kRex3 + 0x01C, 0);
+            t.w32(kRex3 + 0x150, at(x - 3, y - 3));
+            t.w32(kRex3 + 0x154, at(x + 3, y + 3));
+            t.w32(kRex3 + kGo + 0x004, 0x326);
+            t.w32(kRex3 + 0x000, 0x30007109u);
+            t.w32(kRex3 + 0x224, 0x77);
+            t.w32(kRex3 + 0x124, round << 24);
+            t.w32(kRex3 + 0x150, at(x, y));
+            t.w32(kRex3 + 0x154, at(x + static_cast<u32>(kTo[i][0]), y + static_cast<u32>(kTo[i][1])));
+            t.w32(kRex3 + kGo + 0x004, 0x32A);  // a line, whole
+            const bool aside = round >> i & 1, flat = std::abs(kTo[i][0]) == 2;
+            const u32 mx = x + static_cast<u32>(flat || aside ? kTo[i][0] / (flat ? 2 : 1) : 0), my = y + static_cast<u32>(!flat || aside ? kTo[i][1] / (flat ? 1 : 2) : 0);
+            t.w32(kRex3 + 0x000, 0x30007189u);  // four pixels a word: the middle one is the first
+            t.w32(kRex3 + 0x004, 0x45);
+            t.w32(kRex3 + 0x150, at(mx, my));
+            t.w32(kRex3 + kGo + 0x230, 0);
+            CHECK_EQ(t.r32(kRex3 + kGo + 0x230) >> 24, 0x77u);
+        }
+}
+
+// Reading pixels, eight at once: by DMA without anything before it, or by the CPU, which starts with a write.
+TEST(ip22_newport_first_pixels_read) {
+    IndyRig t;
+    t.w32(kMcMemCfg0, (0x2000u | 0x0F00u | 0x20u) << 16);
+    constexpr u32 kMc = 0x1FA00000, kTo = 0x08100000, kRex3 = 0x1F0F0000, kGo = 0x800;
+    t.w32(kRex3 + 0x220, 0xFF);
+    t.w32(kRex3 + 0x1328, 0x1E00);
+    t.w32(kRex3 + 0x000, 0x30007109u);
+    for (u32 i = 0; i < 4; ++i) {  // four boxes of 4 by 2: 11 22 / 11 22
+        t.w32(kRex3 + 0x01C, i % 2 ? 0x22 : 0x11);
+        t.w32(kRex3 + 0x000, 0x30027109u);
+        t.w32(kRex3 + 0x150, (i * 4) << 16);
+        t.w32(kRex3 + 0x154, (i * 4 + 3) << 16 | 1);
+        t.w32(kRex3 + kGo + 0x004, 0x326);
+    }
+    t.w32(kRex3 + 0x000, 0x7589u);  // eight pixels a word
+    for (int round = 0; round < 2; ++round) {  // what one read left behind does not reach the next
+        t.w32(kRex3 + 0x004, 0x145);
+        t.w32(kRex3 + 0x150, 0);
+        t.w32(kRex3 + 0x154, 15u << 16 | 1);
+        t.w32(kRex3 + 0x030, 0);
+        t.w32(kMc + 0x2004, kTo);
+        t.w32(kMc + 0x2014, (2u << 16) | 16u);  // 2 lines of 16 bytes
+        t.w32(kMc + 0x201C, 1u << 16);
+        t.w32(kMc + 0x2034, 1u << 4 | 1u << 1);  // to memory, upwards
+        t.w32(kMc + 0x202C, kRex3 + kGo + 0x230);
+        t.m.run(20000);
+        for (u32 i = 0; i < 8; ++i) CHECK_EQ(t.r32(kTo + 4 * i), i % 2 ? 0x22222222u : 0x11111111u);
+    }
+    t.w32(kRex3 + 0x004, 0x45);
+    t.w32(kRex3 + 0x150, 0);
+    t.w32(kRex3 + kGo + 0x230, 0xDEADBEEF);
+    CHECK_EQ(t.r32(kRex3 + kGo + 0x230), 0x11111111u);
+}
+
 TEST(ip22_mc_dma_feeds_one_gio_address) {
     IndyRig t;
     t.w32(kMcMemCfg0, (0x2000u | 0x0F00u | 0x20u) << 16);

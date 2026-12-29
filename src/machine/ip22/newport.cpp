@@ -13,6 +13,7 @@
 #include "core/endian.h"
 #include "core/log.h"
 #include "core/worker_pool.h"
+#include "machine/ip22/line_direction.h"
 #include "machine/ip22/memmap.h"
 
 namespace sg::ip22 {
@@ -223,6 +224,9 @@ bool Newport::read(u32 offset, unsigned size, u64& value) {
         if (go) execute();
         return true;
     }
+    // Reading pixels: each read with GO fetches the next ones. The first has to fetch its own, unless a write with GO did (the X server
+    // starts small pictures so, but not DMA).
+    if (go && (word & ~4u) == kHostRw0 && (drawmode0_ & 3) == 1 && !fetched_) execute();
     if (size == 8) {
         value = (u64{rex3_read(word)} << 32) | rex3_read(word + 4);
     } else {
@@ -1414,7 +1418,9 @@ void Newport::draw_aline() {
 // points, F_LINE 16.4 ones (the error term
 // starts at 3dy - 2dx + 2(dx*yfract - dy*xfract), fractions flipped in the
 // octants left of and below the start).
-// The error terms here are in 1/256 of a pixel.
+// The error terms here are in 1/256 of a pixel. BRESRND, the top byte of
+// BRESRNDINC2, has a bit for each direction: at a point halfway between two
+// pixels a line steps aside if it is set (IRIX 5.3 sets all, 6.5 half of them).
 void Newport::line_setup(bool fractional) {
     const u32 octant = (bresoctinc1_ >> 24) & 7;
     const bool xmajor = octant & 4, xdec = octant & 2, ydec = octant & 1;
@@ -1436,6 +1442,7 @@ void Newport::line_setup(bool fractional) {
         inc1 = 32 * minor;
         inc2 = 32 * (minor - major);
     }
+    if (!(bresrndinc2_ >> (24 + line_direction(xdec, ydec, xmajor)) & 1)) --d;
     bresd_ = static_cast<u32>(d) & 0x7FFFFFF;
     bresoctinc1_ = (bresoctinc1_ & 0x07000000u) | (static_cast<u32>(inc1 >> 5) & 0xFFFFF);
     bresrndinc2_ = (bresrndinc2_ & 0xFF000000u) | (static_cast<u32>(inc2 >> 5) & 0x1FFFFF);
@@ -1609,6 +1616,7 @@ void Newport::pixel_read() {
     hostrw_ = result;
     write_x_start(static_cast<u32>(sx) << 11);
     write_y_start(static_cast<u32>(sy) << 11);
+    fetched_ = true;
 }
 
 // ---------------------------------------------------------------------------
