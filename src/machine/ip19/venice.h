@@ -75,7 +75,7 @@ private:
     struct Context {
         u32 return_area = 0;  // answers go here: a word that says they are there, then the data
         u32 save_area = 0, fcg_area = 0;
-        u32 cmd = 0;  // a command the program was interrupted in
+        u32 cmd = 0, left = 0;  // a command the program was interrupted in, and cmd_ and left_ then
         std::vector<u32> words;
         std::unique_ptr<VeniceGl> gl;
         u32 number = 0;  // the driver's

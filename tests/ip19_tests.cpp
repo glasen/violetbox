@@ -993,7 +993,23 @@ TEST(ip19_venice_gl_texture) {
     b.program();
     const auto variable = [&](u32 cmd, const std::vector<u32>& words) {
         b.venice.fifo_write(0x8000 | cmd << 5, static_cast<u32>(words.size()));
-        for (const u32 w : words) b.venice.fifo_write(0, w);
+        for (std::size_t i = 0; i < words.size(); ++i) {
+            if (i == 10) b.venice.fifo_write(0xFF << 5, 1);  // an interrupt within the command
+            if (i == 20) {                                   // and another program's turn
+                b.venice.fifo_write(0xFF << 5, 1);
+                b.venice.fifo_write(0, 0x30A);
+                b.venice.write(0x8A00, 4, 0xFEE);
+                b.send(0x342, {4, 2, 1});
+                b.venice.write(0x9900, 4, 0);
+                b.send(0x342, {4, 2, 2});
+                b.venice.write(0x9900, 4, 0);
+                b.send(0x3CA, {1});
+                b.send(0x340, {~0u, 0x100, 0x61000});
+                b.send(0x040, {0x4000, 0x300, 0});
+                b.send(0x380, {0});
+            }
+            b.venice.fifo_write(0, words[i]);
+        }
         b.venice.fifo_write(0xFF << 5, 0);
     };
     // Two by two texels of RGB: red, green; blue, white

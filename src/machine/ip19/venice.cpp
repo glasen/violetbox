@@ -259,25 +259,27 @@ void Venice::load_context(u32 number) {
 // A command's first word goes to the address that names it. The words after it
 // go to address 0, so the command is complete when the next one begins; every
 // writer ends with 0FF, which empties the write gatherer. Commands of variable
-// length start with the number of words to come. The driver can interrupt a
+// length start with the number of words to come. An interrupt empties the write
+// gatherer too, within any command. The driver can interrupt a
 // program within a command to switch contexts; the rest of it comes when the
 // program goes on.
 void Venice::fifo_word(u32 at, u32 v) {
     const u32 cmd = at >> 5 & 0x3FF;
+    if (flushed_ && cmd == 0 && v == kSwitchMark) {
+        Context& context = *contexts_[context_];
+        context.cmd = std::exchange(cmd_, v);
+        context.words = std::exchange(words_, {});
+        context.left = std::exchange(left_, 0);
+        return;
+    }
+    flushed_ = cmd == 0xFF;
+    const u32 whole = cmd_ == 0x1C0 && !words_.empty() ? 1 + words_[0] : kWords[cmd_];  // (long images come in several bursts)
+    if (flushed_ && (left_ || (cmd_ && words_.size() < whole))) return;
     if (left_) {
         words_.push_back(v);
         --left_;
         return;
     }
-    if (flushed_ && cmd == 0 && v == kSwitchMark) {
-        Context& context = *contexts_[context_];
-        context.cmd = std::exchange(cmd_, v);
-        context.words = std::exchange(words_, {});
-        return;
-    }
-    flushed_ = cmd == 0xFF;
-    const u32 whole = cmd_ == 0x1C0 && !words_.empty() ? 1 + words_[0] : kWords[cmd_];  // (long images come in several bursts)
-    if (flushed_ && cmd_ && words_.size() < whole) return;
     if (cmd == 0 && !(at & 0x8000)) {
         // With no command open, or after its last word, the next one is a command's number: display lists consist of these.
         if (!cmd_ || (kWords[cmd_] && words_.size() >= kWords[cmd_] && !in_list_)) {
@@ -312,6 +314,7 @@ void Venice::fifo_word(u32 at, u32 v) {
         Context& context = *contexts_[context_];
         cmd_ = std::exchange(context.cmd, 0);
         words_ = std::exchange(context.words, {});
+        left_ = std::exchange(context.left, 0);
     }
 }
 
