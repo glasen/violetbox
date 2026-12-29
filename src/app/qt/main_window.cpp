@@ -223,6 +223,8 @@ void MainWindow::create_status_bar() {
     statusBar()->addWidget(note_, 1);
     note_timer_.setSingleShot(true);
     connect(&note_timer_, &QTimer::timeout, note_, &QLabel::clear);
+    panel_display_ = new PanelDisplay;
+    statusBar()->addPermanentWidget(panel_display_);
     lag_ = label("This computer cannot run the machine fast enough to keep its clocks to real time");
     load_ = label("Time the machine's CPU is not idle");
     gfx_ = label("Pixels drawn by the graphics board per second");
@@ -262,6 +264,8 @@ void MainWindow::show_status(const MachineStatus& s) {
     if (s.on && s.drive) cd += s.disc >= 0 ? ": " + QFileInfo(s.discs.value(s.disc)).fileName().left(24) : QString(": empty");
     set_light(cd_light_, cd, s.cd_active, "#e09000");
     set_light(net_light_, "Net", s.net_active, "#2090e0");
+    panel_display_->setVisible(s.has_display);
+    panel_display_->show_display(s.display);
     for (QLabel* l : {load_, speed_}) l->setVisible(s.on);
     gfx_->setVisible(s.on && s.counts_pixels);
     load_->setText(QString("CPU %1%").arg(s.load, 0, 'f', 0));

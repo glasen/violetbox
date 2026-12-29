@@ -194,6 +194,7 @@ add_library(sg_window STATIC
   src/app/sdl_io.cpp
   src/app/qt/emulation.cpp
   src/app/qt/main_window.cpp
+  src/app/qt/panel_display.cpp
   src/app/qt/pointer_steering.cpp
   src/app/qt/screen_widget.cpp
   src/app/qt/settings_dialog.cpp

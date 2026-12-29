@@ -322,7 +322,10 @@ a second instead.
   "Behind" warning appear. The **Turbo** button switches a machine running
   with real-time or cycle timing to max timing (below) for a heavy job,
   and back when pressed again; with max or free timing set it is lit and
-  cannot be pressed.
+  cannot be pressed. The Onyx's front panel display is there too: the
+  messages of its start, then a bar for each processor that shows how busy
+  it is. IRIX 6.5 sends the bars after `chkconfig cpumeter on` and a
+  restart, 5.3 always.
 - **Mouse:** it is never captured. Where the system uses the board's hardware
   cursor (as IRIX's X server does), its pointer is steered to the place of the
   host's. Elsewhere the machine is told how far the host's pointer moved. All

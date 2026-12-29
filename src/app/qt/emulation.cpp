@@ -407,6 +407,7 @@ void Emulation::status_frame(bool force) {
         int x = 0, y = 0;
         s.pointer = m->graphics() && m->graphics()->cursor_position(x, y);
         s.panel = m->has_panel();
+        if (const auto* d = m->panel_display()) s.has_display = true, s.display = *d;
         s.counts_pixels = m->graphics() && a.pixels;
         s.drive = m->has_cdrom_drive();
         s.disc = m->disc_in_drive();

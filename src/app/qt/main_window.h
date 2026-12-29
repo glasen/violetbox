@@ -10,6 +10,7 @@
 #include <array>
 
 #include "app/qt/emulation.h"
+#include "app/qt/panel_display.h"
 #include "app/qt/screen_widget.h"
 #include "app/qt/terminal_window_qt.h"
 #include "app/qt/window.h"
@@ -70,6 +71,7 @@ private:
     QList<QAction*> media_items_;
     QLabel *note_, *power_light_, *disk_light_, *cd_light_, *net_light_, *load_, *gfx_, *speed_, *lag_, *model_;
     QToolButton* turbo_;
+    PanelDisplay* panel_display_;
     QTimer note_timer_;
 };
 

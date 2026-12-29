@@ -124,7 +124,8 @@ public:
     // A), and on the CPU board's own port, which leads to the system controller.
     std::function<void(unsigned duart, unsigned channel, u8)> on_serial;
     std::function<void(u8)> on_cc_uart;
-    std::function<void(const std::string&)> on_panel;  // the front panel's message line
+    std::function<void(const std::string&)> on_panel;  // a command for the front panel's display, see controller_command()
+    const PanelDisplay* panel_display() const override { return &panel_; }
     // Reports accesses that nothing implements, and what the devices do. Only set it when needed: it takes time.
     void set_trace(const std::function<void(const std::string&)>& cb);
 
@@ -235,6 +236,7 @@ private:
     void uart_to_controller(u8 byte);
     void run_uart();
     void controller_command();
+    PanelDisplay panel_;
     void to_cc_uart(const std::string& s);
     void trace(const char* what, u64 where, unsigned size, u64 value, bool write);
 

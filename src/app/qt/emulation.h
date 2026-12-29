@@ -32,6 +32,8 @@ struct MachineStatus {
     bool panel = false;    // it has power and volume buttons
     bool counts_pixels = false;  // mpix says something
     bool pointer = false;  // the system shows its hardware cursor
+    bool has_display = false;  // on the front panel
+    Machine::PanelDisplay display;
     int disc = -1;         // in the drive; -1: empty
     QStringList discs;
     bool disk_active = false, cd_active = false, net_active = false;

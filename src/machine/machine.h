@@ -96,6 +96,15 @@ public:
     enum class PanelButton { Power, VolumeUp, VolumeDown };
     virtual bool has_panel() const { return false; }
     virtual void press_panel(PanelButton, bool /*down*/) {}
+    // What the front panel's display shows; null if the machine has none.
+    struct PanelDisplay {
+        static constexpr unsigned kFullBar = 16;
+        std::string text;
+        std::string processors;  // a character for each while it starts, such as B for the boot master
+        std::vector<u8> bars;    // later, how busy each is, up to kFullBar
+        bool operator==(const PanelDisplay&) const = default;
+    };
+    virtual const PanelDisplay* panel_display() const { return nullptr; }
 
     // Where the sound goes, and where what the machine records comes from
     // (see Hpc3; either may be null).

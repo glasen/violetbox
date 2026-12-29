@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <stdexcept>
@@ -161,6 +162,7 @@ void Machine::reset() {
     rtc_start_ = earliest();
     asked_ = 0;
     command_.clear();
+    panel_ = {};
     in_command_ = master_known_ = false;
     std::fill(map_ram_.begin(), map_ram_.end(), u8{0});
     epc_regs_.clear();
@@ -810,7 +812,20 @@ void Machine::uart_to_controller(u8 b) {
 void Machine::controller_command() {
     if (command_.size() < 2) return;
     if (command_[0] == 'S') {
-        if (command_[1] == 'M' && on_panel) on_panel(command_.substr(2));
+        const std::string text = command_.substr(2);
+        switch (command_[1]) {
+            case 'M': panel_.text = text; break;
+            case 'P': panel_.processors = text, panel_.bars.clear(); break;
+            case 'H':  // "16,3,1,0,...": 1 at least for each processor there is
+                panel_.processors.clear();
+                panel_.bars.clear();
+                for (std::size_t at = 0; at < text.size() && panel_.bars.size() < 36; at = std::min(text.find(',', at), text.size() - 1) + 1)
+                    panel_.bars.push_back(static_cast<u8>(std::clamp(std::atoi(text.c_str() + at), 0, int{PanelDisplay::kFullBar})));
+                while (!panel_.bars.empty() && !panel_.bars.back()) panel_.bars.pop_back();
+                break;
+            default: return;
+        }
+        if (on_panel) on_panel(command_.substr(1));
         return;
     }
     if (command_[0] != 'G' || command_.size() < 3) return;

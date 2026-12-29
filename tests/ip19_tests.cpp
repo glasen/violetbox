@@ -1352,6 +1352,22 @@ constexpr u32 JALR(unsigned rs) { return R(0x09, rs, 0, ra); }
 
 }  // namespace
 
+TEST(ip19_front_panel_shows_what_the_machine_sends) {
+    const auto shown = [](const std::string& commands) {
+        Program p;
+        for (const char c : commands) p.add({ORI(t1, zero, static_cast<u8>(c)), SD(t1, 0x408, t0)});
+        p.stop();
+        ip19::Machine m(p.config(1, false));
+        m.run(100000);
+        return *m.panel_display();
+    };
+    using D = Machine::PanelDisplay;
+    CHECK(shown("K") == (D{}));
+    CHECK(shown("\x18SMTesting\n\x18SPB+D\n") == (D{"Testing", "B+D", {}}));
+    CHECK(shown("\x18SMReady.\n\x18SPB+\n\x18SH1,16,99,0,3,0,0\n") == (D{"Ready.", "", {1, 16, 16, 0, 3}}));
+    CHECK(shown("\x18SH5,5\n\x18SH\n") == (D{}));
+}
+
 // Each adds to one counter with LL and SC; then, holding a lock, each compares the bus clock with what the last holder read.
 TEST(ip19_processors_share_memory_and_the_clock) {
     Program p;

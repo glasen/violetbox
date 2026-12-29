@@ -224,7 +224,7 @@ int main(int argc, char** argv) try {
     const auto stamp = [&] { return static_cast<double>(machine.cpu().cycles()) / machine.kCpuHz; };
     machine.on_panel = [&](const std::string& s) {
         std::fflush(stdout);
-        std::fprintf(stderr, "[%8.3f panel] %s\n", stamp(), s.c_str());
+        std::fprintf(stderr, "[%8.3f panel] %s\n", stamp(), s.c_str() + (s[0] == 'M'));
     };
     std::vector<sg::s16> played;
     unsigned voices_played = 0, rate_played = 0;
