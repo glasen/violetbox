@@ -265,6 +265,7 @@ TEST(ip19_venice_ready) {
     b.send(0x320, {0, Board::kMail, 0x400, 4, 0x3F, 0, 1});
     CHECK_EQ(b.interrupts.size(), 1u);
     CHECK_EQ(b.word(Board::kMail), 0u);
+    CHECK_EQ(b.word(Board::kMail + 12), 12u);  // geometry engines
 }
 
 TEST(ip19_venice_messages) {
@@ -618,6 +619,8 @@ TEST(ip19_venice_commands_as_words) {
     words({0x327, 1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14});  // the geometry engines' loader, and a part of a program
     words({0x32B, 0x1000, 1});
     for (int i = 0; i < 16; ++i) words({0xDEADBEEF});
+    words({0x320, 0, Board::kMail, 0x400, 4, 0x3F, 0, 1});
+    CHECK_EQ(b.interrupts.size(), 1u);  // they are ready
     words({0x306, 1, 0, 0, 0, 0, 0, 0x01D, 7, 255, 0, 0, 0x170, 7, 0x05D, 10, 20, 11, 21});
     words({0x017, 100, 50, 0x0CE, 0, 0x1B7, 0, 3, 2, 1, ~0u, 0x1C0, 1, 0x8000A000, 0x185, 9, 0});
     std::vector<u32> out;
