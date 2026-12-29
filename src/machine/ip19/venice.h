@@ -33,7 +33,7 @@ public:
     // A word for the command FIFO. `at`: the offset in the FIFO's window, which names the command.
     void fifo_write(u32 at, u32 v) {
         // Most are the next word of a command that still lacks some.
-        if ((at & 0xFFE0) == 0 && !left_ && !flushed_ && words_.size() < kWords[cmd_]) words_.push_back(v);
+        if ((at & 0xFFE0) == 0 && !left_ && !flushed_ && words_.size() + in_list_ < kWords[cmd_]) words_.push_back(v);
         else fifo_word(at, v);
     }
 

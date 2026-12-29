@@ -22,7 +22,7 @@ constexpr u64 kSmallWindowsHigh = 0x400000000ull, kLargeWindows = 0x440000000ull
 
 // CPU board registers (offsets from kLocal)
 enum : u32 {
-    kSpnum = 0x008, kKzReset = 0x010, kSendInt = 0x100, kSysConfig = 0x200, kUartStatus = 0x400, kUartData = 0x408,
+    kSpnum = 0x008, kKzReset = 0x010, kSendInt = 0x100, kSysConfig = 0x200, kGraphicsTo = 0x300, kGraphicsControl = 0x308, kUartStatus = 0x400, kUartData = 0x408,
     kIp0 = 0x800, kIp1 = 0x808, kHpil = 0x820, kCel = 0x828, kCipl0 = 0x830, kGroupMask = 0x838, kIle = 0x840,
     kCipl124 = 0x850, kErToIp = 0x900, kCErToIp = 0x908, kCompare = 0xA00,
 };
@@ -67,17 +67,25 @@ inline void pause_cpu() {
 #endif
 }
 
-mips::R4000::Options cpu_options(bool several) {
+mips::R4000::Options cpu_options(const Config& config, Board board) {
     mips::R4000::Options o;
-    o.shared_memory = several;
+    o.shared_memory = config.processors > 1;
     o.scache_bytes = 1u << 20;
+    if (board == Board::IP25) {
+        // The R10000 takes its mode, which Config shows, from the PROM: the secondary cache's size and speed too.
+        const u32 mode = static_cast<u32>(get_be(config.cpu_prom, 0x400, 4));
+        o.core = mips::Core::R10000;
+        o.prid = 0x0926;
+        o.config = (mips::R4000::kR10000Config & 0xFC000000) | (mode & 0x3FFFFF);
+        o.scache_bytes = 512u << 10 << (mode >> 16 & 7);
+    }
     return o;
 }
 
 }  // namespace
 
 Machine::Machine(const Config& config)
-    : config_(config), ram_(std::size_t{config.ram_mb} << 20), nvram_(config.nvram),
+    : config_(config), board_(board_of(config.cpu_prom)), hz_(cpu_hz(board_)), ram_(std::size_t{config.ram_mb} << 20), nvram_(config.nvram),
       local_(*this, "ip19-local", &Machine::local_read, &Machine::local_write),
       small_(*this, "io4-small-windows", &Machine::small_read, &Machine::small_write),
       large_(*this, "io4-large-windows", &Machine::large_read, &Machine::large_write),
@@ -87,7 +95,7 @@ Machine::Machine(const Config& config)
           if (master_known_) return;
           if (cpus_[asked_]->rx.empty()) to_cc_uart(std::string(1, static_cast<char>('@' + asked_)));
           asked_ = (asked_ + 1) % processors();
-          controller_timer_.schedule_in(static_cast<u64>(kCpuHz / 10));
+          controller_timer_.schedule_in(static_cast<u64>(hz_ / 10));
       }),
       // The port to the controller interrupts for each character that came or went; the kernel takes one at a time.
       uart_timer_(scheduler_, [this] {
@@ -100,7 +108,7 @@ Machine::Machine(const Config& config)
           }
       }),
       serial_timer_(scheduler_, [this] {
-          if (feed_serial(duarts_[kConsoleDuart], 1)) serial_timer_.schedule_in(static_cast<u64>(kCpuHz / 1000));
+          if (feed_serial(duarts_[kConsoleDuart], 1)) serial_timer_.schedule_in(static_cast<u64>(hz_ / 1000));
       }),
       // The kernel's fast clock (IRIX plays sound with it). Each tick is a
       // pulse: the kernel never acknowledges it at the chip.
@@ -110,9 +118,9 @@ Machine::Machine(const Config& config)
           schedule_rtc();
       }),
       map_ram_(0x10000),
-      duarts_{Z85230(scheduler_, kCharCycles, kCpuHz / 3.672e6), Z85230(scheduler_, kCharCycles, kCpuHz / 3.672e6),
-              Z85230(scheduler_, kCharCycles, kCpuHz / 3.672e6)} {
-    if (config_.cpu_prom.size() != 0x20000) throw std::invalid_argument("the IP19 PROM must be 128 KiB");
+      duarts_{Z85230(scheduler_, kCharCycles, hz_ / 3.672e6), Z85230(scheduler_, kCharCycles, hz_ / 3.672e6),
+              Z85230(scheduler_, kCharCycles, hz_ / 3.672e6)} {
+    if (config_.cpu_prom.size() != 0x20000) throw std::invalid_argument("the processor board's PROM must be 128 KiB");
     if (config_.processors != 1 && config_.processors != 2 && config_.processors != 4)
         throw std::invalid_argument("the Onyx has 1, 2 or 4 processors here");
     if (config_.ram_mb != 128 && config_.ram_mb != 256) throw std::invalid_argument("the Onyx has 128 or 256 MiB here");
@@ -173,7 +181,7 @@ void Machine::reset() {
     rtc_regs_[0x0B] &= 0x8F;  // no interrupts
     rtc_timer_.cancel();
     serial_timer_.cancel();  // run() starts it again while input is queued
-    s1_.emplace(scheduler_, kCpuHz / 1e6, bus_, [this](u32 vector) { send_interrupt(vector); });
+    s1_.emplace(scheduler_, hz_ / 1e6, bus_, [this](u32 vector) { send_interrupt(vector); });
     for (std::size_t i = 0; i < disks_.size(); ++i) {
         disks_[i]->reset();
         s1_->attach(config_.drives[i].channel, config_.drives[i].id, disks_[i].get());
@@ -182,15 +190,15 @@ void Machine::reset() {
         cdrom()->reset();
         s1_->attach(0, 4, cdrom());
     }
-    enet_.emplace(scheduler_, kCpuHz, bus_, [this](bool level) { set_epc_source(4, level); });
+    enet_.emplace(scheduler_, hz_, bus_, [this](bool level) { set_epc_source(4, level); });
     enet_->connect(config_.network);
     set_fast_io(fast_io_);
-    venice_.emplace(scheduler_, kCpuHz, bus_, map_ram_, [this](u32 vector) { send_interrupt(vector); });
-    keyboard_.emplace(scheduler_, kCpuHz, [this](u8 b) { return to_input_port(kKeyboardChannel, b); },
+    venice_.emplace(scheduler_, hz_, bus_, map_ram_, [this](u32 vector) { send_interrupt(vector); });
+    keyboard_.emplace(scheduler_, hz_, [this](u8 b) { return to_input_port(kKeyboardChannel, b); },
                       [this](u8 b) { return to_input_port(kMouseChannel, b); });
     if (std::string error; config_.graphics && config_.graphics_gpu && !venice_->use_gpu(error))
         SG_LOG(Warn, "venice", "drawing on the processor: %s", error.c_str());
-    audio_.emplace(scheduler_, kCpuHz, bus_);
+    audio_.emplace(scheduler_, hz_, bus_);
     set_audio(audio_sink_, audio_source_);
     buttons_ = 0;
     if (on_trace_) set_trace(on_trace_);
@@ -199,7 +207,7 @@ void Machine::reset() {
     if (config_.graphics) venice_->power_on();
 
     for (auto& p : cpus_) p->reset();
-    controller_timer_.schedule_in(static_cast<u64>(kCpuHz / 10));
+    controller_timer_.schedule_in(static_cast<u64>(hz_ / 10));
     reset_pending_ = started_all_ = threads_next_ = false;
 }
 
@@ -222,19 +230,22 @@ void Machine::describe_boards() {
     earom[0x25] = 20;                     // log2 of the secondary cache size
     earom[0x26] = 0x02;                   // write and read triggers
     earom[0x27] = 0x01;
-    word(0x28, static_cast<u32>(kCpuHz / 2));  // the PROM doubles it for an R4400
+    word(0x28, static_cast<u32>(hz_ / 2));  // the PROM doubles it for an R4400
     word(0x2C, kBusHz);
     for (auto& p : cpus_) p->earom = earom;
 
     // Memory board: banks of 64 MiB in each leaf, the others empty.
     auto& mem = cfg_[kMemSlot];
     mem[0x01] = 2;
+    mem[0x02] = 1;  // the later revision: with an earlier one, the PROM asks on the serial console whether to test the memory
     for (unsigned leaf = 0; leaf < 2; ++leaf)
         for (unsigned bank = 0; bank < 4; ++bank) mem[0x10 + leaf * 0x40 + bank * 4] = bank < config_.ram_mb / 128 ? 1 : 7;
     // CPU board: a bit for each processor, and 0x40 registers of its own.
     cfg_[kCpuSlot][0x00] = (1u << processors()) - 1;
     cfg_[kCpuSlot][0x01] = 1;
     for (unsigned i = 0; i < processors(); ++i) cfg_[kCpuSlot][i * 0x40 + 0x19] = 0x1E;  // cache controller revision 2
+    // The R10000 board's: revision F, the first the kernel needs no detours for. (It refuses those before D.)
+    if (board_ == Board::IP25) for (unsigned i = 0; i < processors(); ++i) cfg_[kCpuSlot][i * 0x40 + kTriggers] = kControllerF;
     // IO4: the adapter types, one byte each.
     cfg_[kIo4Slot][0x05] = 0x0Eu << (8 * kEpcAdapter) | AudioBoard::kAdapterType << (8 * kAudioAdapter);
     cfg_[kIo4Slot][0x06] = 0x0Du << (8 * (kS1Adapter - 4));
@@ -289,7 +300,7 @@ bool Machine::to_input_port(unsigned channel, u8 b) {
 // ---- Processors -----------------------------------------------------------
 
 Machine::Cpu::Cpu(Machine& m, unsigned i)
-    : cpu(m.bus_, cpu_options(m.config_.processors > 1)), number(i), bus_tags(0x100000 / 8), compare_timer(m.scheduler_, [this, &m] {
+    : cpu(m.bus_, cpu_options(m.config_, m.board_)), number(i), bus_tags(0x100000 / 8), compare_timer(m.scheduler_, [this, &m] {
           compare_pending = true;
           m.lines_of(*this);
           m.schedule_compare(*this);
@@ -622,7 +633,7 @@ void Machine::trace(const char* what, u64 where, unsigned size, u64 value, bool 
 
 // ---- CPU board ------------------------------------------------------------
 
-u64 Machine::rtc() const { return static_cast<u64>(static_cast<double>(now() - rtc_start_) * (kBusHz / kCpuHz)); }
+u64 Machine::rtc() const { return static_cast<u64>(static_cast<double>(now() - rtc_start_) * (kBusHz / hz_)); }
 
 // Registers are doublewords. The PROM also stores words at a register's own
 // address and expects the register to take the value.
@@ -752,7 +763,7 @@ u32 Machine::compare(const Cpu& p) const {
 void Machine::schedule_compare(Cpu& p) {
     u32 ticks = compare(p) - static_cast<u32>(rtc());
     if (ticks == 0) ticks = ~0u;
-    p.compare_timer.schedule_in(static_cast<u64>(ticks * (kCpuHz / kBusHz)) + 1);
+    p.compare_timer.schedule_in(static_cast<u64>(ticks * (hz_ / kBusHz)) + 1);
 }
 
 u64 Machine::config_read(unsigned slot, unsigned reg) {
@@ -768,6 +779,7 @@ void Machine::config_write(unsigned slot, unsigned reg, u64 v) {
     if (slot == kIo4Slot && (reg == 0x05 || reg == 0x06)) return;
     if (slot == kCpuSlot && (reg == 0x01 || reg == 0x02 || (reg & 0x3F) == 0x19)) return;
     // The memory self-test: both leaves finish at once (bits 0-1), no bank fails (bits 4-11).
+    if (board_ == Board::IP25 && slot == kCpuSlot && (reg & 0x3F) == kTriggers) v = (v & 0x0FFFFFFF) | kControllerF;
     cfg_[slot][reg] = slot == kMemSlot && reg == 0x06 ? 0 : v;
     if (slot == kCpuSlot && (reg & 0x3F) >= 0x10 && (reg & 0x3F) <= 0x13 && reg >> 6 < cpus_.size()) schedule_compare(*cpus_[reg >> 6]);
 }
@@ -783,7 +795,7 @@ void Machine::to_cc_uart(const std::string& s) {
 }
 
 void Machine::run_uart() {
-    if (!uart_timer_.active()) uart_timer_.schedule_in(static_cast<u64>(kCpuHz / 1000));  // (about 9600 baud)
+    if (!uart_timer_.active()) uart_timer_.schedule_in(static_cast<u64>(hz_ / 1000));  // (about 9600 baud)
 }
 
 void Machine::uart_to_controller(u8 b) {
@@ -800,7 +812,7 @@ void Machine::uart_to_controller(u8 b) {
         for (auto& p : cpus_) p->rx.clear();
     } else if (b == 0x12) {  // arbitrate again
         master_known_ = false;
-        controller_timer_.schedule_in(static_cast<u64>(kCpuHz / 10));
+        controller_timer_.schedule_in(static_cast<u64>(hz_ / 10));
     } else {
         if (serial_out_) serial_out_(1, b);
         if (on_cc_uart) on_cc_uart(b);
@@ -940,12 +952,12 @@ bool Machine::large_write(u32 off, unsigned size, u64 v) {
 void Machine::schedule_rtc() {
     const unsigned rate = rtc_regs_[0x0A] & 0xF;
     if (!(rtc_regs_[0x0B] & 0x40) || rate == 0) return rtc_timer_.cancel();
-    rtc_timer_.schedule_in(static_cast<u64>(kCpuHz / 65536 * (1u << (rate < 3 ? rate + 7 : rate))));
+    rtc_timer_.schedule_in(static_cast<u64>(hz_ / 65536 * (1u << (rate < 3 ? rate + 7 : rate))));
 }
 
 // Starts at the host's time and then goes with the machine, whose speed differs: IRIX 5.3 compares the two clocks.
 u8 Machine::rtc_read(unsigned reg) {
-    const std::time_t now = started_ + static_cast<std::time_t>(this->now() / static_cast<u64>(kCpuHz));
+    const std::time_t now = started_ + static_cast<std::time_t>(this->now() / static_cast<u64>(hz_));
     const std::tm* t = std::gmtime(&now);
     int v = -1;
     switch (reg) {

@@ -28,7 +28,7 @@ const std::vector<CpuModel>& cpu_models() {
     static const std::vector<CpuModel> models = {
         // id, label, core, PRId, Config, secondary cache, Indy, Indigo2, Indigo2 IMPACT, Indigo2 IMPACT 10000, Onyx
         {"r4400sc", "R4400SC (1 MiB secondary cache)", Core::R4000, 0x0450, R4000::kDefaultConfig, 1u << 20,
-         {150, 100, 175, 200}, {150, 175, 200}, {175}, {}, {ip19::Machine::kCpuHz / 1e6}},
+         {150, 100, 175, 200}, {150, 175, 200}, {175}, {}, {ip19::cpu_hz(ip19::Board::IP19) / 1e6}},
         {"r4400sc-2mb", "R4400SC (2 MiB secondary cache)", Core::R4000, 0x0450, R4000::kDefaultConfig, 2u << 20,
          {}, {250, 200}, {250, 200}, {}, {}},
         {"r4000sc", "R4000SC (1 MiB secondary cache)", Core::R4000, 0x0430, 0x10C08263u, 1u << 20,
@@ -42,7 +42,7 @@ const std::vector<CpuModel>& cpu_models() {
         {"r5000sc", "R5000SC (512 KiB secondary cache)", Core::R5000, 0x2321, R4000::kR5000Config, 512u << 10,
          {180, 150}, {}, {}, {}, {}},
         {"r10000", "R10000 (1 MiB secondary cache)", Core::R10000, 0x0926, R4000::kR10000Config, 1u << 20,
-         {}, {}, {}, {175, 195}, {}},
+         {}, {}, {}, {175, 195}, {ip19::cpu_hz(ip19::Board::IP25) / 1e6}},
     };
     return models;
 }
@@ -114,7 +114,7 @@ const std::vector<Platform>& platforms() {
          "r4400sc-2mb", kImpact, "max-impact", false},
         {"indigo2-r10000", "Indigo2 IMPACT 10000, purple (IP28)", "Indigo2 IMPACT 10000", Board::Indigo2R10000,
          &CpuModel::impact10000, "r10000", kImpact, "max-impact", false},
-        {"onyx", "Onyx (IP19)", "Onyx", std::nullopt, &CpuModel::onyx, "r4400sc", {"re2"}, "re2", true, {1, 2, 4}},
+        {"onyx", "Onyx (IP19, IP25)", "Onyx", std::nullopt, &CpuModel::onyx, "r4400sc", {"re2"}, "re2", true, {1, 2, 4}},
     };
     return list;
 }
@@ -277,13 +277,17 @@ ip22::IndyConfig Settings::indy_config() const {
     return c;
 }
 
+ip19::Board Settings::onyx_board() const {
+    const CpuModel* model = find_cpu_model(cpu);
+    return model && model->core == mips::Core::R10000 ? ip19::Board::IP25 : ip19::Board::IP19;
+}
+
 ip19::Config Settings::onyx_config() const {
     ip19::Config c;
     c.graphics = graphics;
     c.graphics_gpu = graphics_gpu;
     c.processors = processors;
     c.ram_mb = ram_mb;
-    c.dip_switches = 4;
     if (!disk.empty()) c.drives.push_back({0, 1, ScsiDisk::Kind::Disk, disk});
     c.cdrom_drive = true;
     c.cdroms = cdroms;

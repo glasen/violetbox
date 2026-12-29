@@ -91,6 +91,7 @@ constexpr char kUsage[] =
     "                      an IO4 PROM (io4prom.bin) and, for the one of IRIX 5.3, the graphics' GE10prom.u\n"
     "  --io4-prom VERSION  which IO4 PROM, if there are several: 3.14 (IRIX 5.3), 4.21 (6.5.22); default: the newest\n"
     "  --nvram FILE        the machine's settings memory, kept in this file\n"
+    "  --cpu r10000        the processor board with R10000s (IP25) instead of R4400s; needs its PROM\n"
     "  --cpus N            1 (default), 2 or 4 processors\n"
     "  --ram MB            128 (default) or 256\n"
     "  --graphics BOARD    re2 (RealityEngine2; re2,gpu: this computer's graphics card draws) or none (the\n"
@@ -116,6 +117,7 @@ int main(int argc, char** argv) try {
     sg::ip19::Config config;
     std::string nvram_path, picture, sound;
     std::string rom_folder = "roms", io4_version;
+    sg::ip19::Board board = sg::ip19::Board::IP19;
     double seconds = 0, charge = 1;
     bool net = false;
     std::deque<std::pair<double, std::string>> actions;
@@ -168,6 +170,7 @@ int main(int argc, char** argv) try {
             if (orders < 0) throw std::runtime_error("cannot open what --do names");
         }
         else if (a == "--net") net = choice(a, next(), "user");
+        else if (a == "--cpu") board = choice(a, next(), "r10000") ? sg::ip19::Board::IP25 : sg::ip19::Board::IP19;
         else if (a == "--cpus") config.processors = static_cast<unsigned>(std::stoul(next()));
         else if (a == "--ram") config.ram_mb = static_cast<unsigned>(std::stoul(next()));
         else if (a == "--graphics") {
@@ -192,7 +195,7 @@ int main(int argc, char** argv) try {
         }
         else throw std::runtime_error("unknown option " + a + " (--help lists the options)");
     }
-    sg::ip19::Roms roms = sg::ip19::find_roms(rom_folder, io4_version, config.graphics);
+    sg::ip19::Roms roms = sg::ip19::find_roms(rom_folder, io4_version, config.graphics, board);
     config.cpu_prom = std::move(roms.cpu_prom), config.io4_flash = std::move(roms.io4_flash), config.board_rom = std::move(roms.board_rom);
     if (seconds <= 0) seconds = 60;
     std::unique_ptr<sg::net::NetBackend> network;
@@ -219,9 +222,9 @@ int main(int argc, char** argv) try {
     machine.on_cc_uart = out;
     machine.on_serial = [&](unsigned duart, unsigned ch, sg::u8 b) {
         if (duart == 2 && ch == 0) out(b);
-        else if (trace) std::fprintf(stderr, "[%8.3f] duart %u channel %u: %02x\n", static_cast<double>(machine.cpu().cycles()) / machine.kCpuHz, duart, ch, b);
+        else if (trace) std::fprintf(stderr, "[%8.3f] duart %u channel %u: %02x\n", static_cast<double>(machine.cpu().cycles()) / machine.cycles_per_second(), duart, ch, b);
     };
-    const auto stamp = [&] { return static_cast<double>(machine.cpu().cycles()) / machine.kCpuHz; };
+    const auto stamp = [&] { return static_cast<double>(machine.cpu().cycles()) / machine.cycles_per_second(); };
     machine.on_panel = [&](const std::string& s) {
         std::fflush(stdout);
         std::fprintf(stderr, "[%8.3f panel] %s\n", stamp(), s.c_str() + (s[0] == 'M'));
@@ -272,7 +275,7 @@ int main(int argc, char** argv) try {
     bool in_last_part = false;
     while (!quit && stamp() < seconds && !machine.cpu().stop_requested()) {
         if (!in_last_part && stamp() >= seconds - last_part) in_last_part = true, part_start = std::chrono::steady_clock::now();
-        machine.run(watching ? 100 : static_cast<sg::u64>(machine.kCpuHz / 100));
+        machine.run(watching ? 100 : static_cast<sg::u64>(machine.cycles_per_second() / 100));
         while (!actions.empty() && actions.front().first <= stamp()) {
             act(machine, actions.front().second, save_picture);
             actions.pop_front();

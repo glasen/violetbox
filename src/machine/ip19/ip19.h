@@ -26,6 +26,7 @@
 #include "machine/ip19/audio_board.h"
 #include "machine/ip19/enet.h"
 #include "machine/ip19/keyboard.h"
+#include "machine/ip19/roms.h"
 #include "machine/ip19/s1.h"
 #include "machine/ip19/venice.h"
 #include "machine/machine.h"
@@ -34,11 +35,10 @@
 namespace sg::ip19 {
 
 struct Config {
-    std::vector<u8> cpu_prom;   // 128 KiB, at 0x1FC00000
+    std::vector<u8> cpu_prom;   // 128 KiB, at 0x1FC00000; it decides which processor board this is
     std::vector<u8> io4_flash;  // the IO4 board's flash, as the CPU PROM reads it
     std::vector<u8> nvram;      // 4 KiB; empty: blank
-    // The system controller's virtual DIP switches: 4 skips the memory self-test, which the CPU PROM otherwise asks
-    // about on the serial console, waiting for an answer.
+    // The system controller's virtual DIP switches, for tests: 0x10 skips the CPU PROM's self-tests.
     u16 dip_switches = 0;
     unsigned processors = 1;  // 1, 2 or 4, all on one board
     unsigned ram_mb = 128;    // or 256: one or two banks of 64 MiB in each leaf of the memory board
@@ -68,7 +68,7 @@ struct Config {
 
 class Machine final : public sg::Machine {
 public:
-    static constexpr double kCpuHz = 150e6;
+    static constexpr double kCpuHz = cpu_hz(Board::IP19);
     static constexpr u32 kBusHz = 47619048;  // Everest bus and real-time counter
     static constexpr unsigned kMaxProcessors = 4;
     // How many cycles a processor runs at a time, and so how far it gets ahead
@@ -92,7 +92,7 @@ public:
     unsigned processors() const override { return static_cast<unsigned>(cpus_.size()); }
     mips::R4000& processor(unsigned i) override { return cpus_[i]->cpu; }
     Progress progress() override { return {earliest(), pace_instructions_, pace_idle_}; }
-    double cycles_per_second() const override { return kCpuHz; }
+    double cycles_per_second() const override { return hz_; }
     Display* graphics() override { return config_.graphics ? &venice_->raster() : nullptr; }
     void mouse_motion(int right, int up, unsigned buttons, int wheel = 0) override;
     void set_audio(ip22::Hpc3::AudioSink sink, ip22::Hpc3::AudioSource source) override;
@@ -134,6 +134,9 @@ private:
     static constexpr unsigned kNvramVersion = 1, kNvramConsole = 2, kNvramNonstop = 0x113, kNvramRequest = 0x31B, kNvramChecksum = 0x368;
     enum Request : u8 { kHalt = 1, kPowerDown, kRestart, kReboot };  // (kRestart: to the PROM's menu, what `init 0` asks for)
     static constexpr unsigned kCpuSlot = 1, kMemSlot = 2, kIo4Slot = 3;
+    // Of the R10000 board, for each processor: when the cache controller answers and writes back, and its revision above that.
+    static constexpr unsigned kTriggers = 0x20;
+    static constexpr u32 kControllerF = 0x50000000;
     static constexpr unsigned kEpcAdapter = 1, kAudioAdapter = 2, kS1Adapter = 4, kGraphicsAdapter = 5;
     static constexpr unsigned kConsoleDuart = 2, kConsoleChannel = 0;
     static constexpr unsigned kKeyboardDuart = 0, kKeyboardChannel = 0, kMouseChannel = 1;
@@ -241,6 +244,8 @@ private:
     void trace(const char* what, u64 where, unsigned size, u64 value, bool write);
 
     Config config_;
+    const Board board_;
+    const double hz_;
     ip22::Hpc3::AudioSink audio_sink_;
     ip22::Hpc3::AudioSource audio_source_;
     std::vector<u8> ram_, nvram_;

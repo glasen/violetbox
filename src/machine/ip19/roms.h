@@ -9,6 +9,10 @@
 
 namespace sg::ip19 {
 
+// The processor boards: with R4400s, and with R10000s.
+enum class Board { IP19, IP25 };
+constexpr double cpu_hz(Board b) { return b == Board::IP25 ? 195e6 : 150e6; }
+
 struct Roms {
     std::vector<u8> cpu_prom;
     std::vector<u8> io4_flash;
@@ -21,7 +25,10 @@ struct Roms {
 // The IO4 PROM is the newest one, or the one with the version asked for
 // ("3.14"); one older than 4.00 needs the graphics board's own ROM. Throws a
 // std::runtime_error that says which file is missing.
-Roms find_roms(const std::string& folder, const std::string& io4_version, bool graphics);
+Roms find_roms(const std::string& folder, const std::string& io4_version, bool graphics, Board board = Board::IP19);
+
+// Which board a processor PROM is for.
+Board board_of(const std::vector<u8>& cpu_prom);
 
 // SGI's file with the IO4 PROM (io4prom.bin) as it lies in the board's flash;
 // a copy of the flash stays as it is. Empty: neither of them, or damaged.

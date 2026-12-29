@@ -171,7 +171,7 @@ std::vector<PromImage> scan_proms(const std::string& folder) {
 // The PROM system a machine needs.
 static const char* prom_system(const Settings& s) {
     const auto board = platform_of(s).board;
-    if (!board) return "ip19";
+    if (!board) return s.onyx_board() == ip19::Board::IP25 ? "ip25" : "ip19";
     switch (*board) {
         case ip22::Board::Indigo2: return "ip22";
         case ip22::Board::Indigo2R10000: return "ip28";
@@ -229,9 +229,9 @@ bool select_prom(const Settings& s, PromImage& out, std::string& error) {
     const std::string folder = prom_folder(s);
     if (!platform_of(s).board) {  // the Onyx has several ROMs; the IO4 board's makes the difference
         try {
-            const ip19::Roms roms = ip19::find_roms(folder, s.prom_version, s.graphics);
+            const ip19::Roms roms = ip19::find_roms(folder, s.prom_version, s.graphics, s.onyx_board());
             out = {};
-            out.system = "ip19";
+            out.system = prom_system(s);
             out.path = roms.io4_path;
             out.version = roms.io4_version_text();
             return true;

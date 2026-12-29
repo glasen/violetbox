@@ -202,7 +202,7 @@ TEST(settings_platform_limits_processor_clock_and_memory) {
         for (const char* g : p.graphics) CHECK(app::find_graphics_model(g) != nullptr);
     }
     const app::Platform& onyx = *app::find_platform("onyx");
-    CHECK_STR(offered(onyx), std::string("r4400sc 150"));
+    CHECK_STR(offered(onyx), std::string("r4400sc 150 r10000 195"));
     CHECK_EQ(onyx.graphics.size(), 1u);
     CHECK(onyx.takes("re2"));
     CHECK((onyx.ram_sizes() == std::vector<unsigned>{128, 256}));
@@ -316,7 +316,6 @@ TEST(settings_onyx_describes_its_own_machine) {
     CHECK_EQ(config.drives[0].id, 1u);
     CHECK_EQ(config.cdroms.size(), 1u);
     CHECK_EQ(config.console, 'g');
-    CHECK_EQ(config.dip_switches, 4);  // the PROM asks no questions
     CHECK_EQ(config.ram_mb, 128u);
     s.ram_mb = 256;
     CHECK(app::check_hardware(s, false, error));

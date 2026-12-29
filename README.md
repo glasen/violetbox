@@ -1,7 +1,7 @@
 # Violetbox
 
 An open-source emulator for the SGI **Indy** and **Indigo²** (IP22, and the
-R10000 Indigo², IP28) and, in part, the **Onyx** (IP19): MIPS R4000, R4400, R4600, R5000 and R10000
+R10000 Indigo², IP28) and, in part, the **Onyx** (IP19, IP25): MIPS R4000, R4400, R4600, R5000 and R10000
 processors, the MC/HPC3/IOC2 chipset, **Newport (REX3)** graphics and, on
 the Indigo², **IMPACT** graphics, and the Onyx's **RealityEngine²**. The aim is to run the
 original boot PROM and IRIX unmodified, at or above the speed of the real
@@ -91,7 +91,7 @@ Violetbox is under active development. What works today:
   stencil images); several programs can share texture memory, with IRIX
   paging their textures in and out when together they need more than it
   holds.
-- **Onyx (IP19):** with `--machine onyx`, one, two or four R4400 at 150 MHz, 128 or 256 MB and
+- **Onyx (IP19, IP25):** with `--machine onyx`, one, two or four R4400 at 150 MHz or R10000 at 195 MHz, 128 or 256 MB and
   RealityEngine² graphics. IRIX 6.5.22 and 5.3 run to the desktop, with
   keyboard, mouse, SCSI disk and CD-ROM and networking, 5.3 also with sound. OpenGL and IRIS GL programs draw through
   the board, textures and multisampling included. See [The Onyx](#the-onyx).
@@ -123,7 +123,7 @@ See [Known limitations](#known-limitations) and the [Roadmap](#roadmap).
 | Graphics | XZ and, on the Indigo², Elan and Extreme (GR2: the commands of the HQ2 and GE7s, not their microcode; RE3, VC1, XMAP5, Bt457) | working |
 | Graphics (Indigo²) | Solid, High and Maximum IMPACT with up to 4 MB texture memory (HQ3, one or two GE11s and RE4s, PP1, TE1, VC3, XMAP, CMAP, RAMDAC), 3D drawn by this computer's graphics card or the processor | complete |
 | Keyboard / mouse | 8042-compatible PS/2 | working |
-| Onyx | IP19 processor board with one, two or four R4400SC, MC3 memory board, IO4 board (EPC: serial ports, clock, NVRAM, Ethernet; S1 with WD33C95A SCSI), serial keyboard and mouse | working |
+| Onyx | IP19 processor board with one, two or four R4400SC, or IP25 with R10000, MC3 memory board, IO4 board (EPC: serial ports, clock, NVRAM, Ethernet; S1 with WD33C95A SCSI), serial keyboard and mouse | working |
 | Graphics (Onyx) | RealityEngine² (its commands, not its microcode), drawn by this computer's graphics card or the processor | 2D and most of OpenGL |
 | Ethernet | Seeq 80C03 | working |
 | Audio | HAL2 | working (playback and recording) |
@@ -208,7 +208,7 @@ The machines and what each can be fitted with:
 | Indigo² (teal) | R4000SC 100, R4400SC with 1 MB of secondary cache 150/175/200, with 2 MB 200/250, R4600SC 133 | XL 24-bit, XZ, the later XZ (Elan), Extreme |
 | Indigo² IMPACT (purple) | R4400SC with 1 MB of secondary cache 175, with 2 MB 200/250 | Solid, High or Maximum IMPACT |
 | Indigo² IMPACT 10000 (purple) | R10000 175/195 | Solid, High or Maximum IMPACT |
-| Onyx | one, two or four R4400SC with 1 MB of secondary cache 150 | RealityEngine² |
+| Onyx | one, two or four R4400SC with 1 MB of secondary cache 150, or R10000 195 | RealityEngine² |
 
 High and Maximum IMPACT come with 1 or 4 MB of texture memory, High IMPACT AA
 (a second geometry engine) with 1 MB; Solid IMPACT has none, and IRIX draws its
@@ -250,7 +250,8 @@ what that machine can be fitted with and whether its PROM is there):
 
 It needs these ROM files in the ROM folder, under any names:
 
-- the PROM of the IP19 processor board (128 KiB);
+- the PROM of the processor board: IP19 for the R4400, IP25 for the R10000
+  (`--cpu r10000`);
 - a PROM of the IO4 board: `io4prom.bin`, as IRIX has it for updating the
   board (IRIX 6.5.22 has version 4.21, 5.3 has 3.14). Of several the newest
   is used, which starts both systems; `--debug prom=3.14` takes another;
@@ -263,9 +264,13 @@ a power button: shut IRIX down (`init 0`, or *System > Shut Down System* on the 
 goes off when it has finished. (A real one then waits in the PROM's menu for somebody to turn the key. To
 get to that menu, choose *Stop for Maintenance* while it starts.)
 
-It has one processor unless told otherwise (`--cpu 2x`, `--cpu 4x`, or
+It has one processor unless told otherwise (`--cpu 2x`, `--cpu 4xr10000`, or
 *Processors* in the settings). While two or more have work, each runs on its
 own thread of the host; otherwise they take turns on one.
+
+IRIX is installed for one of the two processor boards: a disk made with the
+R4400 does not start with the R10000, nor the other way round. The R10000
+needs IRIX 6.2 or later.
 
 It has the *Audio/Serial Option*, a sound board like the Indy's (without its
 serial ports). IRIX's driver for it was on a CD of its own, "Audio/Serial

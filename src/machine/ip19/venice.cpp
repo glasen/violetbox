@@ -34,10 +34,13 @@ void seal(std::vector<u8>& rom) {
 // A ROM of our own with nothing in it but a video format: enough for the IO4 PROM of IRIX 6.5.
 const std::vector<u8>& plain_rom() {
     static const std::vector<u8> rom = [] {
-        constexpr u32 kSize = 0x2000, kPrograms = 24, kAt = 0x81700000, kVideoFormat = 20, kFormat = 0x100;
+        constexpr u32 kSize = 0x2000, kPrograms = 24, kAt = 0x81700000, kVideoFormat = 20, kFormat = 0x100, kOneWord = 0xC0;
         std::array<u32, kSize / 4> words{0x11EE, kSize, 0, 0xD};
         words[7] = kAt + 0x20;
         for (u32 i = 0; i < kPrograms; ++i) words[8 + i] = kAt + 0x80;  // a length of 0
+        // The programs for the geometry engines have one word: with none, the PROM pads them by a count it never set.
+        for (u32 i : {16u, 17u}) words[8 + i] = kAt + kOneWord;
+        words[kOneWord / 4] = 4;
         words[8 + kVideoFormat] = kAt + kFormat;
         words[kFormat / 4 + 4] = VeniceRaster::kWidth;
         words[kFormat / 4 + 5] = VeniceRaster::kHeight;
@@ -93,6 +96,14 @@ static u32 words_wanted(u32 cmd) {
         case 0x138: return 26;
         case 0x12E: return 30;
         case 0x12F: case 0x16F: case 0x1AF: return 32;
+        // The IO4 PROM's, for its own screen
+        case 0x0CE: case 0x170: case 0x327: case 0x343: return 1;
+        case 0x017: case 0x185: case 0x301: return 2;
+        case 0x302: return 3;
+        case 0x01D: case 0x05D: case 0x308: return 4;
+        case 0x1B7: return 5;
+        case 0x306: return 6;
+        case 0x32B: return 32;  // part of a program: its address, how many words of it are used, and room for 30
         default: return VeniceGl::iris_words(cmd);
     }
 }
@@ -239,14 +250,21 @@ void Venice::fifo_word(u32 at, u32 v) {
     if (flushed_ && cmd_ && words_.size() < whole) return;
     if (cmd == 0 && !(at & 0x8000)) {
         // With no command open, or after its last word, the next one is a command's number: display lists consist of these.
-        const bool image = in_list_ && cmd_ == 0x1C0;
-        const u32 wanted = image && !words_.empty() ? 1 + words_[0] : kWords[cmd_];
-        if (!cmd_ || (wanted && words_.size() >= wanted)) {
+        if (!cmd_ || (kWords[cmd_] && words_.size() >= kWords[cmd_] && !in_list_)) {
             if (cmd_) command(cmd_, words_);
             words_.clear();
-            cmd_ = v & 0x3FF;
+            cmd_ = v & 0x7FF;  // (with 0x400, its first word is how many follow)
             in_list_ = true;
-        } else words_.push_back(v);
+            return;
+        }
+        words_.push_back(v);
+        const bool counted = cmd_ == 0x1C0 || (cmd_ & 0x400);
+        if (const u32 wanted = counted ? 1 + words_[0] : kWords[cmd_]; in_list_ && wanted && words_.size() >= wanted) {
+            if (cmd_ & 0x400) words_.erase(words_.begin());
+            command(cmd_, words_);
+            words_.clear();
+            cmd_ = 0;
+        }
         return;
     }
     in_list_ = false;

@@ -59,7 +59,12 @@ std::vector<u8> io4_flash_image(std::vector<u8> file) {
 
 std::string Roms::io4_version_text() const { return version_text(io4_version); }
 
-Roms find_roms(const std::string& folder, const std::string& io4_version, bool graphics) {
+Board board_of(const std::vector<u8>& cpu_prom) {
+    static constexpr std::string_view kName = "IP25 PROM";
+    return std::search(cpu_prom.begin(), cpu_prom.end(), kName.begin(), kName.end()) != cpu_prom.end() ? Board::IP25 : Board::IP19;
+}
+
+Roms find_roms(const std::string& folder, const std::string& io4_version, bool graphics, Board board_type) {
     std::error_code ec;
     if (!std::filesystem::is_directory(folder, ec)) throw std::runtime_error("there is no ROM folder " + folder + " (--roms DIR names another)");
     Roms roms;
@@ -71,20 +76,20 @@ Roms find_roms(const std::string& folder, const std::string& io4_version, bool g
         std::ifstream f(entry.path(), std::ios::binary);
         std::vector<u8> d{std::istreambuf_iterator<char>(f), {}};
         if (d.size() < 0x20) continue;
-        static constexpr std::string_view kName = "IP19 PROM (";
+        const std::string_view name = board_type == Board::IP25 ? "IP25 PROM" : "IP19 PROM (";
         if (has(d, 0, "JFK4") || has(d, 0, "JKSW")) {
             const unsigned version = word(d, 0x14);
             if (d = io4_flash_image(std::move(d)); d.empty()) damaged += "\n  (" + entry.path().filename().string() + " is damaged)";
             else io4[version] = {std::move(d), entry.path().string()};
         } else if (word(d, 0) == 0x11EE) {
             if ((word(d, 0xC) & 0xFFFF) == 0xD) board = std::move(d);  // (0xE: for the 64-bit machines)
-        } else if (d.size() == 0x20000 && std::search(d.begin(), d.end(), kName.begin(), kName.end()) != d.end()) {
+        } else if (d.size() == 0x20000 && std::search(d.begin(), d.end(), name.begin(), name.end()) != d.end()) {
             roms.cpu_prom = std::move(d);
             roms.cpu_prom_path = entry.path().string();
         }
     }
     const auto missing = [&](const std::string& what) { return std::runtime_error("the Onyx needs " + what + ", which is not in " + folder + damaged); };
-    if (roms.cpu_prom.empty()) throw missing("the PROM of its IP19 processor board (128 KiB)");
+    if (roms.cpu_prom.empty()) throw missing(std::string("the PROM of its ") + (board_type == Board::IP25 ? "IP25" : "IP19") + " processor board (128 KiB)");
     if (io4.empty()) throw missing("the PROM of its IO4 board (io4prom.bin of an IRIX release)");
     auto chosen = std::prev(io4.end());
     if (!io4_version.empty()) {

@@ -607,6 +607,27 @@ TEST(ip19_venice_prom_screen) {
     CHECK_EQ(out[5 * 1280 + 300], 0xFF0000u);
 }
 
+// The R10000 board has no addresses for commands: all is words, a command's number before its own. It needs no write
+// after the last one.
+TEST(ip19_venice_commands_as_words) {
+    Board b;
+    const auto words = [&](std::initializer_list<u32> list) { for (const u32 w : list) b.venice.fifo_write(0, w); };
+    words({0x308, 5, 0, 0, 0});
+    CHECK_EQ(b.reg(0x9000), 5u);
+    words({0x7F7, 3, 0, 1, 0x306});  // microcode: how many words follow, then those, which are no commands
+    words({0x32B, 0x1000, 1});
+    for (int i = 0; i < 30; ++i) words({0xDEADBEEF});
+    words({0x306, 1, 0, 0, 0, 0, 0, 0x01D, 7, 255, 0, 0, 0x170, 7, 0x05D, 10, 20, 11, 21});
+    words({0x017, 100, 50, 0x0CE, 0, 0x1B7, 0, 3, 2, 1, ~0u, 0x1C0, 1, 0x8000A000, 0x185, 9, 0});
+    std::vector<u32> out;
+    b.venice.raster().compose(out);
+    const auto at = [&](u32 x, u32 up) { return out[(1023 - up) * 1280 + x]; };
+    CHECK_EQ(at(10, 20), 0xFF0000u);
+    CHECK_EQ(at(12, 21), 0u);
+    CHECK_EQ(at(101, 49), 0xFF0000u);
+    CHECK_EQ(at(103, 49), 0u);
+}
+
 // A ROM from a file: filled up to the size it names, with the sum it lacks; the arrow then counts the blank start of a line too.
 TEST(ip19_venice_rom_file) {
     Board b{false};
@@ -1207,6 +1228,12 @@ TEST(ip19_roms_are_found_by_contents) {
     CHECK_EQ(ip19::find_roms(dir.string(), "3.14", false).io4_version, 314u);
     CHECK(error("3.14", true).find("GE10prom.u") != std::string::npos);
     CHECK(error("5.00", false).find("3.14, 4.21") != std::string::npos);
+    std::vector<u8> r10000(0x20000);
+    text(r10000, 0x500, "EVEREST IP25 PROM ");
+    save("e", r10000);
+    CHECK(ip19::find_roms(dir.string(), "", true, ip19::Board::IP25).cpu_prom == r10000);
+    CHECK(ip19::find_roms(dir.string(), "", true).cpu_prom == cpu);
+    CHECK(ip19::board_of(r10000) == ip19::Board::IP25 && ip19::board_of(cpu) == ip19::Board::IP19);
     std::vector<u8> board(0x20);
     put(board, 0, 0x11EE), put(board, 12, 0x3000D);
     save("d", board);
@@ -1366,6 +1393,23 @@ TEST(ip19_front_panel_shows_what_the_machine_sends) {
     CHECK(shown("\x18SMTesting\n\x18SPB+D\n") == (D{"Testing", "B+D", {}}));
     CHECK(shown("\x18SMReady.\n\x18SPB+\n\x18SH1,16,99,0,3,0,0\n") == (D{"Ready.", "", {1, 16, 16, 0, 3}}));
     CHECK(shown("\x18SH5,5\n\x18SH\n") == (D{}));
+}
+
+// The PROM says which board it is for. The R10000 board's kernel wants a later cache controller, also after it set that register's other bits.
+TEST(ip19_prom_decides_the_processor_board) {
+    for (const bool r10000 : {false, true}) {
+        Program p;
+        p.add({MFC0(t1, 15), SW(t1, 0, s1), ORI(t2, t0, 0x8900), ORI(t1, zero, 7), SD(t1, 0, t2), LD(t3, 0, t2), SW(t3, 4, s1)});
+        p.stop();
+        ip19::Config c = p.config(1, false);
+        const std::string name = r10000 ? "IP25 PROM" : "IP19 PROM (";
+        std::copy(name.begin(), name.end(), c.cpu_prom.begin() + 0x500);
+        ip19::Machine m(std::move(c));
+        m.run(100000);
+        CHECK_EQ(m.ram_word(Program::kShared) >> 8, r10000 ? 9u : 4u);
+        CHECK_EQ(m.ram_word(Program::kShared + 4), r10000 ? 0x50000007u : 7u);
+        CHECK_EQ(m.cycles_per_second(), r10000 ? 195e6 : 150e6);
+    }
 }
 
 // Each adds to one counter with LL and SC; then, holding a lock, each compares the bus clock with what the last holder read.

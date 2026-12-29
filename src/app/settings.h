@@ -119,6 +119,7 @@ struct Settings {
     u32 test_run_config = 0;
 
     ip22::IndyConfig indy_config() const;
+    ip19::Board onyx_board() const;  // the processor board it needs
     ip19::Config onyx_config() const;  // but for its ROMs
 };
 
