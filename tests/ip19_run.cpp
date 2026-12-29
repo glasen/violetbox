@@ -86,12 +86,13 @@ void act(sg::ip19::Machine& machine, const std::string& action, const std::funct
 }
 
 constexpr char kUsage[] =
-    "sg_ip19: runs the Onyx (R4400s at 150 MHz, 128 MB) by a script, without a window\n"
+    "sg_ip19: runs the Onyx (R4400s at 150 MHz) by a script, without a window\n"
     "  --roms DIR          folder with all ROM files, under any names (default: roms). Needed: the IP19 PROM,\n"
     "                      an IO4 PROM (io4prom.bin) and, for the one of IRIX 5.3, the graphics' GE10prom.u\n"
     "  --io4-prom VERSION  which IO4 PROM, if there are several: 3.14 (IRIX 5.3), 4.21 (6.5.22); default: the newest\n"
     "  --nvram FILE        the machine's settings memory, kept in this file\n"
     "  --cpus N            1 (default), 2 or 4 processors\n"
+    "  --ram MB            128 (default) or 256\n"
     "  --graphics BOARD    re2 (RealityEngine2; re2,gpu: this computer's graphics card draws) or none (the\n"
     "                      default: serial console here)\n"
     "  --disk FILE         hard disk image; may be repeated\n"
@@ -168,6 +169,7 @@ int main(int argc, char** argv) try {
         }
         else if (a == "--net") net = choice(a, next(), "user");
         else if (a == "--cpus") config.processors = static_cast<unsigned>(std::stoul(next()));
+        else if (a == "--ram") config.ram_mb = static_cast<unsigned>(std::stoul(next()));
         else if (a == "--graphics") {
             std::string v = next();
             config.graphics_gpu = v.ends_with(",gpu");
