@@ -1969,6 +1969,44 @@ TEST(ip19_venice_gl_magnified_textures) {
 }
 
 // Images through a filter, and counted: how many pixels have which value, and the lowest and highest
+TEST(ip19_venice_gl_images_of_both_libraries) {
+    const auto f = Board::f;
+    for (const bool old : {false, true}) {  // IRIX 6.5's, 5.3's
+        Board b;
+        b.program();
+        if (old) b.send(0x1FD, {1, 0x10, 0, 0});
+        const auto& planes = b.venice.raster().planes_gl;
+        const std::size_t place = std::size_t{231} * planes.kWidth + 100;
+        // ABGR as floats: only the format says so on both
+        b.send(0x1F2, {0, 0});
+        b.send(0x035, {0, 0, 64, 32});
+        b.send(0x074, {f(-1), f(-1), 0});
+        b.send(0x114, {0xB, 0});
+        b.send(0x114, {0xC, 9});
+        b.send(0x12C, {1, 1, 0, 0, 4, 9, 0, old ? 0u : 1u, 0x30003F80, 0x20202020, 0x20202020, 0x2461111, 0x2461111, 0x2461111, 0x2461111, 4, 0, 0, 0});
+        b.data({f(1), f(1), 0, 0});
+        CHECK_EQ(b.pixel(0, 0), 0x0000FFu);
+        // A stencil value, shifted by one, and three more
+        b.send(0x114, {0, 1});
+        b.send(0x114, {6, 3});
+        b.send(0x114, {0xB, 8});
+        b.send(0x114, {0xC, 2});
+        b.send(0x028, {1, 1, 0, 0, 1, 0, 0, 0xF000000, 8, 8, 0x3331, 0, 1, 0, 0, 0});
+        b.data({0x05000000});
+        CHECK_EQ(planes.stencil[place], 13u);
+        // A depth: 5.3 repeats the scale as a whole number, which means nothing
+        b.send(0x071, {0xB71});
+        b.send(0x009, {7});
+        b.send(0x094, {0xD1E, old ? 1u : f(0.5f)});
+        b.send(0x094, {0xD1F, old ? 0u : f(0.125f)});
+        b.send(0x114, {0xB, 9});
+        b.send(0x114, {0xC, 9});
+        b.send(0x12C, {1, 1, 0, 0, 1, 9, 0, 0, 0x3F80, 0x20202020, 0x20202020, 0x2461111, 0x2461111, 0x2461111, 0x2461111, 1, 0, 0, 0});
+        b.data({f(0.5f)});
+        CHECK(std::abs(planes.depth[place] - (old ? 0.5f : 0.375f)) < 0.001f);
+    }
+}
+
 TEST(ip19_venice_gl_filters_and_counts_images) {
     Board b;
     b.program();

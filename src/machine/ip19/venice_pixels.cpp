@@ -19,7 +19,7 @@ namespace {
 enum Format : u32 { kAbgr = 0, kRgba = 2, kRgb = 3, kLuminance = 4, kLuminanceAlpha = 5, kAlpha = 6, kIndex = 7, kStencil = 8, kDepth = 9, kRed = 0xA, kGreen = 0xB, kBlue = 0xC };
 enum Type : u32 { kBit = 0, kByte = 1, kUnsignedByte = 2, kShort = 5, kUnsignedShort = 6, kInt = 7, kUnsignedInt = 8, kFloat = 9 };
 // The settings of command 114 that say how images look
-constexpr u32 kDrawFormat = 0xB, kDrawType = 0xC, kReadFormat = 0xD, kReadType = 0xE;
+constexpr u32 kShift = 0, kOffset = 6, kDrawFormat = 0xB, kDrawType = 0xC, kReadFormat = 0xD, kReadType = 0xE;
 constexpr u32 kFloatBits = 32;
 
 u32 type_bits(u32 type) {
@@ -215,8 +215,10 @@ bool VeniceGl::through(std::vector<Vec>& image, int& width, int& height) {
     return !(s_.extremes && extremes_.sink);
 }
 
+float VeniceGl::shifted(float index) const { return std::ldexp(index, static_cast<s32>(settings_[kShift])) + static_cast<float>(static_cast<s32>(settings_[kOffset])); }
+
 float VeniceGl::transferred_index(float index, bool stencil) const {
-    index = std::ldexp(index, static_cast<int>(transfer_.shift)) + transfer_.offset;
+    index = shifted(index);
     if (stencil ? !transfer_.map_stencil : !transfer_.map_color) return index;
     const auto& map = maps_[stencil ? 1 : 0];
     return map.empty() ? index : map[static_cast<u32>(static_cast<s64>(index)) & (map.size() - 1)];
@@ -266,7 +268,7 @@ void VeniceGl::draw_value(int x, int y, u32 format, const Vec& c) {
 
 VeniceGl::Vec VeniceGl::from_index(float index) const {
     if (indexed()) return {transferred_index(index, false), 0, 0, 1};
-    index = std::ldexp(index, static_cast<int>(transfer_.shift)) + transfer_.offset;
+    index = shifted(index);
     Vec c{0, 0, 0, 1};
     for (unsigned i = 0; i < 4; ++i)
         if (const auto& map = maps_[2 + i]; !map.empty()) c[i] = map[static_cast<u32>(static_cast<s64>(index)) & (map.size() - 1)];
@@ -475,8 +477,7 @@ bool VeniceGl::pixel_command(u32 cmd, std::span<const u32> w) {
             if (what == 0) transfer_.map_color = v != 0;
             else if (what <= 8) (what & 1 ? transfer_.scale : transfer_.bias)[(what - 1) / 2] = v;
             else if (what == 0xD11) transfer_.map_stencil = v != 0;
-            else if (what == 0xD12) transfer_.shift = v;
-            else if (what == 0xD13) transfer_.offset = v;
+            else if (what >= 0xD10 && what < 0xD20 && old_library_) return true;  // each setting's value once more, but cut to a whole number
             else if (what == 0xD1E) transfer_.depth_scale = v;
             else if (what == 0xD1F) transfer_.depth_bias = v;
             else if (what >= 0x801C && what < 0x8020) transfer_.filter_scale[what - 0x801C] = v;
@@ -536,7 +537,7 @@ bool VeniceGl::pixel_command(u32 cmd, std::span<const u32> w) {
             if (n < 16) return false;
             const u32 format = settings_[kDrawFormat];
             const bool color = format != kIndex && format != kStencil && format != kDepth;
-            begin(color ? described(w[0], w[1], w[5], w[7] & 1, w[9], w[10]) : named(w[0], w[1], format, w[5]), w[15]);
+            begin(color ? described(w[0], w[1], w[5], format == kAbgr, w[9], w[10]) : named(w[0], w[1], format, w[5]), w[15]);
             return true;
         }
         case 0x122: case 0x165:

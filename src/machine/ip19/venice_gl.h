@@ -211,6 +211,7 @@ private:
     bool whole_images() const { return s_.filter || s_.filter_parted || s_.histogram || s_.extremes; }
     bool through(std::vector<Vec>& image, int& width, int& height);
     float transferred_index(float index, bool stencil) const;
+    float shifted(float index) const;
     Vec from_index(float index) const;
 
     // Of an evaluator: what a vertex gets from one or two parameters
@@ -403,9 +404,10 @@ private:
     u32 error_ = 0;
 
     std::array<u32, 16> settings_{};  // of command 114
+    bool old_library_ = false;        // the program has IRIX 5.3's OpenGL
     struct {
         Vec scale{1, 1, 1, 1}, bias{};
-        float depth_scale = 1, depth_bias = 0, shift = 0, offset = 0;
+        float depth_scale = 1, depth_bias = 0;
         Vec matrix_scale{1, 1, 1, 1}, matrix_bias{};  // after the colour matrix
         Vec filter_scale{1, 1, 1, 1}, filter_bias{};  // after a filter
         bool map_color = false, map_stencil = false;

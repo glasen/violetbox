@@ -1643,6 +1643,7 @@ bool VeniceGl::command(u32 cmd, std::span<const u32> w) {
             if (at(1) > 0xFF) return pixel_command(cmd, w);  // (6.5: a histogram, there is its format)
             s_.draw_buffer = read_buffer_ = at(2) & 1 ? 0x405 : 0x404;
             stereo_ = at(2) & 2;
+            old_library_ = true;
             break;
         case 0x0E0:  // on?, 0, what alpha does (choose the samples; the same, and become 1; nothing), the mask (negative: its opposite), samples
             if (window_samples_ != w[4]) sample_window(w[4]);
