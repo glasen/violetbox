@@ -82,6 +82,16 @@ void Machine::serial_input(unsigned channel, u8 byte) {
     serial_pending_.store(true, std::memory_order_release);
 }
 
+std::optional<u8> Machine::take_serial(unsigned channel) {
+    std::lock_guard<std::mutex> lock(serial_mutex_);
+    const auto it = std::find_if(serial_in_.begin(), serial_in_.end(), [&](const auto& e) { return e.first == channel; });
+    if (it == serial_in_.end()) return std::nullopt;
+    const u8 byte = it->second;
+    serial_in_.erase(it);
+    if (serial_in_.empty()) serial_pending_.store(false, std::memory_order_release);
+    return byte;
+}
+
 bool Machine::feed_serial(Z85230& scc, unsigned swap) {
     std::lock_guard<std::mutex> lock(serial_mutex_);
     bool fed[2] = {false, false};

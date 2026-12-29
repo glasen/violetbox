@@ -224,6 +224,7 @@ Indy::Indy(const IndyConfig& config)
         cpu_.request_stop();
     });
     bus_.set_rom_write_handler([this](u64 paddr) {
+        if (firmware_ && firmware_->rom_written(static_cast<u32>(paddr) - kProm)) return cpu_.request_stop();
         if (paddr >= kProm && paddr < kProm + kPromMaxSize) mc_.prom_written(static_cast<u32>(paddr));
     });
     ioc_.pit().set_latch_callback([this] {
@@ -301,6 +302,52 @@ bool Indy::load_prom(const std::string& path, std::string& error) {
 void Indy::load_prom_image(const u8* data, std::size_t size) {
     std::memset(prom_.get(), 0xFF, kPromMaxSize);
     std::memcpy(prom_.get(), data, size < kPromMaxSize ? size : kPromMaxSize);
+}
+
+void Indy::use_builtin_prom() {
+    if (config_.board != Board::Indy) throw std::invalid_argument("the built-in PROM is for the Indy only");
+    using Setting = firmware::Arcs::Setting;
+    firmware::Arcs::Host h;
+    h.rom_base = kProm;
+    h.ram_base = kRamBase, h.ram_bytes = config_.ram_mb << 20;
+    h.cpu_hz = config_.cpu_hz;
+    h.scache_bytes = config_.scache_bytes;
+    h.system = "SGI-IP22";
+    if (gfx_) {
+        using G = IndyConfig::GraphicsBoard;
+        h.graphics = config_.graphics_board == G::Xl24 ? "SGI-Indy 24-bit" : config_.graphics_board == G::Xl8 ? "SGI-Indy 8-bit" : "SGI-GR3-Elan";
+    }
+    // (The layout IRIX knows as revision 8.)
+    h.settings = {
+        {"OSLoadOptions", 98, 12}, {"SystemPartition", 4, 48}, {"OSLoadPartition", 130, 48}, {"OSLoader", 52, 18}, {"OSLoadFilename", 70, 28},
+        {"AutoLoad", 178, 1, Setting::Form::YesNo}, {"rbaud", 238, 1}, {"TimeZone", 122, 8}, {"console", 2, 2}, {"diagmode", 179, 2},
+        {"diskless", 121, 1}, {"nokbd", 185, 1}, {"keybd", 186, 5}, {"scsiretries", 231, 1}, {"scsihostid", 235, 1}, {"dbaud", 116, 5},
+        {"pagecolor", 110, 6}, {"volume", 232, 3}, {"sgilogo", 236, 1}, {"autopower", 239, 1}, {"monitor", 240, 1}, {"rebound", 241, 1},
+        {"nogui", 237, 1}, {"netaddr", 181, 4, Setting::Form::NetAddress}, {"eaddr", kNvramEaddr, 6, Setting::Form::EthernetAddress},
+        {"passwd_key", 197, 17}, {"netpasswd_key", 214, 17},
+    };
+    if (disk_) h.drives.push_back({1, false, disk_.get()});
+    if (cdrom()) h.drives.push_back({4, true, cdrom()});
+    h.read_nvram = [this](unsigned at) { return nvram_byte(at); };
+    h.write_nvram = [this](unsigned at, u8 v) { rtc().write(kNvramBase + at, v); };
+    h.finish_nvram = [this] { rtc().write(kNvramBase + kNvramChecksum, nvram_checksum()); };
+    h.time = [this] {
+        const auto digits = [this](unsigned at, u8 mask) {
+            const u8 v = rtc().read(at) & mask;
+            return static_cast<unsigned>((v >> 4) * 10 + (v & 15));
+        };
+        return firmware::Arcs::Time{1940 + digits(10, 0xFF), digits(9, 0x1F), digits(8, 0x3F), digits(4, 0x3F), digits(2, 0x7F), digits(1, 0x7F), digits(0, 0xFF)};
+    };
+    h.put = [this](u8 c) {
+        if (serial_out_) serial_out_(1, c);
+    };
+    h.get = [this] { return take_serial(1); };
+    h.waiting = [this] { return serial_waiting(); };
+    h.power_on = [this] { mc_.map_banks_as_post(); };
+    h.restart = [this] { reset_pending_ = true; };
+    h.power_off = [this] { powered_off_ = true; };
+    firmware_ = std::make_unique<firmware::Arcs>(cpu_, bus_, std::span<u8>(prom_.get(), kPromMaxSize), std::move(h));
+    firmware_->reset();
 }
 
 u8 Indy::nvram_byte(unsigned offset) {
@@ -412,6 +459,7 @@ void Indy::reset() {
     reset_pending_ = false;
     cpu_reset_pending_ = 0;
     powered_off_ = false;
+    if (firmware_) firmware_->reset();
 }
 
 bool Indy::load_elf(const std::string& path, std::string& error) {
@@ -475,6 +523,11 @@ u64 Indy::run(u64 cycles) {
         hpc3_.poll_network();
         cpu_.run_until(end, scheduler_.next_event_ptr());
         scheduler_.run_due(cpu_.cycles());
+        if (firmware_ && firmware_->pending()) {
+            firmware_->service();
+            if (!powered_off_) cpu_.clear_stop();
+            continue;
+        }
         if (cpu_.stop_requested() && !reset_pending_ && !cpu_reset_pending_) break;
     }
     return cpu_.cycles() - start;

@@ -99,6 +99,24 @@ bool ScsiDisk::read_blocks(u64 lba, u32 count, std::vector<u8>& out) {
     return static_cast<bool>(file_.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(out.size())));
 }
 
+bool ScsiDisk::host_read(u64 offset, u8* out, std::size_t size) {
+    if (offset > bytes_ || size > bytes_ - offset) return false;
+    ++activity_;
+    file_.clear();
+    file_.seekg(static_cast<std::streamoff>(offset));
+    return static_cast<bool>(file_.read(reinterpret_cast<char*>(out), static_cast<std::streamsize>(size)));
+}
+
+bool ScsiDisk::host_write(u64 offset, const u8* data, std::size_t size) {
+    if (read_only_ || offset > bytes_ || size > bytes_ - offset) return false;
+    ++activity_;
+    file_.clear();
+    file_.seekp(static_cast<std::streamoff>(offset));
+    file_.write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(size));
+    file_.flush();
+    return static_cast<bool>(file_);
+}
+
 std::vector<u8> ScsiDisk::inquiry(unsigned allocation) const {
     std::vector<u8> d(36, 0);
     const bool cd = kind_ == Kind::CdRom;

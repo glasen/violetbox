@@ -141,6 +141,7 @@ std::string debug_help() {
            "  any-clock         allow a clock no such machine shipped with\n"
            "  graphics-rev=N    board revision the graphics report, 0-7\n"
            "  prom=VERSION      start with this PROM of the machine, if the folder has several, not the newest\n"
+           "  prom=builtin      start an Indy with the built-in PROM, without any ROM (serial console only)\n"
            "  max=CYCLES        stop after so many cycles (no window, timing free)\n"
            "  trace             print every instruction (no window, very slow)\n"
            "  state             print the CPU registers at the end\n"

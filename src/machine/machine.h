@@ -9,6 +9,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -172,6 +173,9 @@ protected:
     // text is not lost: call it once per millisecond of guest time while it
     // returns true. `swap`: 1 where the console is the chip's channel A.
     bool feed_serial(Z85230& scc, unsigned swap);
+
+    // Takes the next byte queued for a channel, past the chip (the built-in PROM).
+    std::optional<u8> take_serial(unsigned channel);
 
     SerialOutput serial_out_;
 

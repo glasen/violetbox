@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// The built-in PROM: an ARCS firmware that runs on the host, so that a machine
+// starts without an SGI PROM. The guest sees a ROM with the entry points that
+// sash and IRIX call. Each is a "gate": a store to the ROM's last page, which
+// tells the emulator the number of the call, and a loop that waits. The call
+// is then done here, on the registers and the memory, and the processor goes
+// on at the caller's return address.
+//
+// For now it talks over the serial console only. It needs no memory of its
+// own but the system parameter block (physical page 1): tables, settings and
+// what the calls return lie in the ROM.
+#pragma once
+
+#include <array>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "core/types.h"
+#include "cpu/r4000/r4000.h"
+#include "devices/scsi_disk.h"
+#include "firmware/volume.h"
+#include "mem/bus.h"
+
+namespace sg::firmware {
+
+class Arcs {
+public:
+    // A setting and its place in the machine's NVRAM.
+    struct Setting {
+        enum class Form { Text, YesNo, NetAddress, EthernetAddress };
+        const char* name;
+        unsigned offset, length;
+        Form form = Form::Text;
+    };
+    struct Drive {
+        unsigned id = 0;
+        bool cdrom = false;
+        ScsiDisk* disk = nullptr;
+    };
+    struct Time {
+        unsigned year, month, day, hour, minute, second, hundredths;
+    };
+    // What it needs from the machine around it.
+    struct Host {
+        u32 rom_base = 0x1FC00000;  // physical
+        u32 ram_base = 0, ram_bytes = 0;
+        double cpu_hz = 0;
+        u32 scache_bytes = 0;
+        std::string system;    // "SGI-IP22"
+        std::string graphics;  // the board's name; empty: none
+        std::vector<Setting> settings;
+        std::vector<Drive> drives;
+        std::function<u8(unsigned)> read_nvram;
+        std::function<void(unsigned, u8)> write_nvram;
+        std::function<void()> finish_nvram;  // after changes (its checksum)
+        std::function<Time()> time;
+        std::function<void(u8)> put;             // the console
+        std::function<std::optional<u8>()> get;
+        std::function<bool()> waiting;  // get() has something
+        std::function<void()> power_on;  // sets the chips up as a PROM leaves them
+        std::function<void()> restart, power_off;
+    };
+
+    // `rom`: the machine's ROM, which the guest cannot write to.
+    Arcs(mips::R4000& cpu, Bus& bus, std::span<u8> rom, Host host);
+
+    // With the machine's reset.
+    void reset();
+    // The guest has stored to the ROM at `offset`; true if that is a call.
+    bool rom_written(u32 offset);
+    // A call waits to be done, or goes on (reading the console, say).
+    bool pending() const { return task_ != Task::None; }
+    // Does what can be done now. With pending() still true: ask again later.
+    void service();
+
+private:
+    enum class Task { None, Call, Autoboot, Monitor };
+    struct Open {
+        enum class Kind { Console, Disk, File, Directory } kind = Kind::Console;
+        ScsiDisk* disk = nullptr;
+        u64 base = 0, size = 0, position = 0;
+        File file;
+        std::vector<std::string> names;  // a directory's
+        bool readable = true, writable = false;
+        u32 type = 0;  // the component's
+        std::string name;
+    };
+    struct Device {
+        enum class Kind { None, Console, Disk } kind = Kind::None;
+        const Drive* drive = nullptr;
+        unsigned partition = 0;
+        std::string file;
+    };
+    struct Running {
+        std::array<u64, 32> registers{};  // of the program that started this one
+        u32 low = 0, high = 0;
+        bool called = false;  // started by a program, not by the PROM
+    };
+    struct Component {
+        u32 parent = 0, child = 0, peer = 0;  // indices, 0 for none
+    };
+
+    // Guest memory (KSEG0 and KSEG1 addresses)
+    u8* memory(u32 address) const;
+    bool get(u32 address, u8* out, std::size_t size) const;
+    bool put(u32 address, const u8* data, std::size_t size);
+    bool put32(u32 address, u32 value);
+    std::string text(u32 address) const;
+    // The ROM's contents
+    void rom32(u32 offset, u32 value);
+    u32 rom_address(u32 offset) const { return 0xA0000000u | (host_.rom_base + offset); }
+    void gate(u32 offset, u32 number);
+    void write_tables();
+    void write_components();
+    void write_memory_list();
+
+    // Settings
+    std::string saved(const Setting& s) const;
+    u32 save(const Setting& s, const std::string& value);
+    void load_environment();
+    const std::string* environment(const std::string& name) const;
+    void define(const std::string& name, const std::string& value);  // empty: removes it
+    u32 set_environment(const std::string& name, const std::string& value);
+    u32 environment_text(const std::string& name, const std::string& value);
+
+    // The calls; what they return goes to v0
+    bool call(unsigned number);  // false: not finished
+    u32 open(const std::string& path, u32 mode, u32 result);
+    u32 read(u32 fd, u32 buffer, u32 count, u32 result, bool& finished);
+    u32 write(u32 fd, u32 buffer, u32 count, u32 result);
+    u32 seek(u32 fd, u32 offset, u32 how);
+    u32 directory_entries(u32 fd, u32 buffer, u32 count, u32 result);
+    u32 file_information(u32 fd, u32 buffer);
+    u32 control(u32 fd, u32 command, u32 argument);
+    Open* opened(u32 fd);
+
+    static bool parse(const std::string& path, std::vector<std::pair<std::string, unsigned>>& parts, std::string& rest);
+    u32 find_device(const std::string& path, Device& out) const;
+    u32 open_file(const std::string& path, bool directory, Open& out) const;
+    static ReadAt reader(ScsiDisk& disk, u64 base, u64 size);
+
+    // Programs
+    u32 load(const std::string& path, u32 top, u32& entry, u32& low, u32& high);
+    u32 room() const;  // what lies below this address is free
+    void start(u32 entry, u32 stack, u32 argc, u32 argv, u32 envp, u32 low, u32 high, bool called);
+    u32 run(const std::vector<std::string>& arguments);  // from the PROM itself
+    void program_returned();
+
+    // The console
+    void say(const std::string& text);
+    void autoboot();
+    void enter_monitor();
+    void monitor_key(u8 c);
+    void command(const std::string& line);
+    void show_hardware();
+
+    mips::R4000& cpu_;
+    Bus& bus_;
+    std::span<u8> rom_;
+    Host host_;
+    Task task_ = Task::None;
+    unsigned number_ = 0;
+    bool stay_in_monitor_ = false;  // over a restart
+    u64 autoboot_at_ = 0;
+    u8 last_put_ = 0;
+    u32 read_done_ = 0;  // of a console read that waits
+    std::string line_;
+    std::vector<std::optional<Open>> files_;
+    std::vector<Running> running_;
+    std::vector<std::pair<std::string, std::string>> environment_;
+    u32 text_end_ = 0;
+    std::vector<Component> components_;
+};
+
+}  // namespace sg::firmware

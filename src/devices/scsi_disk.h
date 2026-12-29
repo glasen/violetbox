@@ -66,6 +66,12 @@ public:
     // Counts reads and writes of the medium (for activity lights).
     u64 activity() const { return activity_; }
 
+    // The medium for the host's side (the built-in PROM), past the SCSI commands: byte offsets.
+    u64 host_size() const { return bytes_; }
+    bool host_writable() const { return !read_only_; }
+    bool host_read(u64 offset, u8* out, std::size_t size);
+    bool host_write(u64 offset, const u8* data, std::size_t size);
+
     Result command(const u8* cdb, unsigned length) override;
     u8 finish_data_out(const u8* cdb, const std::vector<u8>& data) override;
 

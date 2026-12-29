@@ -49,6 +49,9 @@ add_library(sg_emu STATIC
   src/core/scheduler.cpp
   src/core/command_queue.cpp
   src/core/worker_pool.cpp
+  src/firmware/arcs.cpp
+  src/firmware/program.cpp
+  src/firmware/volume.cpp
   src/jit/exec_buffer.cpp
   src/mem/bus.cpp
   src/cpu/r4000/r4000.cpp
@@ -234,6 +237,7 @@ if(SG_BUILD_TESTS)
     tests/newport_tests.cpp
     tests/gr2_tests.cpp
     tests/app_tests.cpp
+    tests/firmware_tests.cpp
     tests/install_server_tests.cpp
     tests/nfs_server_tests.cpp
   )

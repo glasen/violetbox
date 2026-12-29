@@ -115,11 +115,12 @@ struct Settings {
     // Command line only, never saved: a bare-metal program to run instead of
     // the PROM, and the test device it can talk to the host through.
     std::string load_elf;
-    std::string prom_version;  // take this one of the machine's PROMs (or the first letters of its version), not the newest
+    std::string prom_version;  // take this one of the machine's PROMs (or the first letters of its version), not the newest; "builtin": the built-in one
     bool test_device = false;
     u32 test_run_config = 0;
 
     ip22::IndyConfig indy_config() const;
+    bool builtin_prom() const { return prom_version == "builtin"; }
     char prom_console() const;  // 'g' or 'd'
     ip19::Board onyx_board() const;  // the processor board it needs
     ip19::Config onyx_config() const;  // but for its ROMs

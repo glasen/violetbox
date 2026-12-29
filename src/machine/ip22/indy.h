@@ -18,6 +18,7 @@
 #include "machine/ip22/ioc2.h"
 #include "machine/ip22/mc.h"
 #include "machine/ip22/gfx_board.h"
+#include "firmware/arcs.h"
 #include "machine/machine.h"
 #include "mem/bus.h"
 
@@ -79,6 +80,8 @@ public:
     // Loads a raw big-endian PROM image (as dumped from the machine).
     bool load_prom(const std::string& path, std::string& error);
     void load_prom_image(const u8* data, std::size_t size);
+    // The built-in PROM instead of an image (see firmware/arcs.h); the Indy only, on the serial console.
+    void use_builtin_prom();
 
     void reset() override;
     // Loads a static big-endian MIPS ELF executable into memory and starts
@@ -164,6 +167,7 @@ private:
     Bus bus_;
     HostMemory ram_;
     std::unique_ptr<u8[]> prom_;
+    std::unique_ptr<firmware::Arcs> firmware_;  // the built-in PROM, if that is used
     mips::R4000 cpu_;
     Ioc2 ioc_;
     Hpc3 hpc3_;
