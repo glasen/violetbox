@@ -378,7 +378,7 @@ TEST(ip19_venice_boxes_and_clipping) {
     CHECK(b.row(118, 210, 6) == Pixels({0, 0, 5, 5, 0, 0}));
     b.send(0x15D, {0xFFFFFF, 0, 0, 0});
     b.context(6, 0);  // exclusive or
-    b.send(0x0D5, {119u << 16 | 210, 1});
+    b.send(0x0D5, {119u << 16 | 210, 2});
     CHECK(b.row(118, 210, 6) == Pixels({0, 5, 0, 5, 0, 0}));
 }
 
@@ -428,6 +428,30 @@ TEST(ip19_venice_text) {
     const auto line = b.row(100, 210, 37);
     for (u32 x = 0; x < 36; ++x) CHECK_EQ(line[x], x == 0 || x == 12 || x == 24 || x == 25 ? 5u : 9u);
     CHECK_EQ(line[36], 0u);
+    // A bitmap wider than a word comes row by row; here the first 30 bits of each are unused.
+    b.send(0x1D0, {0x02461111});
+    b.send(0x164, {110, 230, 4, 2, 30, 2, 4, 1, 1});
+    b.data({0xFFFFFFFE, 0x7FFFFFFF, 0xFFFFFFFD, 0xBFFFFFFF});
+    CHECK(b.row(109, 230, 6) == Pixels({0, 5, 0, 0, 5, 0}));
+    CHECK(b.row(109, 231, 6) == Pixels({0, 0, 5, 5, 0, 0}));
+}
+
+TEST(ip19_venice_spans_with_a_tile) {
+    Board b;
+    b.context(3, 1);
+    b.send(0x1B0, {7});
+    std::vector<u32> tile;
+    for (u32 y = 0; y < 32; ++y) tile.push_back(y & 1 ? 0xAAAAAAAA : 0x55555555);
+    b.data(tile);
+    b.send(0x151, {7});
+    b.send(0x1B0, {6});  // loading another one does not choose it
+    b.data(std::vector<u32>(32, ~0u));
+    b.send(0x12D, {1, ~0u, 5, 9, 3, 0, 0, 100, 200, 5, 2, 1, 7, 8, 0, 0, 0, 0, 0, Board::f(99), Board::f(150), Board::f(1024 - 200), Board::f(1023 - 240), 0, 0, 0, 0});
+    b.send(0x111, {1});
+    b.send(0x095, {1, 1});
+    b.send(0x022, {110u << 16 | 210, 110u << 16 | 211, 116u << 16 | 210, 116u << 16 | 211, 4, 3, 1, 0});
+    CHECK(b.row(109, 210, 9) == Pixels({0, 7, 8, 7, 8, 0, 0, 7, 0}));
+    CHECK(b.row(109, 211, 9) == Pixels({0, 8, 7, 8, 0, 0, 0, 0, 0}));
 }
 
 TEST(ip19_venice_picture) {

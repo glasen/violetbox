@@ -66,8 +66,10 @@ private:
         Box cut(const Box& b) const;
     };
     struct Context {
-        u32 plane_mask = ~0u, fg = 0, bg = 0, function = 3, line_width = 0, fill = 0;
+        u32 plane_mask = ~0u, fg = 0, bg = 0, function = 3, line_width = 0, fill = 0;  // (fill as in X: 0 solid, 1 a tile of two colours, 2 a stipple, 3 an opaque one)
+        u32 tile_fg = 0, tile_bg = 0;
         int x = 0, y = 0;  // the window
+        int pattern_x = 0, pattern_y = 0;  // where the pattern begins, on the screen
         Box clip;
         std::size_t layer = 0;  // 0 the normal planes, else one of the overlays
     };
@@ -108,7 +110,6 @@ private:
     Box extra_clip_, limits_;
     u32 stipple_ = 0;
     unsigned buffer_ = 0;
-    int pattern_x_ = 0, pattern_y_ = 0;
     std::array<u32, 256> transfer_{};  // settings of command 114
 
     // Where data goes, and how it is laid out

@@ -106,7 +106,7 @@ constexpr char kUsage[] =
     "  --expect TEXT --send TEXT       wait for TEXT on the console, then type; may be repeated\n"
     "  --at SECONDS ACTION             \"type TEXT\", \"move RIGHT DOWN\", \"press N\", \"release N\", \"click N\" (0 left,\n"
     "                      1 middle, 2 right), \"picture FILE\", \"memory FILE\"; may be repeated, in order\n"
-    "  --do FIFO           the same actions, a line each, at once as they arrive there, and \"quit\"; each is answered on stderr\n"
+    "  --do FIFO           the same actions, a line each, at once as they arrive there, \"trace\" (on or off) and \"quit\"; each is answered on stderr\n"
     "  --debug LIST        trace, no-jit, charge=CYCLES (per instruction), threads=never|always (default: when busy), dip=HEX (switches), watch=HEX (report changes of a word of RAM)\n";
 
 }  // namespace
@@ -243,10 +243,11 @@ int main(int argc, char** argv) try {
                 }
             });
     std::map<std::string, unsigned> counts;
+    const std::function<void(const std::string&)> report = [&](const std::string& s) {
+        if (s.starts_with("venice") || ++counts[s] <= 2) std::fprintf(stderr, "[%8.3f] %s\n", stamp(), s.c_str());
+    };
     if (trace) {
-        machine.set_trace([&](const std::string& s) {
-            if (s.starts_with("venice") || ++counts[s] <= 2) std::fprintf(stderr, "[%8.3f] %s\n", stamp(), s.c_str());
-        });
+        machine.set_trace(report);
         for (unsigned n = 0; n < machine.processors(); ++n)
             machine.processor(n).exception_hook = [&, n](unsigned code, sg::u64 pc, sg::u64 status) {
                 char s[96];
@@ -280,6 +281,7 @@ int main(int argc, char** argv) try {
                 continue;
             }
             if (order == "quit") quit = true;
+            else if (order == "trace") machine.set_trace((trace = !trace) ? report : nullptr);
             else act(machine, order, save_picture);
             std::fprintf(stderr, "[%8.3f] did %s\n", stamp(), order.c_str());
             order.clear();

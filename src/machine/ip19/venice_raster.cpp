@@ -55,16 +55,17 @@ void VeniceRaster::put(int x, int y, u32 source) {
 }
 
 void VeniceRaster::paint(int x, int y) {
-    if (ctx_.fill < 2) return put(x, y, ctx_.fg);
-    const bool on = stipples_[stipple_][(y - pattern_y_) & 31] << ((x - pattern_x_) & 31) >> 31;
-    if (on) put(x, y, ctx_.fg);
+    if (ctx_.fill == 0) return put(x, y, ctx_.fg);
+    const bool on = stipples_[stipple_][(y - ctx_.pattern_y) & 31] << ((x - ctx_.pattern_x) & 31) >> 31;
+    if (ctx_.fill == 1) put(x, y, on ? ctx_.tile_fg : ctx_.tile_bg);
+    else if (on) put(x, y, ctx_.fg);
     else if (ctx_.fill == 3) put(x, y, ctx_.bg);
 }
 
 void VeniceRaster::fill(Box b) {
     b = b.cut(limits_);
     if (b.x1 >= b.x2) return;
-    if (ctx_.fill < 2 && ctx_.function == 3 && ctx_.plane_mask == ~0u) {
+    if (ctx_.fill == 0 && ctx_.function == 3 && ctx_.plane_mask == ~0u) {
         host(b.y1, b.y2, true);
         for (int y = b.y1; y < b.y2; ++y) std::fill_n(&planes()[static_cast<u32>(y * kW + b.x1)], b.x2 - b.x1, ctx_.fg);
         return;
@@ -119,14 +120,14 @@ void VeniceRaster::glyph(std::span<const u32> words) {
         }
 }
 
-// A bitmap: columns one word wide.
+// A bitmap: rows of whole words; their first bits can be unused.
 void VeniceRaster::bitmap(std::span<const u32> words) {
     const Layout& l = layout_;
-    for (int x = 0; x < l.cell; ++x)
-        for (int y = 0; y < l.height; ++y) {
-            const u32 at = static_cast<u32>(x / 32 * l.height + y);
+    for (int y = 0; y < l.height; ++y)
+        for (int x = 0; x < l.cell; ++x) {
+            const u32 bit = l.skip + static_cast<u32>(x), at = static_cast<u32>(y * l.per_word) + bit / 32;
             if (at >= words.size()) return;
-            if (words[at] << (x & 31) >> 31) put(l.x + x, l.y + y, ctx_.fg);
+            if (words[at] << (bit & 31) >> 31) put(l.x + x, l.y + y, ctx_.fg);
             else if (l.opaque) put(l.x + x, l.y + y, ctx_.bg);
         }
 }
@@ -300,7 +301,7 @@ bool VeniceRaster::command(u32 cmd, std::span<const u32> w) {
             if (n < 23) return false;
             Context c;
             c.plane_mask = w[1], c.fg = w[2], c.bg = w[3], c.function = w[4], c.line_width = w[5];
-            c.x = s(7), c.y = s(8), c.fill = w[11];
+            c.x = s(7), c.y = s(8), c.pattern_x = c.x + s(9), c.pattern_y = c.y + s(10), c.fill = w[11], c.tile_fg = w[12], c.tile_bg = w[13];
             // Edges in the pipeline's coordinates, themselves outside the window; y upwards from the bottom.
             const auto f = [&](std::size_t i) { return static_cast<int>(std::bit_cast<float>(w[i])); };
             c.clip = {f(19) ? f(19) + 1 : 0, kH - f(21), f(20), f(22) ? kH - 1 - f(22) : kH};
@@ -318,12 +319,11 @@ bool VeniceRaster::command(u32 cmd, std::span<const u32> w) {
             clip_changed();
             return true;
         case 0x1B0:
-            stipple_ = at_ = w[0] & 1023;
+            at_ = w[0] & 1023;  // (which one is drawn with stays as it is)
             sink_ = Sink::Stipple;
             return true;
         case 0x151: stipple_ = w[0] & 1023; return true;
         case 0x095:
-            if (n == 2 && w[0] == 5) pattern_x_ = high(w[1]), pattern_y_ = low(w[1]);
             // Windows with two buffers: a move copies, a new clip clears, one after the other. (6.5 also sets bit 14 to copy, 5.3 does not.)
             if (n == 2 && w[0] == 7) buffer_ = w[1] >> 12 & 1;
             return true;
@@ -344,11 +344,11 @@ bool VeniceRaster::command(u32 cmd, std::span<const u32> w) {
             return true;
         case 0x0D5:
             if (n < 2) return false;
-            fill({high(w[0]), low(w[0]), high(w[0]) + s(1) + 1, low(w[0]) + 1});
+            fill({high(w[0]), low(w[0]), high(w[0]) + s(1), low(w[0]) + 1});
             return true;
         case 0x022:
             for (std::size_t i = 0; i < 4 && i + 4 < n; ++i)
-                fill({high(w[i]), low(w[i]), high(w[i]) + s(i + 4) + 1, low(w[i]) + 1});
+                fill({high(w[i]), low(w[i]), high(w[i]) + s(i + 4), low(w[i]) + 1});
             return true;
         case 0x176: case 0x0A2:
             for (const u32 p : w) paint(high(p), low(p));
@@ -380,7 +380,7 @@ bool VeniceRaster::command(u32 cmd, std::span<const u32> w) {
             return true;
         case 0x164:
             if (n < 7) return false;
-            layout_ = {s(0), s(1), s(2), s(3), 0, 1, w[6], ctx_.fill == 3};
+            layout_ = {s(0), s(1), s(2), s(3), 0, s(5), w[6], ctx_.fill == 3, w[4]};
             sink_ = Sink::Bitmap;
             return true;
         case 0x1DD: {
