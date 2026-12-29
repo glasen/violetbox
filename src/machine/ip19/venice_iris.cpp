@@ -489,14 +489,7 @@ bool VeniceGl::iris_command(u32 cmd, std::span<const u32> w) {
         case 0x18F:  // passthrough: the program's own number between the rest
             if (mode_ == 0x1C01 && to_program && !w.empty()) to_program(std::array<u32, 3>{bits(176), bits(1), bits(static_cast<float>(static_cast<s16>(w[0])))});
             break;
-        case 0x0E0:  // on?, 0, what alpha does (choose the samples; the same, and become 1; nothing), the mask (negative: its opposite), samples
-            if (w.size() < 5) break;
-            if (window_samples_ != w[4]) sample_window(w[4]);
-            s_.multisample = w[0] != 0;
-            s_.alpha_to_mask = w[2] < 2, s_.alpha_to_one = w[2] == 1;
-            s_.sample_mask = true, s_.mask_value = std::abs(r(3)), s_.mask_inverted = std::signbit(r(3));
-            break;
-        case 0x16A: sample_positions(w.subspan(1)); break;
+        case 0x0E0: case 0x16A: return false;  // as OpenGL's
         case 0x049: case 0x10C: case 0x1CB: case 0x1CC: case 0x15B: break;
         case 0x0A8: case 0x054: break;
         default: return iris_pixels(cmd, w);

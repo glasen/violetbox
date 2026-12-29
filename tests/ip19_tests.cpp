@@ -1302,10 +1302,15 @@ TEST(ip19_venice_iris_gl_full_screen_and_stereo) {
 
 TEST(ip19_venice_gl_stereo) {
     const auto f = Board::f;
-    for (const u32 stereo : {0u, 1u}) {
+    for (const u32 how : {0u, 1u, 2u, 3u}) {
+        const u32 stereo = how & 1;
         Board b;
         b.program();
-        b.send(0x12B, {1, 1, 0x10, 1, stereo, 0, 8, 0x20, 12, 2, 1, 1, stereo, 0, 8, 0x20, 12, 2});
+        if (how & 2) b.send(0x1FD, {1, 0x10, 1 | stereo << 1, 0});  // IRIX 5.3
+        else b.send(0x12B, {1, 1, 0x10, 1, stereo, 0, 8, 0x20, 12, 2, 1, 1, stereo, 0, 8, 0x20, 12, 2});
+        b.send(0x01E, {0x4000, 0, 0, f(1), f(1)});
+        b.send(0x131, {0x4000});
+        for (unsigned k = 0; k < 4; ++k) CHECK_EQ(buffer_pixel(b, k, 10, 10) != 0, k == 1 || (stereo && k == 3));  // only behind
         // Front left, front right, back left, back right, front, back, left, right, all: a bit for each buffer
         static constexpr std::array<u32, 9> kWith{1, 4, 2, 8, 5, 10, 3, 12, 15};
         for (u32 i = 0; i < 9; ++i) {

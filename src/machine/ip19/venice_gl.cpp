@@ -1639,6 +1639,17 @@ bool VeniceGl::command(u32 cmd, std::span<const u32> w) {
             stereo_ = at(4) != 0;
             sample_window(at(5));
             break;
+        case 0x1FD:  // IRIX 5.3's: 1 or 0, the planes as in IRIS GL's 1E2, 1 double buffered + 2 stereo + 4 several samples
+            if (at(1) > 0xFF) return pixel_command(cmd, w);  // (6.5: a histogram, there is its format)
+            s_.draw_buffer = read_buffer_ = at(2) & 1 ? 0x405 : 0x404;
+            stereo_ = at(2) & 2;
+            break;
+        case 0x0E0:  // on?, 0, what alpha does (choose the samples; the same, and become 1; nothing), the mask (negative: its opposite), samples
+            if (window_samples_ != w[4]) sample_window(w[4]);
+            s_.multisample = w[0] != 0;
+            s_.alpha_to_mask = w[2] < 2, s_.alpha_to_one = w[2] == 1;
+            s_.sample_mask = true, s_.mask_value = std::abs(real(3)), s_.mask_inverted = std::signbit(real(3));
+            break;
         case 0x09A: {  // glTagSampleBufferSGIX: all depths to the farthest, whatever the depth settings are
             const float depth = std::exchange(s_.clear_depth, 1.0f);
             const bool write = std::exchange(s_.depth_write, true);
