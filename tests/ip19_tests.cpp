@@ -950,6 +950,8 @@ TEST(ip19_venice_gl_texture) {
             b.venice.fifo_write(0x1C0 << 5, 32);
             for (unsigned k = 0; k < 32; ++k) b.venice.fifo_write(0, strip);
             b.venice.fifo_write(0xFF << 5, 0);
+            for (const u32 w : {0x300u, 0u}) b.venice.fifo_write(0, w);  // the driver's, for the transfer
+            b.venice.fifo_write(0xFF << 5, 0);
         }
     b.venice.fifo_write(0x1C0 << 5, 32);
     for (unsigned k = 0; k < 32; ++k) b.venice.fifo_write(0, 0x07E007E0);
