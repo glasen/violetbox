@@ -401,6 +401,7 @@ bool VeniceGl::iris_command(u32 cmd, std::span<const u32> w) {
             iris_.buffers = 0;
             for (unsigned i = 0; i < std::min(w[2], 4u); ++i) if (w[3 + i] < 4) iris_.buffers |= 1u << (w[3 + i] & 1);
             iris_.read_buffer = w[7];
+            choose_planes();
             break;
         }
 
@@ -457,7 +458,7 @@ bool VeniceGl::iris_command(u32 cmd, std::span<const u32> w) {
         }
 
         // Questions
-        case 0x10E: tell(matrix()); break;
+        case 0x10E: tell(product(matrices_[0].back(), matrices_[1].back())); break;  // the whole way to the window; in the mode with one matrix just that
         case 0x14E: tell(matrices_[1].back()); break;
         case 0x18E: tell(matrices_[0].back()); break;
         case 0x1CE: tell(matrices_[2].back()); break;
@@ -481,9 +482,13 @@ bool VeniceGl::iris_command(u32 cmd, std::span<const u32> w) {
             mode_command(0x0B0, std::array<u32, 1>{!w.empty() && w[0] ? 0x1C02u : 0x1C00u});
             names_.clear();
             break;
+        case 0x10B: mode_command(0x0B0, std::array<u32, 1>{!w.empty() && w[0] ? 0x1C01u : 0x1C00u}); break;  // feedback
+        case 0x18F:  // passthrough: the program's own number between the rest
+            if (mode_ == 0x1C01 && to_program && !w.empty()) to_program(std::array<u32, 3>{bits(176), bits(1), bits(static_cast<float>(static_cast<s16>(w[0])))});
+            break;
         case 0x0E0:  // on?, 0, what alpha does (choose the samples; the same, and become 1; nothing), the mask (negative: its opposite), samples
             if (w.size() < 5) break;
-            if (samples_ != w[4]) sample_window(w[4]);
+            if (window_samples_ != w[4]) sample_window(w[4]);
             s_.multisample = w[0] != 0;
             s_.alpha_to_mask = w[2] < 2, s_.alpha_to_one = w[2] == 1;
             s_.sample_mask = true, s_.mask_value = std::abs(r(3)), s_.mask_inverted = std::signbit(r(3));

@@ -41,7 +41,7 @@ VeniceRaster::Box VeniceRaster::Box::cut(const Box& b) const {
 }
 
 VeniceRaster::VeniceRaster() : map_(0x10000), contexts_(512), stipples_(1024) {
-    menus_.resize(kWidth * kHeight);
+    planes_gl.popup = &popup_gl, planes_gl.underlay = &underlay_gl;
     std::fill(overlay_gl.window.begin(), overlay_gl.window.end(), u8{kOverlayWindow});
     overlay_gl.indexed.fill(true);
     for (u32 i = 0; i < 1024; ++i) gamma_[i] = (i >> 2) * 0x010101;
@@ -253,7 +253,7 @@ bool VeniceRaster::text_screen_command(u32 cmd, std::span<const u32> w) {
             extra_clip_ = {};
             buffer_ = 0;
             clip_changed();
-            for (auto* o : {&menus_, &overlay_gl.color[0], &overlay_gl.color[1]}) std::fill(o->begin(), o->end(), 0u);
+            for (auto* o : {&popup_gl.color[0], &underlay_gl.color[0], &overlay_gl.color[0], &overlay_gl.color[1]}) std::fill(o->begin(), o->end(), 0u);
             std::fill(overlay_gl.window.begin(), overlay_gl.window.end(), u8{kOverlayWindow});
             planes_gl.windows_changing(0, kH);
             std::fill(planes_gl.window.begin(), planes_gl.window.end(), std::decay_t<decltype(planes_gl.window[0])>{});
@@ -423,7 +423,7 @@ bool VeniceRaster::command(u32 cmd, std::span<const u32> w) {
         case 0x05B:
             if (n < 3) return false;
             modes_[w[0] & 63] = {w[1], w[2]};
-            planes_of(w[0]).indexed[w[0] & 63] = w[2] != 0 && w[2] <= 12;
+            if (!(w[0] & VeniceGl::kOverlay)) planes_gl.indexed[w[0] & 63] = w[2] != 0 && w[2] <= 12;
             return true;
         case 0x11F: {  // a box in the planes named by the first word
             if (n < 6) return false;
@@ -433,7 +433,8 @@ bool VeniceRaster::command(u32 cmd, std::span<const u32> w) {
                     std::fill_n(&planes[static_cast<u32>(y * kW + b.x1)], b.x2 - b.x1, static_cast<std::decay_t<decltype(planes[0])>>(value));
             };
             if (w[0] == 1) planes_gl.windows_changing(b.y1, b.y2), fill(planes_gl.window, w[1] & 63);
-            else if (w[0] == 0xF8) fill(menus_, w[1] & 63);
+            else if (w[0] == 0xF8) fill(popup_gl.color[0], w[1] & 63);
+            else if (w[0] == 0xE4) fill(underlay_gl.color[0], w[1] & 255);
             else if (w[0] == 2) fill(overlay_gl.window, kOverlayWindow | (w[1] & 3));  // the pixels stay: a moved window's are already there
             else if (w[0] == 0xD2) fill(overlay_gl.color[0], w[1] & 3);
             else if (w[0] == 0xF2) fill(overlay_gl.color[1], w[1] & 3);
@@ -457,9 +458,10 @@ void VeniceRaster::compose(std::vector<u32>& out) const {
     for (u32 i = 0; i < out.size(); ++i) {
         const auto pixel = [i](const VenicePlanes& p) { return p.color[p.shown[p.window[i]] & 1][i]; };
         const VenicePlanes* planes = &overlay_gl;
-        u32 v = menus_[i] & 3, id = kMenuWindow;
+        u32 v = popup_gl.color[0][i] & 3, id = kMenuWindow;
         if (!v) v = pixel(overlay_gl) & 3, id = overlay_gl.window[i];
         if (!v) v = pixel(planes_gl), id = planes_gl.window[i], planes = &planes_gl;
+        if (const u32 below = underlay_gl.color[0][i] & 255; below && !(v & (planes_gl.indexed[id] ? 0xFFF : 0xFFFFFF))) v = below, id = kUnderlayWindow, planes = &underlay_gl;
         const auto [base, depth] = modes_[id];
         if (depth == 0 || depth > 12 || !planes->indexed[id]) out[i] = shown((v & 255) * 1023 / 255, (v >> 8 & 255) * 1023 / 255, (v >> 16 & 255) * 1023 / 255);
         else {

@@ -39,13 +39,17 @@ struct VeniceSample {
 struct VenicePlanes {
     static constexpr int kWidth = 1280, kHeight = 1024;
     VenicePlanes();
+    explicit VenicePlanes(VenicePlanes& windows);  // more planes in the same windows
+    VenicePlanes(const VenicePlanes&) = delete;
+    VenicePlanes& operator=(const VenicePlanes&) = delete;
     std::array<std::vector<u32>, 2> color;  // R in the low byte, then G, B, A; or an index
     std::vector<float> depth;
     std::vector<std::array<float, 4>> accumulation;  // empty until used
     std::vector<u8> stencil;
     std::vector<VeniceSample> samples;  // empty until used; room for sample_room to a pixel
     unsigned sample_room = 0;
-    std::vector<u8> window;  // the ID of the window that owns the pixel
+    std::span<u8> window;  // the ID of the window that owns the pixel
+    VenicePlanes *popup = nullptr, *underlay = nullptr;  // the others in the same windows: indices, for IRIS GL's draw modes
     std::array<u8, 256> shown{};  // per window ID: the colour buffer on the screen
     std::array<bool, 256> indexed{};  // per window ID: the buffers hold colour map indices
     u64 changes = 0;
@@ -62,6 +66,7 @@ struct VenicePlanes {
     std::unique_ptr<VeniceGpu> gpu;         // null: everything is drawn here
 
 private:
+    std::vector<u8> owned_;  // what `window` shows, unless it is another's
     static constexpr int kChunk = static_cast<int>(VeniceGpu::kChunkRows);
     // Which window IDs each stretch of rows has
     mutable std::array<std::bitset<256>, VeniceGpu::kChunks> ids_;
@@ -219,6 +224,7 @@ private:
     bool mode_command(u32 cmd, std::span<const u32> words);
     void send_hit();
     void report(u32 token, std::span<const Vertex> vertices);
+    void iris_report(u32 token, std::span<const Vertex> vertices);
     void report_raster(u32 token);
     void evaluate(unsigned dimensions, float u, float v);
     void accumulate(u32 what, float value);  // 0: clear
@@ -234,7 +240,7 @@ private:
     void iris_polygon();
     bool iris_pixels(u32 cmd, std::span<const u32> words);
     void iris_clear(std::span<const u32> words);
-    bool iris_draws() const { return iris_.draw_mode == (window_id_ & kOverlay ? 0x40u : 0x10u); }  // in overlays or the normal planes, where the window is
+    bool iris_draws() const { return planes_ != window_planes_ || iris_.draw_mode == (window_id_ & kOverlay ? 0x40u : 0x10u); }  // else the planes meant are not there
     void iris_light(std::span<const u32> words);
     void iris_material(std::span<const u32> words, bool back);
     bool lit() const;
@@ -242,6 +248,7 @@ private:
     float light_index(const Vec& eye, const std::array<float, 3>& normal, unsigned side) const;
 
     Matrix& matrix();
+    static Matrix product(const Matrix& a, const Matrix& m);
     void restore(u32 groups, const State& old);
     void multiply(const Matrix& m);
     void enable(u32 what, bool on);
@@ -271,6 +278,7 @@ private:
     static constexpr u32 kAllSamples = (1u << VeniceSample::kMost) - 1;
     void sample_positions(std::span<const u32> at);
     void sample_window(unsigned count);
+    void choose_planes();
     std::span<VeniceSample> samples_of(std::size_t pixel) { return {&planes_->samples[pixel * planes_->sample_room], samples_}; }
     // `depths`: of every sample, if they differ
     void fragment(int x, int y, float z, const float* color, float fog, u32 samples = kAllSamples, const float* depths = nullptr);
@@ -319,7 +327,8 @@ private:
     }
     static Vec times(const Matrix& m, const Vec& v) { return {dot(m, 0, v), dot(m, 1, v), dot(m, 2, v), dot(m, 3, v)}; }
 
-    VenicePlanes* planes_;  // that the window is in
+    VenicePlanes* planes_;  // that are drawn into
+    VenicePlanes* window_planes_;  // that the window is in
     std::function<void(std::span<const u32>)> answer_;
     State s_;
     std::vector<std::pair<u32, State>> saved_;
@@ -420,7 +429,8 @@ private:
     std::array<std::vector<float>, 10> maps_{};  // in the order of GL's names, from I_TO_I to A_TO_A
     std::size_t map_ = 0, map_at_ = 0;
     std::array<float, 2> zoom_{1, 1};
-    unsigned samples_ = 0;  // that the window has to a pixel
+    unsigned samples_ = 0;  // that the planes have to a pixel
+    unsigned window_samples_ = 0;  // that the window has
     u32 read_buffer_ = 0x404;
     Image image_;  // being drawn
     u32 waiting_words_ = 0;

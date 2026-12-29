@@ -1104,6 +1104,9 @@ TEST(ip19_venice_iris_gl_start_and_answers) {
     b.send(0x18E, {0xDEADBEEF});
     CHECK_EQ(b.word(0x62000), 0x8007EEu);
     CHECK_EQ(b.word(0x62004), Board::f(2.0f / 64));
+    b.send(0x168, {b.f(4), 0, 0, 0, 0, b.f(4), 0, 0, 0, 0, b.f(4), 0, 0, 0, 0, b.f(1)});
+    b.send(0x10E, {0xDEADBEEF});  // viewing and projection together
+    CHECK_EQ(b.word(0x62004), Board::f(8.0f / 64));
 }
 
 TEST(ip19_venice_iris_gl_shapes) {
@@ -1203,9 +1206,61 @@ TEST(ip19_venice_iris_gl_buffers) {
     CHECK_EQ(b.pixel(1, 1), 0u);
     b.send(0x348, {12, 8, 0, 1});
     CHECK_EQ(b.pixel(1, 1), 0xFF0000u);
-    b.send(0x1E2, {0, 0x20, 1, 0, 0, 0, 0, 0});  // popup planes: not there, and the normal ones stay
-    b.send(0x09A, {3, 1, 0});
-    CHECK_EQ(b.pixel(1, 1), 0xFF0000u);
+}
+
+TEST(ip19_venice_iris_gl_draws_in_the_popup_and_underlay_planes) {
+    IrisBoard b;
+    b.send(0x0C7, {0xFF0000FF});  // red, and a black part
+    b.send(0x09A, {3, 0, 0});
+    b.send(0x0C7, {0xFF000000});
+    b.box(40, 0, 60, 30);
+    b.send(0x05B, {0x28, 0x10, 2});  // the colour maps of the two
+    b.send(0x05B, {0x29, 0x100, 8});
+    b.send(0x0D1, {0x11});
+    b.send(0x1C0, {1, 1023u << 10});  // green
+    b.send(0x0D1, {0x101});
+    b.send(0x1C0, {1, 1023u});  // blue
+    b.send(0x1D1, {0});
+    for (const u32 mode : {0x80u, 0x20u}) {
+        b.send(0x1E2, {1, mode, 1, 0, 0, 0, 0, 0});
+        b.send(0x192, {3});
+        b.send(0x03F, {0});
+        b.send(0x09A, {3, 0, 0});
+        b.send(0x03F, {1});
+        if (mode == 0x80) b.box(20, 2, 60, 10);
+        else b.box(2, 2, 10, 10);
+    }
+    CHECK_EQ(b.pixel(5, 5), 0x00FF00u);    // popup: above everything
+    CHECK_EQ(b.pixel(30, 5), 0xFF0000u);   // underlay: only where the picture is black
+    CHECK_EQ(b.pixel(50, 5), 0x0000FFu);
+    CHECK_EQ(b.pixel(50, 20), 0u);
+    b.send(0x1E2, {1, 0x10, 1, 0, 0, 0, 0, 0});
+    b.send(0x0C7, {0xFFFFFFFF});
+    b.box(20, 2, 30, 10);
+    CHECK_EQ(b.pixel(25, 5), 0xFFFFFFu);
+}
+
+TEST(ip19_venice_iris_gl_feedback) {
+    IrisBoard b;
+    b.send(0x0C7, {0xFF0000FF});
+    b.send(0x358, {0, 0x70000, 0x100});
+    b.send(0x10B, {1});
+    b.send(0x18F, {5});
+    b.box(2, 3, 10, 12);
+    b.send(0x10B, {0});
+    const auto value = [&](u32 i) { return std::bit_cast<float>(b.word(0x70000 + i * 4)); };
+    CHECK_EQ(value(0), 176.0f);  // the program's own number
+    CHECK_EQ(value(1), 1.0f);
+    CHECK_EQ(value(2), 5.0f);
+    CHECK_EQ(value(3), 72.0f);  // a polygon, nine values a corner
+    CHECK_EQ(value(4), 36.0f);
+    CHECK(std::abs(value(5) - 2.5f) < 0.01f);
+    CHECK(std::abs(value(6) - 3.5f) < 0.01f);
+    CHECK_EQ(value(8), 255.0f);
+    CHECK_EQ(value(9), 0.0f);
+    CHECK_EQ(value(11), 255.0f);
+    CHECK(std::abs(value(14) - 10.5f) < 0.01f);
+    CHECK_EQ(b.pixel(5, 5), 0u);
 }
 
 TEST(ip19_venice_iris_gl_light) {

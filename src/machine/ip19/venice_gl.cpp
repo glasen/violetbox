@@ -92,19 +92,36 @@ VeniceGl::Vec factor(u32 which, const VeniceGl::Vec& s, const VeniceGl::Vec& d, 
 
 VenicePlanes::VenicePlanes()
     : color{std::vector<u32>(kWidth * kHeight), std::vector<u32>(kWidth * kHeight)},
-      depth(kWidth * kHeight, 1.0f), stencil(kWidth * kHeight), window(kWidth * kHeight) {}
+      depth(kWidth * kHeight, 1.0f), stencil(kWidth * kHeight), owned_(kWidth * kHeight) {
+    window = owned_;
+}
 
-VeniceGl::VeniceGl(VenicePlanes& planes, std::function<void(std::span<const u32>)> answer) : planes_(&planes), answer_(std::move(answer)) {
+VenicePlanes::VenicePlanes(VenicePlanes& windows)
+    : color{std::vector<u32>(kWidth * kHeight), std::vector<u32>(kWidth * kHeight)},
+      depth(kWidth * kHeight, 1.0f), stencil(kWidth * kHeight), window(windows.window) {
+    indexed.fill(true);
+}
+
+VeniceGl::VeniceGl(VenicePlanes& planes, std::function<void(std::span<const u32>)> answer) : planes_(&planes), window_planes_(&planes), answer_(std::move(answer)) {
     for (auto& stack : matrices_) stack.push_back(kIdentity);
     s_.lights[0].diffuse = s_.lights[0].specular = {1, 1, 1, 1};
     s_.polygon_pattern.fill(~0u);
 }
 
 void VeniceGl::set_window(VenicePlanes& planes, int x, int y, int w, int h, u32 id) {
-    planes_ = &planes;
+    window_planes_ = &planes;
+    choose_planes();
     window_x_ = x, window_y_ = y, window_w_ = w, window_h_ = h, window_id_ = id;
     limits_changed();
     card_stale_ = lights_stale_ = true;
+}
+
+// IRIS GL's draw modes: the window's own planes, or the popup or underlay planes in the same place. Only the first have samples.
+void VeniceGl::choose_planes() {
+    VenicePlanes* const other = !iris_.on ? nullptr : iris_.draw_mode == 0x20 ? window_planes_->popup : iris_.draw_mode == 0x80 ? window_planes_->underlay : nullptr;
+    planes_ = other ? other : window_planes_;
+    samples_ = other ? 0 : window_samples_;
+    card_stale_ = true;
 }
 
 void VeniceGl::limits_changed() {
@@ -142,12 +159,15 @@ void VeniceGl::target_changed() {
 
 VeniceGl::Matrix& VeniceGl::matrix() { return matrices_[std::clamp(s_.matrix_mode, 1u, 4u) - 1].back(); }
 
-void VeniceGl::multiply(const Matrix& m) {
-    Matrix& a = matrix();
+VeniceGl::Matrix VeniceGl::product(const Matrix& a, const Matrix& m) {
     Matrix r;
     for (unsigned c = 0; c < 4; ++c)
         for (unsigned i = 0; i < 4; ++i) r[c * 4 + i] = a[i] * m[c * 4] + a[4 + i] * m[c * 4 + 1] + a[8 + i] * m[c * 4 + 2] + a[12 + i] * m[c * 4 + 3];
-    a = r;
+    return r;
+}
+
+void VeniceGl::multiply(const Matrix& m) {
+    matrix() = product(matrix(), m);
     normal_stale_ = true;
 }
 
@@ -1174,17 +1194,18 @@ void VeniceGl::sampled(std::size_t at, u32 samples, Vec color, float z, const fl
 }
 
 void VeniceGl::sample_window(unsigned count) {
-    samples_ = std::min(count, VeniceSample::kMost);
-    if (samples_ > planes_->sample_room) {  // (the windows that had some lose them; as with any new window, their programs draw again)
-        planes_->sample_room = samples_;
-        planes_->samples.assign(planes_->window.size() * samples_, {});
-        if (planes_->gpu) planes_->gpu->sample_room(samples_);
+    window_samples_ = std::min(count, VeniceSample::kMost);
+    if (window_samples_ > window_planes_->sample_room) {  // (the windows that had some lose them; as with any new window, their programs draw again)
+        window_planes_->sample_room = window_samples_;
+        window_planes_->samples.assign(window_planes_->window.size() * window_samples_, {});
+        if (window_planes_->gpu) window_planes_->gpu->sample_room(window_samples_);
     }
+    choose_planes();
     // The library's own places, which it does not always send
     static constexpr std::array<u32, 4> kFour{0x2F, 0x19, 0x0D, 0x3B};
     static constexpr std::array<u32, 8> kEight{0x3F, 0x1A, 0x0C, 0x20, 0x2D, 0x01, 0x16, 0x33};
     static constexpr std::array<u32, 16> kSixteen{0x01, 0x25, 0x14, 0x2B, 0x1A, 0x3E, 0x0F, 0x30, 0x11, 0x2E, 0x0D, 0x32, 0x03, 0x3C, 0x1F, 0x20};
-    sample_positions(samples_ > 8 ? std::span<const u32>(kSixteen) : samples_ > 4 ? std::span<const u32>(kEight) : std::span<const u32>(kFour));
+    sample_positions(window_samples_ > 8 ? std::span<const u32>(kSixteen) : window_samples_ > 4 ? std::span<const u32>(kEight) : std::span<const u32>(kFour));
 }
 
 // x and y in 1/8 of a pixel, three bits each
@@ -1267,7 +1288,7 @@ void VeniceGl::raster_position(const Vec& object) {
     s_.raster_color = s_.color;
     s_.raster_index = s_.index;
     if (!indexed()) s_.raster_color = v.color;
-    if (mode_ == 0x1C02 && s_.raster_valid) report(0, {&v, 1});
+    if ((mode_ == 0x1C02 || (mode_ == 0x1C01 && iris_.on)) && s_.raster_valid) report(0, {&v, 1});
 }
 
 void VeniceGl::bitmap(std::span<const u32> rows) {
