@@ -71,14 +71,14 @@ public:
     static constexpr u32 kBusHz = 47619048;  // Everest bus and real-time counter
     static constexpr u32 kRamBytes = 128u << 20;
     static constexpr unsigned kMaxProcessors = 4;
-    // Processors taking turns on one thread: one runs until it is this many
-    // cycles (20 us) ahead; meanwhile the others stand still.
-    static constexpr u64 kTurn = 3000;
+    // How many cycles a processor runs at a time, and so how far it gets ahead
+    // of the others (100 us), whether they take turns on one thread or have
+    // threads of their own. An idle one needs some of it to be seen as idle.
+    static constexpr u64 kLead = 15000;
     // The same (0.5 us) until IRIX has started them all.
     static constexpr u64 kStartTurn = 75;
-    // On threads of their own: how far one may be ahead, and for how long
-    // they run before it is decided anew how to run them (1 ms).
-    static constexpr u64 kLead = 15000, kWindow = 150000;
+    // After how long it is decided anew how to run them (1 ms).
+    static constexpr u64 kWindow = 150000;
 
     explicit Machine(const Config& config);
     ~Machine() override;

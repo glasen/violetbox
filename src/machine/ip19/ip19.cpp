@@ -326,7 +326,7 @@ void Machine::run_turns(u64 end) {
         }
         if (first >= end || first >= scheduler_.next_event() || cpu().stop_requested()) break;
         others_ = second;
-        turn_end_ = std::min({end, second + (started_all_ ? kTurn : kStartTurn), scheduler_.next_event()});
+        turn_end_ = std::min({end, second + (started_all_ ? kLead : kStartTurn), scheduler_.next_event()});
         me().cpu.run_until(turn_end_, &turn_end_);
     }
 }
@@ -413,7 +413,7 @@ void Machine::run_beside_others(unsigned n) {
         } else if (t >= kLead) {
             wait_for_others(p, t - kLead + 1);
         }
-        p.turn_end = std::min(t + kTurn, end);
+        p.turn_end = std::min(t + kLead, end);
         p.cpu.run_until(p.turn_end, &p.turn_end);
     }
     p.at.store(~u64{0}, std::memory_order_release);  // nobody has to wait for it any more
