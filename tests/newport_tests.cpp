@@ -635,6 +635,21 @@ TEST(newport_line_points_follow_the_whole_line) {
     CHECK_EQ(pixel8(a, 3, 2), 7u);
 }
 
+// A line with fractional end points has its last pixel too, unless SKIPLAST
+// is set: IRIS GL's lines, always from left to right, meet at their ends.
+TEST(newport_fractional_line_ends) {
+    for (const u32 skip_last : {0u, 1u << 11}) {
+        Rig t;
+        line_mode(t, 9);
+        t.w(0x100, 164u << 7);  // from 10.25, 20.5 (sixteenths)
+        t.w(0x104, 328u << 7);
+        t.w(0x108, 220u << 7);  // to 13.75, 20.5
+        t.w(0x10C, 328u << 7);
+        t.w(kDrawMode0 | kGo, 2u | (3u << 2) | (1u << 5) | (1u << 8) | (1u << 9) | skip_last);  // F_LINE, DOSETUP, whole
+        for (int x = 9; x < 16; ++x) CHECK_EQ(pixel8(t, x, 20), x >= 10 && x < (skip_last ? 13 : 14) ? 9u : 0u);
+    }
+}
+
 // The line stipple repeats each bit LSREPEAT times and wraps after LSLENGTH
 // bits (17 here), most significant first.
 TEST(newport_line_stipple_repeat_and_length) {

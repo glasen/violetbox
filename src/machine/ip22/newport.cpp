@@ -1409,10 +1409,11 @@ void Newport::draw_aline() {
 // (or DOSETUP) finds the octant and the error terms, which live in BRESD,
 // BRESOCTINC1 and BRESRNDINC2 (19.8, 17.3 and 18.3 fixed point), and every
 // GO carries on from them, so a line drawn a point or 32 pixels at a time
-// follows the same pixels as one drawn whole. I_LINE has integer end
-// points and draws both; F_LINE has 16.4 end points (the error term
+// follows the same pixels as one drawn whole. The last pixel is drawn unless
+// SKIPLAST is set (IRIS GL wants it, OpenGL not). I_LINE has integer end
+// points, F_LINE 16.4 ones (the error term
 // starts at 3dy - 2dx + 2(dx*yfract - dy*xfract), fractions flipped in the
-// octants left of and below the start) and stops short of the end point.
+// octants left of and below the start).
 // The error terms here are in 1/256 of a pixel.
 void Newport::line_setup(bool fractional) {
     const u32 octant = (bresoctinc1_ >> 24) & 7;
@@ -1455,13 +1456,12 @@ void Newport::advance_line_stipple() {
 
 void Newport::draw_line() {
     const u32 octant = (bresoctinc1_ >> 24) & 7;
-    const bool fractional = ((drawmode0_ >> 2) & 7) == 3;
     const bool xmajor = octant & 4;
     const int sx_step = (octant & 2) ? -1 : 1, sy_step = (octant & 1) ? -1 : 1;
     s64 d = sext(bresd_, 27);
     const s64 inc1 = static_cast<s64>(bresoctinc1_ & 0xFFFFF) << 5, inc2 = static_cast<s64>(sext(bresrndinc2_ & 0x1FFFFF, 21)) << 5;
     int x = int_part(xstart_), y = int_part(ystart_);
-    const int remaining = (xmajor ? std::abs(int_part(xend_) - x) : std::abs(int_part(yend_) - y)) + (fractional ? 0 : 1);
+    const int remaining = (xmajor ? std::abs(int_part(xend_) - x) : std::abs(int_part(yend_) - y)) + 1;
     auto step = [&] {
         if (d < 0) {
             d += inc1;
