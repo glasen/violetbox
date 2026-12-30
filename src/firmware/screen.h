@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "core/types.h"
+#include "firmware/font.h"
 #include "machine/machine.h"
 
 namespace sg::firmware {
@@ -25,13 +26,17 @@ public:
     Screen();
 
     // The background; no window.
-    void clear();
+    void clear() { background({0, 0, kWidth, kHeight}); }
     // The program's icon and name, and below them the machine's and what is in it.
     void heading(const std::string& machine, const std::string& parts);
-    enum class Icon { Start, Install, Monitor, Restart, Off, Cd, Folder, Back, Menu };
-    void button(const Box& b, Icon icon, const std::string& label, bool chosen);
-    // Text on the background in letters of `size` pixels, y at their feet.
-    void text(int x, int y, const std::string& s, int size);
+    enum class Icon { Start, Install, Monitor, Restart, Off, Cd, Folder, Back };
+    static constexpr int kIconButton = 62;
+    // A line of a menu, as high as its button with the icon; the label stands beside that.
+    void choice(const Box& b, Icon icon, const std::string& label, bool chosen);
+    // A panel with a message, and in its lower right corner a button.
+    void message(const Box& b, const std::string& s, const std::string& button);
+    // Text on the background, y at the letters' feet.
+    void text(int x, int y, const std::string& s, const Face& face);
 
     // The text window: a terminal that knows the usual escape sequences.
     void open_window();
@@ -56,7 +61,9 @@ private:
         bool inverse = false;
     };
     void fill(const Box& b, u32 colour);
+    void background(const Box& b);
     void raise(const Box& b, u32 face, bool sunken = false);
+    void label(int x, int y, const std::string& s, const Face& face, u32 colour);
     void draw_icon(Icon icon, int x, int y);
     void draw_cell(int column, int line, bool cursor);
     void draw_window();

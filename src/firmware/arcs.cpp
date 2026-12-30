@@ -51,9 +51,9 @@ constexpr const char* kNoSource = "There is no CD with IRIX's installation tools
 
 // Keys that are no characters
 enum Key : u8 { kUp = 0x80, kDown };
-constexpr Screen::Box kStopButton{140, 420, 440, 60};
+constexpr Screen::Box kStopPanel{140, 280, 410, 120};
 constexpr std::size_t kMostSources = 7;  // in the menu, whose last item leads back
-constexpr Screen::Box menu_button(std::size_t n, bool wide) { return {140, 280 + static_cast<int>(n) * 84, wide ? 900 : 440, 60}; }
+constexpr Screen::Box menu_button(std::size_t n, bool wide) { return {140, 280 + static_cast<int>(n) * 82, wide ? 1000 : 440, Screen::kIconButton}; }
 
 // ARCS component classes and types
 enum Class : u32 { kSystemClass, kProcessorClass, kCacheClass, kMemoryClass, kAdapterClass, kControllerClass, kPeripheralClass };
@@ -143,7 +143,7 @@ void Arcs::service() {
                 wait_for_user();
                 return;
             }
-            if (std::exchange(clicked_, false) && kStopButton.holds(screen_.pointer_x(), screen_.pointer_y())) return wait_for_user();
+            if (std::exchange(clicked_, false) && kStopPanel.holds(screen_.pointer_x(), screen_.pointer_y())) return wait_for_user();
             if (cpu_.cycles() >= autoboot_at_) autoboot();
             return;
         case Task::Monitor:
@@ -947,8 +947,7 @@ bool Arcs::call(unsigned number) {
             } else {
                 if (graphical_) {
                     take_screen();
-                    screen_.text(139, 330, "Starting up the system...", 32);
-                    screen_.button(kStopButton, Screen::Icon::Menu, "Menu (Esc)", false);
+                    screen_.message(kStopPanel, "Starting up the system...", "Menu (Esc)");
                 } else {
                     say("Starting up the system... (press Esc for the command monitor)\n");
                 }
@@ -1245,14 +1244,14 @@ void Arcs::show_menu(std::vector<Item> items) {
     chosen_ = 0;
     clicked_ = false;
     take_screen();
-    if (!sources_.empty()) screen_.text(139, 256, "Install IRIX from:", 22);
-    screen_.text(139, 310 + static_cast<int>(items_.size()) * 84, std::exchange(notice_, {}), 20);
+    if (!sources_.empty()) screen_.text(140, 258, "Install IRIX from:", kLabelFace);
+    screen_.text(140, 310 + static_cast<int>(items_.size()) * 82, std::exchange(notice_, {}), kSmallFace);
     draw_menu();
 }
 
 void Arcs::draw_menu() {
     for (std::size_t n = 0; n < items_.size(); ++n)
-        screen_.button(menu_button(n, !sources_.empty()), items_[n].icon, format("%u  %s", static_cast<unsigned>(n + 1), items_[n].name.c_str()), n == chosen_);
+        screen_.choice(menu_button(n, !sources_.empty()), items_[n].icon, items_[n].name, n == chosen_);
 }
 
 void Arcs::choose(std::size_t item) {

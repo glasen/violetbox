@@ -2,18 +2,17 @@
 #include "firmware/screen.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 
-#include "firmware/font.h"
 #include "firmware/shape.h"
 
 namespace sg::firmware {
 
 namespace {
 
-constexpr u32 kInk = 0xFF1C1633, kText = 0xFFF4F1FA, kPaper = 0xFF484556;
-constexpr u32 kFace = 0xFFC9C7D0, kLight = 0xFFF3F2F7, kShade = 0xFF86838F, kChosen = 0xFFDCD0F7;
-constexpr u32 kViolet = 0xFF6A4FB0, kSilver = 0xFFDFE3EC, kGreen = 0xFF2E9E57, kRed = 0xFFC03A3A, kYellow = 0xFFE3B64C;
+constexpr u32 kInk = 0xFF101014, kText = 0xFFF4F1FA, kPaper = 0xFF5C5C6A;
+constexpr u32 kPanel = 0xFFD2D2D2, kFace = 0xFFAEAEAE, kChosen = 0xFFDEDEDE, kLight = 0xFFF0F0F0, kShade = 0xFF707070, kEdge = 0xFF303030;
 constexpr int kIconSize = 40;
 constexpr int kMargin = 12;
 constexpr Screen::Box kWindow{(Screen::kWidth - Screen::kColumns * kFontWidth) / 2 - kMargin, (Screen::kHeight - Screen::kLines * kFontHeight) / 2 - kMargin,
@@ -55,17 +54,16 @@ void Screen::fill(const Box& b, u32 colour) {
     ++version_;
 }
 
-void Screen::text(int x, int y, const std::string& s, int size) {
+void Screen::text(int x, int y, const std::string& s, const Face& face) {
     // The background is light above and dark below.
-    Shape().text(static_cast<float>(x), static_cast<float>(y), s, static_cast<float>(size)).draw(pixels_, kWidth, kHeight, y < kHeight * 3 / 4 ? kInk : kText);
-    ++version_;
+    label(x, y, s, face, y < kHeight * 3 / 4 ? kInk : kText);
 }
 
-void Screen::clear() {
-    for (int y = 0; y < kHeight; ++y) {
+void Screen::background(const Box& b) {
+    for (int y = b.y; y < b.y + b.h; ++y) {
         // From light blue to violet, as the SGI PROMs have it.
         const auto between = [&](int top, int bottom) { return static_cast<u32>(top + (bottom - top) * y / (kHeight - 1)); };
-        fill({0, y, kWidth, 1}, 0xFF000000u | between(175, 95) << 16 | between(209, 95) << 8 | between(254, 143));
+        fill({b.x, y, b.w, 1}, 0xFF000000u | between(175, 95) << 16 | between(209, 95) << 8 | between(254, 143));
     }
 }
 
@@ -80,76 +78,144 @@ void Screen::heading(const std::string& machine, const std::string& parts) {
     Shape violet, box;
     draw_name(violet, box, 234, 136);
     draw(violet, 0xFF2E1558), draw(box, 0xFF7A3FC8);
-    text(139, 184, machine, 28);
-    text(139, 214, parts, 20);
+    text(140, 184, machine, kLabelFace);
+    text(140, 210, parts, kSmallFace);
 }
 
-// A box with light from the upper left on its edges.
+// A box with light from the upper left on its edges, inside a thin dark line.
 void Screen::raise(const Box& b, u32 face, bool sunken) {
-    constexpr int kEdge = 3;
+    constexpr int kWide = 2;
+    if (!sunken) fill({b.x - 1, b.y - 1, b.w + 2, b.h + 2}, kEdge);
     fill(b, sunken ? kLight : kShade);
-    for (int i = 0; i < kEdge; ++i) {
+    for (int i = 0; i < kWide; ++i) {
         fill({b.x, b.y + i, b.w - i, 1}, sunken ? kShade : kLight);
         fill({b.x + i, b.y, 1, b.h - i}, sunken ? kShade : kLight);
     }
-    fill({b.x + kEdge, b.y + kEdge, b.w - 2 * kEdge, b.h - 2 * kEdge}, face);
+    fill({b.x + kWide, b.y + kWide, b.w - 2 * kWide, b.h - 2 * kWide}, face);
 }
 
-void Screen::button(const Box& b, Icon icon, const std::string& label, bool chosen) {
-    constexpr int kSize = 26, kBefore = 76, kAfter = 20;
-    fill({b.x - 2, b.y - 2, b.w + 4, b.h + 4}, chosen ? kViolet : kInk);
-    raise(b, chosen ? kChosen : kFace);
-    draw_icon(icon, b.x + 18, b.y + (b.h - kIconSize) / 2);
-    std::string shown = label;
-    for (std::size_t n = label.size(); n > 0 && Shape::text_width(shown, kSize) > static_cast<float>(b.w - kBefore - kAfter);) shown = label.substr(0, --n) + "...";
-    Shape().text(static_cast<float>(b.x + kBefore), static_cast<float>(b.y + b.h / 2 + 9), shown, kSize).draw(pixels_, kWidth, kHeight, kInk);
+void Screen::label(int x, int y, const std::string& s, const Face& face, u32 colour) {
+    for (char c : s) {
+        const Letter* const l = face.letter(c);
+        if (!l) continue;
+        for (int row = 0; row < l->lines; ++row)
+            for (u32 bits = face.rows[l->start + row], i = 0; bits; bits <<= 1, ++i) {
+                const int to_x = x + l->left + static_cast<int>(i), to_y = y - l->top + row;
+                if (bits >> 31 && to_x >= 0 && to_x < kWidth && to_y >= 0 && to_y < kHeight) pixels_[static_cast<std::size_t>(to_y * kWidth + to_x)] = colour;
+            }
+        x += l->advance;
+    }
+    ++version_;
 }
 
+void Screen::choice(const Box& b, Icon icon, const std::string& name, bool chosen) {
+    constexpr int kBefore = kIconButton + 14;
+    background(b);
+    raise({b.x, b.y, kIconButton, kIconButton}, chosen ? kChosen : kFace);
+    draw_icon(icon, b.x + (kIconButton - kIconSize) / 2, b.y + (kIconButton - kIconSize) / 2);
+    std::string shown = name;
+    for (std::size_t n = name.size(); n > 0 && kLabelFace.width(shown) > b.w - kBefore;) shown = name.substr(0, --n) + "...";
+    label(b.x + kBefore, b.y + b.h / 2 + 9, shown, kLabelFace, chosen ? 0xFFFFFFFF : kInk);
+}
+
+void Screen::message(const Box& b, const std::string& s, const std::string& button) {
+    constexpr int kSpace = 14, kHigh = 34, kPadding = 16;
+    raise(b, kPanel);
+    label(b.x + 24, b.y + 42, s, kLabelFace, kInk);
+    const int wide = kSmallFace.width(button) + 2 * kPadding;
+    const Box at{b.x + b.w - kSpace - wide, b.y + b.h - kSpace - kHigh, wide, kHigh};
+    raise(at, kFace);
+    label(at.x + kPadding, at.y + 23, button, kSmallFace, kInk);
+}
+
+// Small objects, lit from the upper left, with thin dark edges.
 void Screen::draw_icon(Icon icon, int left, int top) {
-    const float x = static_cast<float>(left), y = static_cast<float>(top);
-    const auto draw = [this](const Shape& s, u32 colour) { s.draw(pixels_, kWidth, kHeight, colour); };
-    const auto cd = [&] {
-        draw(Shape().disc(x + 20, y + 20, 19).disc(x + 20, y + 20, 3, true), kInk);
-        draw(Shape().ring(x + 20, y + 20, 17.5f, 10.5f), kSilver);
-        draw(Shape().arc(x + 20, y + 20, 17.5f, 10.5f, 25, 60).arc(x + 20, y + 20, 17.5f, 10.5f, 205, 240), kViolet);
-        draw(Shape().ring(x + 20, y + 20, 7, 3), kLight);
-    };
-    const auto display = [&](u32 inside) {
-        draw(Shape().box(x + 1, y + 3, 38, 28).box(x + 15, y + 31, 10, 4).box(x + 9, y + 35, 22, 3), kInk);
-        draw(Shape().box(x + 4, y + 6, 32, 22), inside);
+    using Points = std::vector<Shape::Point>;
+    using Paint = Shape::Paint;
+    constexpr u32 kLine = 0xFF202028;
+    const Shape::Point at{static_cast<float>(left), static_cast<float>(top)};
+    const auto draw = [&](const Shape& s, const Paint& paint) { s.draw(pixels_, kWidth, kHeight, paint, at); };
+    const auto solid = [&](const Points& p, const Paint& paint) { draw(Shape().stroke(p, 1.8f, true), kLine), draw(Shape().polygon(p), paint); };
+    // A line with an edge
+    const auto rod = [&](const Points& p, float width, const Paint& paint) { draw(Shape().stroke(p, width + 1.8f), kLine), draw(Shape().stroke(p, width), paint); };
+    const auto cd = [&](float x, float y, float across, float down) {
+        draw(Shape().oval(x, y, across + 0.9f, down + 0.9f), kLine);
+        draw(Shape().oval(x, y, across, down), Paint(0xFFF4F6FA, {x - across, y - down}, 0xFF9AA0B0, {x + across, y + down}));
+        // The light on it: colours in two wedges
+        constexpr u32 kColours[] = {0xFFE88AC8, 0xFFB79CF0, 0xFF8FC4F4, 0xFF9CE8B8, 0xFFF2EC98};
+        for (int side = 0; side < 2; ++side)
+            for (int i = 0; i < 5; ++i) {
+                const auto on = [&](int step) {
+                    const float angle = (35.0f + 180.0f * static_cast<float>(side) + 12.0f * static_cast<float>(step)) * 3.14159265f / 180;
+                    return Shape::Point{x + across * 0.94f * std::sin(angle), y - down * 0.94f * std::cos(angle)};
+                };
+                draw(Shape().polygon({{x, y}, on(i), on(i + 1)}), kColours[i]);
+            }
+        draw(Shape().oval(x, y, across * 0.36f, down * 0.36f), 0xFFD8DCE6);
+        draw(Shape().oval(x, y, across * 0.17f, down * 0.17f), kLine);
     };
     switch (icon) {
-        case Icon::Start:
-            display(kSilver);
-            draw(Shape().polygon({{x + 14, y + 8}, {x + 28, y + 17}, {x + 14, y + 26}}), kGreen);
+        case Icon::Start: {
+            // A green flag
+            rod({{9, 37}, {9, 4}}, 2.2f, Paint(0xFFF0F0F0, {8, 0}, 0xFF808088, {10.5f, 0}));
+            Points flag;
+            const auto wave = [](float x) { return 2.2f * std::sin((x - 10) * 0.25f); };
+            for (int x = 11; x <= 36; ++x) flag.push_back({static_cast<float>(x), 6 + wave(static_cast<float>(x))});
+            for (int x = 36; x >= 11; --x) flag.push_back({static_cast<float>(x), 24 + wave(static_cast<float>(x))});
+            solid(flag, Paint(0xFF58D070, {11, 0}, 0xFF1E8A3C, {23, 0}));
+            Points fold;
+            for (int x = 23; x <= 36; ++x) fold.push_back({static_cast<float>(x), 6 + wave(static_cast<float>(x))});
+            for (int x = 36; x >= 23; --x) fold.push_back({static_cast<float>(x), 24 + wave(static_cast<float>(x))});
+            draw(Shape().polygon(fold), Paint(0xFF1E8A3C, {23, 0}, 0xFF62D87A, {35, 0}));
             break;
+        }
         case Icon::Install:
-            cd();
-            draw(Shape().polygon({{x + 27, y + 14}, {x + 37, y + 14}, {x + 37, y + 26}, {x + 43, y + 26}, {x + 32, y + 41}, {x + 21, y + 26}, {x + 27, y + 26}}), kInk);
-            draw(Shape().polygon({{x + 29, y + 16}, {x + 35, y + 16}, {x + 35, y + 28}, {x + 39, y + 28}, {x + 32, y + 38}, {x + 25, y + 28}, {x + 29, y + 28}}), kGreen);
+            // A CD on its way into an open box
+            solid({{20, 14}, {36, 21}, {20, 28}, {4, 21}}, 0xFF3A2560);
+            cd(20, 14, 12, 12);
+            solid({{4, 21}, {20, 28}, {20, 39}, {4, 32}}, Paint(0xFFA477E0, {4, 21}, 0xFF7E4CC4, {20, 39}));
+            solid({{36, 21}, {20, 28}, {20, 39}, {36, 32}}, Paint(0xFF6A3AAC, {20, 28}, 0xFF4A2385, {36, 32}));
             break;
         case Icon::Monitor:
-            display(kPaper);
-            draw(Shape().polygon({{x + 8, y + 10}, {x + 11, y + 10}, {x + 18, y + 17}, {x + 11, y + 24}, {x + 8, y + 24}, {x + 14, y + 17}}).box(x + 20, y + 22, 11, 2.5f), kText);
+            solid({{13, 31}, {27, 31}, {31, 37}, {9, 37}}, Paint(0xFFE0E0E0, {0, 31}, 0xFF909090, {0, 37}));
+            solid({{3, 4}, {37, 4}, {37, 31}, {3, 31}}, Paint(0xFFF2F2F0, {3, 4}, 0xFFA0A0A0, {37, 31}));
+            draw(Shape().box(6, 7, 28, 21), 0xFF606068);
+            draw(Shape().box(7, 8, 27, 20), Paint(0xFF30304A, {7, 8}, 0xFF50506E, {34, 28}));
+            draw(Shape().box(9, 11, 12, 1.5f).box(9, 14.5f, 18, 1.5f).box(9, 18, 9, 1.5f).box(9, 22.5f, 4, 1.5f), 0xFFE8E8F0);
+            draw(Shape().box(14.5f, 21, 3, 4), 0xFF40E060);
             break;
-        case Icon::Restart:
-            draw(Shape().arc(x + 20, y + 20, 17, 6, 90, 400), kViolet);
-            draw(Shape().polygon({{x + 35, y + 2}, {x + 39, y + 18}, {x + 23, y + 16}}), kViolet);
+        case Icon::Restart: {
+            // Two arrows that follow each other
+            const auto arrow = [&](float turn, u32 light, u32 dark) {
+                const auto on = [&](float radius, float degrees) {
+                    const float angle = (degrees + turn) * 3.14159265f / 180;
+                    return Shape::Point{20 + radius * std::sin(angle), 20 - radius * std::cos(angle)};
+                };
+                Points p;
+                for (int i = 0; i <= 24; ++i) p.push_back(on(16, -80 + 5.0f * static_cast<float>(i)));
+                p.push_back(on(20, 40)), p.push_back(on(12.5f, 78)), p.push_back(on(5, 40));
+                for (int i = 24; i >= 0; --i) p.push_back(on(9, -80 + 5.0f * static_cast<float>(i)));
+                solid(p, Paint(light, {8, 4}, dark, {32, 36}));
+            };
+            arrow(0, 0xFFA8C8F8, 0xFF3560B0), arrow(180, 0xFF90B4EC, 0xFF284C96);
             break;
+        }
         case Icon::Off:
-            draw(Shape().arc(x + 20, y + 21, 17, 5, 35, 325).box(x + 17.5f, y + 1, 5, 19), kRed);
+            // A plug, pulled out
+            rod({{20, 28}, {20, 32}, {18, 35}, {13, 36.5f}, {5, 36.5f}}, 2.4f, Paint(0xFF80808A, {0, 33}, 0xFF404048, {0, 38}));
+            for (float x : {13.0f, 23.5f}) solid({{x, 3}, {x + 3.5f, 3}, {x + 3.5f, 13}, {x, 13}}, Paint(0xFFFFF0B0, {x, 0}, 0xFFB08830, {x + 3.5f, 0}));
+            solid({{9, 12}, {31, 12}, {31, 20}, {26, 27}, {14, 27}, {9, 20}}, Paint(0xFFE86060, {9, 12}, 0xFF8E1C24, {31, 26}));
+            draw(Shape().box(10, 13, 20, 1.5f), 0xFFF8A8A0);
             break;
-        case Icon::Cd: cd(); break;
+        case Icon::Cd: cd(20, 20, 17.5f, 17.5f); break;
         case Icon::Folder:
-            draw(Shape().polygon({{x + 1, y + 6}, {x + 16, y + 6}, {x + 20, y + 11}, {x + 39, y + 11}, {x + 39, y + 35}, {x + 1, y + 35}}), kInk);
-            draw(Shape().box(x + 3, y + 13, 34, 20).box(x + 3, y + 8, 12, 5), kYellow);
-            draw(Shape().box(x + 3, y + 13, 34, 2), kLight);
+            solid({{4, 9}, {7, 6}, {15, 6}, {18, 9}, {34, 9}, {34, 34}, {4, 34}}, Paint(0xFFD8A848, {4, 6}, 0xFFB08028, {34, 34}));
+            solid({{8, 11}, {31, 11}, {31, 30}, {8, 30}}, Paint(0xFFFFFFFF, {8, 11}, 0xFFD8D8E0, {31, 30}));
+            solid({{9, 17}, {39, 17}, {34, 35}, {4, 35}}, Paint(0xFFFFE498, {9, 17}, 0xFFD8A43C, {34, 35}));
             break;
         case Icon::Back:
-            draw(Shape().polygon({{x + 2, y + 20}, {x + 19, y + 5}, {x + 19, y + 14}, {x + 38, y + 14}, {x + 38, y + 26}, {x + 19, y + 26}, {x + 19, y + 35}}), kViolet);
-            break;
-        case Icon::Menu:
-            for (float line : {8.0f, 18.0f, 28.0f}) draw(Shape().box(x + 3, y + line, 5, 5).box(x + 12, y + line, 25, 5), kInk);
+            solid({{3, 20}, {19, 5}, {19, 13}, {37, 13}, {37, 27}, {19, 27}, {19, 35}}, Paint(0xFFA8C8F8, {10, 8}, 0xFF3560B0, {26, 34}));
+            draw(Shape().stroke({{5, 19.5f}, {17.8f, 7.5f}, {17.8f, 14.2f}, {36, 14.2f}}, 1), 0xFFDCE8FC);
             break;
     }
 }
@@ -164,14 +230,13 @@ void Screen::open_window() {
     clear();
     constexpr int kFrame = 16;
     const Box frame{kWindow.x - kFrame, kWindow.y - kFrame, kWindow.w + 2 * kFrame, kWindow.h + 2 * kFrame};
-    fill({frame.x - 2, frame.y - 2, frame.w + 4, frame.h + 4}, kInk);
-    raise(frame, kFace);
+    raise(frame, kPanel);
     raise(kWindow, kPaper, true);
     draw_window();
 }
 
 void Screen::draw_window() {
-    fill({kWindow.x + 3, kWindow.y + 3, kWindow.w - 6, kWindow.h - 6}, kPaper);
+    fill({kWindow.x + 2, kWindow.y + 2, kWindow.w - 4, kWindow.h - 4}, kPaper);
     for (int l = 0; l < kLines; ++l)
         for (int c = 0; c < kColumns; ++c)
             if (character(c, l) != ' ' || cells_[static_cast<std::size_t>(l * kColumns + c)].inverse) draw_cell(c, l, false);

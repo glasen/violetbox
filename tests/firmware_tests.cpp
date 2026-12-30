@@ -561,13 +561,29 @@ TEST(firmware_shapes_have_smooth_edges) {
     CHECK(near(area(Shape().disc(20, 20, 15)), 706.0) && near(area(Shape().ring(20, 20, 15, 5)), 392.2));
     CHECK(near(area(Shape().arc(20, 20, 15, 5, 0, 90)), 98.2));
     CHECK(near(area(Shape().box(-10, -10, 20, 20).box(35, 35, 90, 90)), 125.0));  // beyond the edges
-    // An "o" has a hole, an "l" is a bar; the width adds up, unknown characters count nothing.
+    // A stroke has round ends; a paint of two colours blends from one to the other.
+    CHECK(near(area(Shape().stroke({{10, 20}, {30, 20}}, 4)), 92.6) && near(area(Shape().oval(20, 20, 15, 10)), 471.0));
     std::vector<u32> picture(kSize * kSize, 0xFF000000u);
-    Shape().text(4, 32, "o", 40).draw(picture, kSize, kSize, 0xFFFFFFFFu);
-    const int middle = 4 + static_cast<int>(Shape::text_width("o", 40) / 2);
-    CHECK(picture[static_cast<std::size_t>(21 * kSize + middle)] == 0xFF000000u && picture[static_cast<std::size_t>(30 * kSize + middle)] == 0xFFFFFFFFu);
-    CHECK(area(Shape().text(4, 32, "l", 40)) > 90 && area(Shape().text(4, 32, " \n\xFF", 40)) == 0);
-    CHECK(near(Shape::text_width("ab\x01", 40), Shape::text_width("a", 40) + Shape::text_width("b", 40)));
+    Shape().box(0, 0, 20, 20).draw(picture, kSize, kSize, Shape::Paint(0xFF000000u, {0, 0}, 0xFFFFFFFFu, {20, 0}), {10, 10});
+    const auto grey = [&](int x, int y) { return static_cast<int>(picture[static_cast<std::size_t>(y * kSize + x)] & 0xFF); };
+    CHECK(std::abs(grey(20, 15) - 134) < 3 && grey(11, 15) < 25 && grey(28, 15) > 230 && grey(20, 5) == 0);
+}
+
+TEST(firmware_letters_stand_on_their_line) {
+    Screen s;
+    const auto draw = [&s](const std::string& t) {
+        std::vector<u32> before, after;
+        unsigned w = 0, h = 0;
+        s.clear(), s.render_full(before, w, h);
+        s.text(100, 100, t, kLabelFace), s.render_full(after, w, h);
+        int count = 0, lowest = 0;
+        for (std::size_t i = 0; i < after.size(); ++i)
+            if (after[i] != before[i]) ++count, lowest = static_cast<int>(i / w);
+        return std::pair(count, lowest);
+    };
+    CHECK(draw("H").first > 60 && draw("H").second == 99 && draw("p").second > 100);
+    CHECK(draw(" \n\xFF").first == 0);  // unknown characters count nothing
+    CHECK(kLabelFace.width("ab\x01") == kLabelFace.width("a") + kLabelFace.width("b") && kSmallFace.width("M") > kSmallFace.width("i"));
 }
 
 TEST(firmware_screen_is_a_terminal) {
@@ -623,12 +639,12 @@ TEST(firmware_menu_on_the_screen) {
     m.indy->run(2000000);
     int x = 0, y = 0;
     CHECK(m.screen() && m.screen()->cursor_position(x, y));
-    m.click(300, 280 + 3 * 84 + 30);
+    m.click(300, 280 + 3 * 82 + 31);
     m.indy->run(400000000);  // (longer than the wait before the system starts)
     CHECK(m.screen() && m.screen()->cursor_position(x, y) && !m.indy->powered_off());
     m.click(20, 20);
     CHECK(!m.indy->powered_off());
-    m.click(300, 280 + 4 * 84 + 30);
+    m.click(300, 280 + 4 * 82 + 31);
     CHECK(m.indy->powered_off());
 }
 
@@ -792,7 +808,7 @@ TEST(firmware_installs_from_the_network) {
         m.press("2");
         m.indy->run(1000000);
         CHECK(m.screen() != nullptr);
-        m.click(800, 280 + 84 + 30);  // (these are wider)
+        m.click(800, 280 + 82 + 31);  // (these are wider)
         CHECK(m.shows("hello"));
     }
     std::error_code ec;
@@ -1040,7 +1056,7 @@ TEST(firmware_menu_on_the_onyx) {
     const Screen* const s = m.screen();
     CHECK(s != nullptr);
     if (!s) return;
-    m.onyx->mouse_motion(300 - s->pointer_x(), s->pointer_y() - (280 + 4 * 84 + 30), 0);
+    m.onyx->mouse_motion(300 - s->pointer_x(), s->pointer_y() - (280 + 4 * 82 + 31), 0);
     m.run(0.2);
     m.onyx->mouse_motion(0, 0, 1);
     m.run(0.1);

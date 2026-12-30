@@ -51,6 +51,7 @@ add_library(sg_emu STATIC
   src/core/worker_pool.cpp
   src/firmware/arcs.cpp
   src/firmware/font.cpp
+  src/firmware/letters.cpp
   src/firmware/shape.cpp
   src/firmware/program.cpp
   src/firmware/screen.cpp
