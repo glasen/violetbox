@@ -2214,6 +2214,47 @@ TEST(impact_te_samples_lines_volumes_and_tables) {
     CHECK_EQ(std::lround(c[2] * 255), 7);
 }
 
+// A detail texture with the column in red and the row in green, over a grey one
+// of 8 x 8 texels that a pixel sees a 16th of.
+TEST(impact_te_adds_detail_to_magnified_textures) {
+    ImpactTram tram;
+    constexpr u32 kFour8 = 3u << 1 | 1u << 5;
+    GeTexture t;
+    t.on = true, t.mode1 = 1 | 3u << 3 | 4u << 9, t.mode2 = 1u << 2 | 1u << 7 | 1u << 8 | 1u << 9;
+    t.pages[0] = 0, t.detail_page = 1;
+    std::vector<u8> row(4 * 512);
+    for (unsigned k = 0; k < 8; ++k) std::fill_n(row.data() + 4 * k, 4, u8{100});
+    for (unsigned y = 0; y < 8; ++y) tram.load_line({kFour8, 3u << 4 | 3u << 8, 0, 0, 0, 0}, y, row.data(), 8);
+    for (unsigned y = 0; y < 256; ++y) {
+        for (unsigned x = 0; x < 512; ++x) row[4 * x] = static_cast<u8>(x), row[4 * x + 1] = static_cast<u8>(y), row[4 * x + 2] = 255, row[4 * x + 3] = 0;
+        tram.load_line({kFour8, 9u << 4 | 8u << 8, 1, 1, 0, 0}, y, row.data(), 512);
+    }
+    t.detail_weights.fill(0), t.detail_weights[2] = 31;
+    auto expect = [](int texel) { return std::clamp(100 + 2 * texel - 255, 0, 255); };
+    for (unsigned code = 1; code <= 4; ++code) {  // 32, 16, 8 and 4 detail texels to one
+        t.size = 0x33 | code << 16;
+        const int finer = 64 >> code;
+        const ImpactSampler sampler(tram, t);
+        CHECK(sampler.needs_footprint());
+        unsigned wrong = 0;
+        for (int at = 0; at < 8 * finer; at += 7) {  // the middle of a detail texel
+            const float s = (static_cast<float>(at) + 0.5f) / static_cast<float>(8 * finer);
+            const auto c = tram.sample(t, s, 1 - s, -4);
+            wrong += std::abs(std::lround(c[0] * 255) - expect(at & 255)) > 1;
+            wrong += std::abs(std::lround(c[1] * 255) - expect((8 * finer - 1 - at) & 255)) > 1;
+            wrong += std::lround(c[2] * 255) != 255 || c[3] != 0;
+            float f[4] = {1, 1, 1, 1};
+            sampler.shade(f, s, 1 - s, 1.0f / 16, 1);
+            for (unsigned k = 0; k < 4; ++k) wrong += std::abs(f[k] - c[k]) > 1e-5f;
+        }
+        CHECK_EQ(wrong, 0u);
+    }
+    // Half of it, and none for another footprint or a pixel of a whole texel.
+    t.detail_weights[2] = 15;
+    CHECK_EQ(std::lround(tram.sample(t, 0.5f, 0.5f, -4)[2] * 255), 223);
+    for (float lambda : {-3.0f, 0.0f, 1.0f}) CHECK_EQ(std::lround(tram.sample(t, 0.5f, 0.5f, lambda)[2] * 255), 100);
+}
+
 // Points on pixel borders, as in a window of any size.
 TEST(impact_ge_points_on_borders_do_not_slip) {
     TriangleList out;

@@ -21,6 +21,7 @@
 // through state_word() at the GE addresses libGLcore reads.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <optional>
 #include <vector>
@@ -49,6 +50,14 @@ struct GeTexture {
     u32 mode1 = 0, mode2 = 0, size = 0, lod = 0;
     u32 env_rg = 0, env_b = 0, bcolour_rg = 0, bcolour_ba = 0;
     std::array<u32, 16> pages{}, border_pages{};
+    // A detail texture (GL_SGIS_detail_texture), added to a magnified one: its
+    // page, and its weight (31: 1) for each 32nd of a texel a pixel covers.
+    // Bits 18:16 of TXSIZE say how much finer it is.
+    u32 detail_page = 0;
+    std::array<u8, 32> detail_weights{};
+    bool detail() const { return mode2 & 1u << 9; }
+    unsigned log_detail() const { return 6 - std::min((size >> 16) & 7, 6u); }  // its texels to one, as a power of two
+    float detail_weight(unsigned n) const { return static_cast<float>(detail_weights[n]) / 31; }
     bool fog = false;
     std::array<float, 3> fog_colour{};
     // One- and three-dimensional textures, and texels looked up in the

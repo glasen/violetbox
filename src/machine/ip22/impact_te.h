@@ -23,6 +23,8 @@
 // there. A volume's slices lie in pairs, the odd one to the right of the even
 // one; each pair starts at a page of its own.
 //
+// A detail texture is always 256 x 256, repeats, and lies twice side by side.
+//
 // Sampling takes texture coordinates (1.0 across the texture) and a level
 // of detail, wraps or clamps them, filters within a level (nearest or
 // bilinear) and between mipmap levels, and the texture environment then
@@ -43,6 +45,7 @@ public:
     static constexpr std::size_t kBytes = 4u << 20;
     static constexpr std::size_t kNibbles = kBytes * 2;
     static constexpr std::size_t kPageNibbles = 16384 * 2;
+    static constexpr unsigned kDetailSize = 256;
 
     // The board has 1 MB instead of 4.
     void set_1mb() { page_nibbles_ = kPageNibbles / 4, whole_cells_ = false; }
@@ -60,6 +63,11 @@ public:
     // level-0 texels per pixel), components 0..1 in the texture's order.
     // For a volume, `r` picks the slices.
     std::array<float, 4> sample(const GeTexture& t, float s, float tc, float lambda, float r = 0) const;
+    // Adds the detail texture to a level 0 texel, for a footprint of `rho`
+    // texels: GL_ADD, texel + weight * (2 * detail - 1).
+    void add_detail(const GeTexture& t, float* c, float s, float tc, float rho) const;
+    // The nibble address of the detail texture's first texel.
+    std::size_t detail_base(const GeTexture& t, unsigned cell) const { return level_base(t.detail_page, 2 * kDetailSize, kDetailSize, cell); }
     // The texture environment: fragment colour `f` with texel `tex`.
     static std::array<float, 4> environment(const GeTexture& t, const std::array<float, 4>& f, const std::array<float, 4>& tex);
 

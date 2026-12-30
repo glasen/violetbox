@@ -91,13 +91,13 @@ Module module_at(u32 entry) {
 // per-level tables it indexes apart) and samples with them.
 enum : u32 {
     kTexMode1 = 0x111, kTxEnvRg = 0x142, kTxEnvB = 0x143, kTexMode2 = 0x180, kTxSize = 0x181, kTxLod = 0x183,
-    kTxBColourRg = 0x184, kTxBColourBa = 0x185, kTxAddr = 0x190, kTxMipmap = 0x191, kTxBorder = 0x193,
+    kTxBColourRg = 0x184, kTxBColourBa = 0x185, kTxAddr = 0x190, kTxMipmap = 0x191, kTxDetail = 0x192, kTxBorder = 0x193,
     kDetailScale = 0x194, kTlMode = 0x1A1, kTlSpec = 0x1A2, kTlMipmap = 0x1A4, kTlBorder = 0x1A5,
     kTlSLeft = 0x1AB, kTlTBottom = 0x1AC, kTableAddr = 0x15C, kTableData = 0x15D,
 };
 constexpr u32 kTeRegs[31] = {
     0x111, 0x142, 0x143, 0x180, 0x181, 0x182, 0x183, 0x184, 0x185, 0x186, 0x187, 0x188, 0x189, 0x18A, 0x18B, 0x18C,
-    0x192, 0x195, 0x1A0, 0x1A1, 0x1A2, 0x1A3, 0x1A4, 0x1A5, 0x1A6, 0x1A7, 0x1A8, 0x1A9, 0x1AA, 0x1AB, 0x1AC,
+    kTxDetail, 0x195, 0x1A0, 0x1A1, 0x1A2, 0x1A3, 0x1A4, 0x1A5, 0x1A6, 0x1A7, 0x1A8, 0x1A9, 0x1AA, 0x1AB, 0x1AC,
 };
 constexpr u32 kTeTables[3] = {kTxMipmap, kTxBorder, kDetailScale};
 
@@ -2182,6 +2182,10 @@ GeTexture ImpactGe::tex_state() const {
     t.bcolour_rg = te_reg(kTxBColourRg), t.bcolour_ba = te_reg(kTxBColourBa);
     for (unsigned k = 0; k < 16; ++k)
         t.pages[k] = (s.te_tables[0][k] + s.tex_base) & 0xFF, t.border_pages[k] = (s.te_tables[1][k] + s.tex_base) & 0xFF;
+    if (t.detail()) {
+        t.detail_page = (te_reg(kTxDetail) + s.tex_base) & 0xFF;
+        for (unsigned k = 0; k < 32; ++k) t.detail_weights[k] = static_cast<u8>(s.te_tables[2][k] & 0x1F);
+    }
     t.fog = s.fog != 0;
     t.fog_colour = {s.fog_colour[0], s.fog_colour[1], s.fog_colour[2]};
     return t;

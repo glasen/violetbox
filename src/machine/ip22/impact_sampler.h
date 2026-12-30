@@ -34,9 +34,10 @@ public:
         float x[4];
         if (t_.plain()) {
             sample(x, s, t, rho);
+            if (t_.detail()) from_.add_detail(t_, x, s, t, rho);
             environment(c, x);
         } else {
-            const auto y = ImpactTram::environment(t_, {c[0], c[1], c[2], c[3]}, from_.sample(t_, s, t, rho > 1 ? std::log2(rho) : 0, r));
+            const auto y = ImpactTram::environment(t_, {c[0], c[1], c[2], c[3]}, from_.sample(t_, s, t, rho > 1 || (rho > 0 && t_.detail()) ? std::log2(rho) : 0, r));
             std::copy(y.begin(), y.end(), c);
         }
         if (t_.fog) {

@@ -205,8 +205,23 @@ std::array<float, 4> ImpactTram::looked_up(const GeTexture& t, const std::array<
 }
 
 std::array<float, 4> ImpactTram::sample(const GeTexture& t, float s, float tc, float lambda, float r) const {
-    const auto x = filtered(t, s, tc, lambda, r);
+    auto x = filtered(t, s, tc, lambda, r);
+    if (t.detail()) add_detail(t, x.data(), s, tc, std::exp2(lambda));
     return t.table() ? looked_up(t, x) : x;
+}
+
+void ImpactTram::add_detail(const GeTexture& t, float* c, float s, float tc, float rho) const {
+    if (!(rho > 0 && rho < 1)) return;
+    const float weight = t.detail_weight(static_cast<unsigned>(rho * 32));
+    if (weight == 0) return;
+    if (!std::isfinite(s) || !std::isfinite(tc)) s = tc = 0;
+    GeTexture detail = t;
+    const float finer = static_cast<float>(1u << t.log_detail()) / kDetailSize;
+    s *= finer * static_cast<float>(1u << t.log_w()), tc *= finer * static_cast<float>(1u << t.log_h());
+    detail.mode2 &= ~(kClampS | kClampT);
+    detail.size = 0x89, detail.pages[0] = t.detail_page;
+    const auto d = slice(detail, 0, s / 2, tc, true, 0);  // (either half does)
+    for (unsigned k = 0; k < 4; ++k) c[k] = std::clamp(c[k] + weight * (2 * d[k] - 1), 0.0f, 1.0f);
 }
 
 std::array<float, 4> ImpactTram::filtered(const GeTexture& t, float s, float tc, float lambda, float r) const {
@@ -303,7 +318,7 @@ ImpactSampler::ImpactSampler(const ImpactTram& tram, const GeTexture& t) : from_
     gl_clamp_s_ = clamp_s_ && (m2 & kGlClamp), gl_clamp_t_ = clamp_t_ && (m2 & kGlClamp);
     mag_linear_ = m2 & kMagLinear, min_linear_ = m2 & kMinLinear, mip_linear_ = m2 & kMipLinear;
     top_ = (m2 & kMmEnable) && (m2 & kMipmap) ? static_cast<int>(t.lod & 0xF) : 0;
-    needs_footprint_ = top_ || mag_linear_ != min_linear_;
+    needs_footprint_ = top_ || mag_linear_ != min_linear_ || t.detail();
     const unsigned ls = t.size & 0xF, lt = (t.size >> 4) & 0xF;
     for (unsigned lv = 0; lv <= static_cast<unsigned>(top_); ++lv) {
         Level& l = levels_[lv];

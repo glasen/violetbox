@@ -119,6 +119,24 @@ vec4 sample_texture(float ss, float tt, float rho) {
     return c;
 }
 
+// As ImpactTram::add_detail().
+vec4 detail_texel(int i, int j) { return cell_at(st[s].detail_base + uint((j & 255) * 512 + (i & 255)) * st[s].cell); }
+vec4 add_detail(vec4 c, float ss, float tt, float rho) {
+    if (!(rho > 0 && rho < 1)) return c;
+    float weight = st[s].detail_weight[uint(rho * 32)];
+    if (weight == 0) return c;
+    if (!finite(ss) || !finite(tt)) ss = tt = 0;
+    precise float uu = clamp(ss * float(1u << (st[s].log_w + st[s].log_detail)), -1.0e6, 1.0e6) - 0.5;
+    precise float vv = clamp(tt * float(1u << (st[s].log_h + st[s].log_detail)), -1.0e6, 1.0e6) - 0.5;
+    float fi = floor(uu), fj = floor(vv);
+    precise float a = uu - fi, b = vv - fj;
+    int i = int(fi), j = int(fj);
+    precise vec4 d = detail_texel(i, j) * (1 - a) * (1 - b) + detail_texel(i + 1, j) * a * (1 - b) + detail_texel(i, j + 1) * (1 - a) * b +
+                     detail_texel(i + 1, j + 1) * a * b;
+    precise vec4 o = clamp(c + weight * (2 * d - 1), 0.0, 1.0);
+    return o;
+}
+
 vec4 environment(vec4 f, vec4 x) {
     vec3 ct = on(kTexRgb) ? x.rgb : x.rrr;
     float at = st[s].alpha_from < 4 ? x[st[s].alpha_from] : 1;
@@ -146,7 +164,9 @@ vec4 environment(vec4 f, vec4 x) {
 }
 
 vec4 shade(vec4 c, vec2 t, float rho, float fog) {
-    c = environment(c, sample_texture(t.x, t.y, rho));
+    vec4 x = sample_texture(t.x, t.y, rho);
+    if (on(kDetail)) x = add_detail(x, t.x, t.y, rho);
+    c = environment(c, x);
     if (on(kFog)) {
         fog = clamp(fog, 0.0, 1.0);
         precise vec3 o = fog * c.rgb + (1 - fog) * vec3(st[s].fog_colour[0], st[s].fog_colour[1], st[s].fog_colour[2]);

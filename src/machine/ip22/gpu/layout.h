@@ -29,6 +29,7 @@ const uint kSize36 = 1u << 10, kLogic = 1u << 11, kPairB = 1u << 12;
 const uint kClampS = 1u << 13, kClampT = 1u << 14, kGlClampS = 1u << 15, kGlClampT = 1u << 16;
 const uint kMagLinear = 1u << 17, kMinLinear = 1u << 18, kMipLinear = 1u << 19, kNoBorder = 1u << 20, kFootprint = 1u << 21;
 const uint kHasColour = 1u << 22, kHasAlpha = 1u << 23, kTexRgb = 1u << 24, kIntensity = 1u << 25;
+const uint kDetail = 1u << 26;
 
 struct State {
     uint flags;
@@ -51,6 +52,8 @@ struct State {
     uint base[16], border[16];  // a level's nibble address, its border's
     uint cell, depth, comps, shift[4];  // nibbles a cell and a component take; each component's first
     float border_colour[4];
+    uint detail_base, log_detail;  // the detail texture's first nibble, its texels to one of the texture's
+    float detail_weight[32];
 };
 
 // The kinds of Item, and what each keeps where.
