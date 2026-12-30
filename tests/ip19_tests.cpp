@@ -1408,6 +1408,11 @@ TEST(ip19_venice_iris_gl_feedback) {
     CHECK(std::abs(value(16) - 10.5f) < 0.01f);
     CHECK_EQ(value(38), 72.0f);  // the other half of the box
     CHECK_EQ(b.pixel(5, 5), 0u);
+    // As the R10000 board sends it: every word to one address, so each command's length must be known.
+    for (const u32 v : {0x358u, 0u, 0x71000u, 0x100u, 0x10Bu, 1u, 0x18Fu, 7u, 0x18Fu, 8u, 0x10Bu, 0u}) b.venice.fifo_write(0, v);
+    b.venice.fifo_write(0xFF << 5, 0);
+    CHECK_EQ(std::bit_cast<float>(b.word(0x71008)), 7.0f);
+    CHECK_EQ(std::bit_cast<float>(b.word(0x71014)), 8.0f);
 }
 
 TEST(ip19_venice_iris_gl_light) {
