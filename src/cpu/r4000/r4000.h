@@ -188,6 +188,9 @@ public:
     // Executes until the cycle counter reaches `cycle` (or `*deadline`, which
     // may move earlier while running) or a stop is requested.
     void run_until(u64 cycle, const u64* deadline = nullptr);
+    // Time passes without instructions, as when the bus does not answer,
+    // until the cycle counter reaches `cycle` or an interrupt can be taken.
+    void stall_until(u64 cycle);
     bool stop_requested() const { return stop_.load(std::memory_order_relaxed); }
     void clear_stop() { stop_.store(false, std::memory_order_relaxed); }
     void request_stop() { stop_.store(true, std::memory_order_relaxed); }

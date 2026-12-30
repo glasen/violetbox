@@ -52,6 +52,8 @@ constexpr u32 kDm1BackBlend = 1u << 25;
 constexpr unsigned kDm1SFactorShift = 19, kDm1DFactorShift = 22;
 
 constexpr u32 kStatusVersion = 3;
+constexpr u32 kStatusGfxBusy = 1u << 3;   // the drawing is not done
+constexpr unsigned kStatusLevelShift = 7;  // how many writes are waiting
 constexpr u32 kStatusBackBusy = 1u << 4;  // the display control bus is busy
 constexpr u32 kStatusVrint = 1u << 5;
 
@@ -69,6 +71,15 @@ constexpr u32 kDefaultDrawMode1 = 0x3002F001;
 constexpr u32 kDefaultDcbMode = 0x00000780;
 constexpr u32 kDefaultXYWin = 0x10001000;
 constexpr u32 kDefaultConfig = 0x000230C4;
+
+// How long the chip takes, in ns: per pixel from table 1 of its
+// specification, the set-up of a line from section 3.6.1 (5 and 12 clocks of
+// 33 MHz). Whatever is drawn takes at least as long as a single point
+// somewhere else, a full memory cycle. The table's rate for antialiased lines
+// (200,000 a second of 10 pixels) includes their set-up. It has none for
+// blending, which reads and writes as a copy does.
+constexpr double kShadedPixel = 20, kFlatPixel = 10, kClearPixel = 2.5, kHostPixel = 20, kCopiedPixel = 25;
+constexpr double kLinePixel = 50, kLineSetup = 150, kFractionalLineSetup = 360, kSmoothLineStep = 464, kPoint = 167;
 
 constexpr int kBayer[4][4] = {{0, 12, 3, 15}, {8, 4, 11, 7}, {2, 14, 1, 13}, {10, 6, 9, 5}};
 
@@ -123,7 +134,7 @@ u32 depth_mask(unsigned depth) {
 }
 
 // The registers beside the REX3's drawing: the display control bus, the
-// status (which never shows the drawing as busy) and the like.
+// status and the like.
 bool display_register(u32 word) {
     return (word >= kDcbMode && word <= kDcbData1) || word == kTopScan || (word >= kConfig && word <= kDcbReset);
 }
@@ -180,6 +191,8 @@ void Newport::reset() {
     config_ = kDefaultConfig;
     vrint_ = false;
     dcb_busy_until_ = 0;
+    done_at_.fill(0);
+    busy_until_ = 0;
     std::fill(rgbci_.begin(), rgbci_.end(), 0);
     std::fill(cidaux_.begin(), cidaux_.end(), 0);
 
@@ -234,6 +247,10 @@ bool Newport::read(u32 offset, unsigned size, u64& value) {
         value = size == 4 ? v : (v >> ((4 - size - (reg & 3)) * 8)) & ((1u << (size * 8)) - 1);
     }
     if (go) execute();
+    if (real_speed_ && needs_rex3(reg, go, size)) {  // answered when all is done
+        queue_work();
+        stall_processor(busy_until_);
+    }
     return true;
 }
 
@@ -247,11 +264,49 @@ bool Newport::write(u32 offset, unsigned size, u64 value) {
         if (size == 8) c[1] = static_cast<u32>(value >> 32), c[2] = static_cast<u32>(value);
         else c[1] = static_cast<u32>(value);
         fifo_->add(size == 8 ? 3 : 2);
+        if (real_speed_) queue_work();
         return true;
     }
     if (needs_rex3(reg, go, size)) fifo_->drain();
     write_now(offset, size, value);
     return true;
+}
+
+// The chip does one write after the other. While as many as CONFIG says are
+// waiting, the bus takes no more: the processor stands still (section 3.11).
+// What is drawn here is drawn at once; only the time it would have taken
+// passes. That leaves so little to draw that a thread for it has no use.
+void Newport::set_real_speed(bool on) {
+    real_speed_ = on;
+    fifo_->set_threaded(!on);
+    work_ = 0;  // what was drawn at full speed takes no time
+    done_at_.fill(0);
+    busy_until_ = 0;
+}
+
+void Newport::queue_work() {
+    const u64 now = scheduler_.now();
+    const double ns_per_cycle = 1e9 / cpu_hz_;
+    const u64 cycles = static_cast<u64>(work_ / ns_per_cycle);
+    work_ -= static_cast<double>(cycles) * ns_per_cycle;
+    busy_until_ = std::max(busy_until_, now) + cycles;
+    done_at_[written_++ % 32] = busy_until_;
+    const u64 room_at = done_at_[(written_ - std::max(config_ >> 8 & 31, 1u)) % 32];
+    if (room_at > now) stall_processor(room_at);
+}
+
+u32 Newport::busy_status() const {
+    const u64 now = scheduler_.now();
+    if (busy_until_ <= now) return 0;
+    const auto waiting = std::count_if(done_at_.begin(), done_at_.end(), [now](u64 at) { return at > now; });
+    return kStatusGfxBusy | static_cast<u32>(waiting) << kStatusLevelShift;
+}
+
+double Newport::pixel_time() const {
+    if (fastclear_) return kClearPixel;
+    if (drawmode1_ & kDm1Blend) return kCopiedPixel;
+    if (drawmode0_ & kDm0ColorHost) return kHostPixel;
+    return drawmode0_ & kDm0Shade ? kShadedPixel : kFlatPixel;
 }
 
 void Newport::write_now(u32 offset, unsigned size, u64 value) {
@@ -341,11 +396,11 @@ u32 Newport::rex3_read(u32 reg) {
         case kClipMode: return clipmode_;
         case kConfig: return config_;
         case kStatus: {
-            const u32 v = kStatusVersion | (vrint_ ? kStatusVrint : 0) | (dcb_stalled() ? kStatusBackBusy : 0);
+            const u32 v = kStatusVersion | busy_status() | (vrint_ ? kStatusVrint : 0) | (dcb_stalled() ? kStatusBackBusy : 0);
             set_vrint(false);  // reading STATUS acknowledges the retrace interrupt
             return v;
         }
-        case kUStatus: return kStatusVersion | (vrint_ ? kStatusVrint : 0) | (dcb_stalled() ? kStatusBackBusy : 0);
+        case kUStatus: return kStatusVersion | busy_status() | (vrint_ ? kStatusVrint : 0) | (dcb_stalled() ? kStatusBackBusy : 0);
         default: return 0;
     }
 }
@@ -533,8 +588,14 @@ void Newport::execute() {
     // whose mantissa is the colour: the bits above are not).
     if (drawmode1_ & kDm1RgbMode) curr_red_ &= 0xFFFFF;
     if (drawmode0_ & kDm0DoSetup) do_setup();
+    if (!(drawmode0_ & 3)) return;  // NOOP
+    const double before = work_;
+    draw();
+    if ((drawmode0_ & 3) != 1 && !(drawmode0_ & kDm0ColorHost)) work_ = std::max(work_, before + kPoint);
+}
+
+void Newport::draw() {
     switch (drawmode0_ & 3) {
-        case 0: return;  // NOOP
         case 1: pixel_read(); return;
         case 2:
             switch ((drawmode0_ >> 2) & 7) {
@@ -1303,6 +1364,7 @@ void Newport::draw_span_block(bool block) {
     for (int rows = 0; rows < kRows * 4; ++rows) {
         unsigned bit = 31;
         int drawn = 0;
+        const int row_start = sx;
         const bool lr_abort = (drawmode0_ & kDm0LrOnly) && dx < 0;
         if (by_row && !lr_abort) {
             const int to_end = (end_x - sx) * dx;
@@ -1324,6 +1386,7 @@ void Newport::draw_span_block(bool block) {
                 ++drawn;
             } while (sx != end_x && drawn < prim_limit && stop_x && drawn < 0x10000);
         }
+        work_ += pixel_time() * std::abs(sx - row_start);
         const bool row_done = sx == end_x || lr_abort;
         if (row_done) {
             if (block) {  // YSTRIDE steps two rows (the video option's fields)
@@ -1403,6 +1466,7 @@ void Newport::draw_aline() {
             draw(m, dir > 0 ? s_pixel : -s_pixel - 1, weight(ns_frac));     // S
         }
         if (drawmode0_ & kDm0Shade) iterate_shade();
+        work_ += kSmoothLineStep;
         if (one || at_last) {
             // Carry on from the next column's centre (one point per GO) or rest
             // at the end.
@@ -1429,6 +1493,7 @@ void Newport::draw_aline() {
 // BRESRNDINC2, has a bit for each direction: at a point halfway between two
 // pixels a line steps aside if it is set (IRIX 5.3 sets all, 6.5 half of them).
 void Newport::line_setup(bool fractional) {
+    work_ += fractional ? kFractionalLineSetup : kLineSetup;
     const u32 octant = (bresoctinc1_ >> 24) & 7;
     const bool xmajor = octant & 4, xdec = octant & 2, ydec = octant & 1;
     s64 d, inc1, inc2;
@@ -1526,12 +1591,15 @@ void Newport::draw_line() {
         if (!(drawmode0_ & (kDm0StopOnX | kDm0StopOnY))) {  // one point per GO
             draw(x, y, drawmode0_ & kDm0SkipFirst, remaining == 1);
             step();
+            work_ += kLinePixel;
         } else {
             // LENGTH32 limits one GO to 32 pixels, the next GO carrying on.
             // At the end the iterators rest on the end point with SKIPLAST
             // (for the next connected line), else just past it.
             const bool cut = (drawmode0_ & kDm0Length32) && remaining > 32;
             const int pixels = cut ? 32 : remaining;
+            const int skipped = (drawmode0_ & kDm0SkipFirst ? 1 : 0) + (!cut && (drawmode0_ & kDm0SkipLast) ? 1 : 0);
+            work_ += kLinePixel * std::max(pixels - skipped, 0);
             Box box;
             int i = 0;
             if (flat && !ls_en && !zp_en && clip_box(box)) {  // a plain line, but for its last pixel
@@ -1567,6 +1635,7 @@ void Newport::scr2scr() {
     const Paint how = paint();
     for (int rows = 0; rows < kRows * 4; ++rows) {
         int n = 0;
+        const int row_start = sx;
         const int to_end = (end_x - sx) * dx, pixels = !stop_x ? 1 : to_end > 0 ? std::min(to_end, 0x10000) : 0x10000;
         if (!opts_.by_pixel && copy_row(how, sx, sy, dx, pixels)) sx += dx * pixels;
         else do {
@@ -1574,6 +1643,7 @@ void Newport::scr2scr() {
             if (px >= 0 && px < kPitch && py >= 0 && py < kRows) plot(sx + xmove_, sy + ymove_, fetch(px, py));
             sx += dx;
         } while (sx != end_x && stop_x && ++n < 0x10000);
+        work_ += kCopiedPixel * std::abs(sx - row_start);
         const bool row_done = sx == end_x;
         if (row_done) {
             sx = xsave_;
@@ -1621,6 +1691,7 @@ void Newport::pixel_read() {
         }
     }
     hostrw_ = result;
+    work_ += kHostPixel * std::max(width, 1);
     write_x_start(static_cast<u32>(sx) << 11);
     write_y_start(static_cast<u32>(sy) << 11);
     fetched_ = true;

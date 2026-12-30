@@ -66,6 +66,7 @@ public:
     // (screenshots; render() is checked against it).
     bool render_full(std::vector<u32>& argb, unsigned& width, unsigned& height) const override;
     u64 frames() const override { return frames_; }
+    void set_real_speed(bool on) override;
     // Where the system has put the hardware cursor (the VC2 shows it there
     // from the next vertical retrace): the top left of its glyph in screen
     // coordinates. False while the cursor is off.
@@ -97,6 +98,10 @@ private:
     u32 rex3_read(u32 reg);
     void rex3_write(u32 reg, u32 value);
     void execute();
+    void draw();
+    void queue_work();
+    u32 busy_status() const;
+    double pixel_time() const;
     void do_setup();
     void draw_span_block(bool block);
     void line_setup(bool fractional);
@@ -250,6 +255,13 @@ private:
     bool fastclear_ = false;                   // the primitive running writes COLORVRAM (fast clear)
     u64 last_retrace_ = 0;                     // when the last vertical interrupt came
     int host_shift_ = 0;
+    // At the real speed: when the chip will have done each of the last writes
+    // (its queue holds 32), and all of them.
+    bool real_speed_ = false;
+    double work_ = 0;  // the time the write being carried out takes, ns
+    std::array<u64, 32> done_at_{};
+    unsigned written_ = 0;
+    u64 busy_until_ = 0;
     u32 dcbmode_ = 0;
     unsigned dcb_crs_ = 0;  // the DCB's register select, stepped by ENCRSINC until DCBMODE is written
     u32 topscan_ = 0, xywin_ = 0, clipmode_ = 0, config_ = 0;

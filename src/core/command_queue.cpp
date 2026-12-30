@@ -28,13 +28,25 @@ void rest() {
 }  // namespace
 
 CommandQueue::CommandQueue(Sink sink, bool threaded)
-    : sink_(std::move(sink)), threaded_(threaded), ring_(std::make_unique<u32[]>(threaded ? kLap : kMaxCommand)) {
+    : sink_(std::move(sink)), has_thread_(threaded), threaded_(threaded), ring_(std::make_unique<u32[]>(threaded ? kLap : kMaxCommand)) {
     tail_.at = tail_.end = ring_.get();
     if (threaded_) set_end();
 }
 
 // A batch ends where it is long enough, or with the lap.
 void CommandQueue::set_end() { tail_.end = ring_.get() + std::min(handed_ - lap_ + kBatch, kSize); }
+
+void CommandQueue::set_threaded(bool threaded) {
+    if (!has_thread_ || threaded == threaded_) return;
+    drain();
+    // On from the start of a lap, with nothing to do.
+    if (tail_.at != ring_.get()) tail_.at = ring_.get(), lap_ += kLap;
+    handed_ = finished_ = head();
+    done_.store(handed_);
+    threaded_ = threaded;
+    if (threaded_) set_end();
+    else tail_.end = tail_.at;
+}
 
 CommandQueue::~CommandQueue() {
     if (!thread_.joinable()) return;

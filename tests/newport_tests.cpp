@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Andy Taylor
 // Newport graphics tests, driven through the REX3 register window.
+#include <cmath>
 #include <vector>
 
 #include "core/scheduler.h"
@@ -1027,4 +1028,71 @@ TEST(newport_thread_changes_nothing_the_processor_sees) {
     CHECK(with.np.aux_planes() == without.np.aux_planes());
     both([](Rig& t) { t.fill(0, 0, 900, 900, 3), t.np.reset(); });
     CHECK(with.np.pixel_planes() == without.np.pixel_planes());
+}
+
+// At the real speed: how long the drawing takes, by the chip's own table,
+// and when the processor has to wait for it.
+TEST(newport_real_speed_takes_the_chips_time) {
+    Rig r;
+    u64 stalled = 0;
+    r.np.set_stall_callback([&](u64 until) { stalled = until; });
+    r.np.set_real_speed(true);
+    const auto busy = [&](u64 at) { r.now = at; return r.r(kUStatus) & 0x8; };
+    // Cycles until the chip is idle, for one drawing command after the set-up.
+    const auto took = [&](u32 mode0, u32 mode1, u32 from, u32 to) {
+        r.now += 100'000'000;
+        r.w(kDrawMode1, mode1);
+        r.w(kWrMask, 0xFFFFFF);
+        r.w(kDrawMode0, mode0);
+        r.w(kXYStartI, from);
+        const u64 start = r.now;
+        r.w(kXYEndI | kGo, to);
+        u64 low = 0, high = 50'000'000;
+        while (low < high) {
+            const u64 middle = (low + high) / 2;
+            if (busy(start + middle)) low = middle + 1;
+            else high = middle;
+        }
+        r.now = start + low;
+        return static_cast<double>(low) / 0.15;  // ns at 150 MHz
+    };
+    constexpr u32 kBlock = 0x326, kRgb24 = 0x3000F319;  // DRAW, block, set-up, stop at the ends
+    const auto near = [](double ns, double want) { return std::abs(ns - want) < want * 0.01 + 7; };
+    CHECK(near(took(kBlock, kRgb24, 0, 99 << 16 | 99), 10000 * 10));                    // flat: 100 million a second
+    CHECK(near(took(kBlock | 1u << 18, kRgb24, 0, 99 << 16 | 99), 10000 * 20));         // shaded: 50
+    CHECK(near(took(kBlock, kRgb24 | 1u << 17, 0, 99 << 16 | 99), 10000 * 2.5));        // fast clear: 400
+    CHECK(near(took(kBlock | 1, kRgb24, 0, 99 << 16 | 99), 10000 * 25));                // copy: 40
+    CHECK(near(took(kBlock, kRgb24, 5 << 16 | 5, 5 << 16 | 5), 167));                   // a point: 6
+    CHECK(near(took(0xB2A, kRgb24, 0, 10 << 16 | 3), 150 + 10 * 50));                   // ten pixels, the last left out
+
+    // The queue takes 16 writes; the next one waits until the first is done.
+    r.now += 100'000'000;
+    r.w(kDrawMode0, kBlock);
+    r.now += 1000;
+    stalled = 0;
+    const u64 start = r.now;
+    const u64 one = 15000;  // 100 us
+    for (int i = 0; i < 8; ++i) {
+        r.w(kXYStartI, 0);
+        r.w(kXYEndI | kGo, 99 << 16 | 99);
+    }
+    CHECK_EQ((r.r(kUStatus) >> 7) & 0x3F, 15u);  // the first had nothing before it
+    CHECK_EQ(stalled, 0u);
+    r.w(kXYStartI, 0);
+    CHECK_EQ(stalled, start + one);
+    // Reading what the drawing leaves behind waits for all of it.
+    r.r(kDrawMode0);
+    CHECK_EQ(stalled, start + 8 * one);
+    r.now = stalled;
+    CHECK_EQ(r.r(kUStatus) & 0x1FF8, 0u);
+
+    // Back to as fast as possible: never busy, nothing to wait for.
+    r.np.set_real_speed(false);
+    stalled = 0;
+    for (int i = 0; i < 100; ++i) r.w(kXYStartI, 0), r.w(kXYEndI | kGo, 99 << 16 | 99);
+    CHECK_EQ(r.r(kUStatus) & 0x1FF8, 0u);
+    CHECK_EQ(stalled, 0u);
+    r.np.set_real_speed(true);  // and nothing of that is made up for
+    r.w(kXYStartI, 0);
+    CHECK_EQ(r.r(kUStatus) & 0x1FF8, 0u);
 }

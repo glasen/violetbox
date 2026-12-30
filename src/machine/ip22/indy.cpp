@@ -113,6 +113,7 @@ Indy::Indy(const IndyConfig& config)
       hpc3_(bus_, ioc_, scheduler_, config.cpu_hz, full_house(config.board)),
       mc_(bus_, scheduler_, ram_.get(), checked_ram_bytes(config), config.cpu_hz, config.sysclk_hz,
           full_house(config.board), config.board == Board::Indigo2R10000),
+      stall_timer_(scheduler_, [] {}),
       serial_timer_(scheduler_, [this] {
           if (feed_serial(ioc_.scc(), 0)) serial_timer_.schedule_in(static_cast<u64>(config_.cpu_hz / 1000));
       }) {
@@ -200,6 +201,11 @@ Indy::Indy(const IndyConfig& config)
         cpu_.set_int_line(4, level);
     });
     mc_.set_dma_irq_callback([this](bool level) { ioc_.set_local0(Ioc2::kL0McDma, level); });
+    if (gfx_)
+        gfx_->set_stall_callback([this](u64 until) {
+            stalled_until_ = until;
+            stall_timer_.schedule_in(0);
+        });
     // The graphics board's interrupt (the Newport's retrace): on the Indy
     // its own interrupt line; on the Indigo2 the graphics slot's GIO
     // interrupt 1 (the Newport driver reads the retrace from the REX3's
@@ -408,6 +414,7 @@ void Indy::reset() {
     cpu_.reset();
     cpu_.set_uncached_store_check(false);  // the ECC board starts in slow mode
     for (unsigned line = 0; line < 5; ++line) cpu_.set_int_line(line, false);
+    stalled_until_ = 0;
     serial_timer_.cancel();  // run() starts it again while input is queued
     reset_pending_ = false;
     cpu_reset_pending_ = 0;
@@ -473,6 +480,7 @@ u64 Indy::run(u64 cycles) {
         // that run only while there is some.
         if (serial_waiting() && !serial_timer_.active()) serial_timer_.schedule_in(1);
         hpc3_.poll_network();
+        if (stalled_until_ > cpu_.cycles()) cpu_.stall_until(std::min({end, scheduler_.next_event(), stalled_until_}));
         cpu_.run_until(end, scheduler_.next_event_ptr());
         scheduler_.run_due(cpu_.cycles());
         if (cpu_.stop_requested() && !reset_pending_ && !cpu_reset_pending_) break;

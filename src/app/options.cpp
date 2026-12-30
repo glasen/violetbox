@@ -121,7 +121,7 @@ std::string help_text() {
            "\n"
            "The program\n"
            "  --settings FILE     start from settings saved by the window; other options override them\n"
-           "  --timing MODE       realtime (default), max (disk and network at full speed),\n"
+           "  --timing MODE       realtime (default), max (disk, network, graphics at full speed),\n"
            "                      cycle (reproducible) or free (no waiting)\n"
            "  --audio MODE        on (default), off or record (also record from this computer)\n"
            "  --headless          no window: the serial ports use this terminal\n"

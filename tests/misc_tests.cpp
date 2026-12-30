@@ -468,6 +468,16 @@ TEST(command_queue_keeps_the_order_and_drains) {
             CHECK_EQ(expected, next);
             CHECK_EQ(commands, added);
         }
+        // Without the thread for a while, some still waiting at the change.
+        for (u32 i = 0; i < 40; ++i) {
+            q.set_threaded(i % 2);
+            for (u32 k = 0; k < i * 97; ++k) {
+                add();
+                if (i % 2 == 0) CHECK_EQ(commands, added);
+            }
+        }
+        q.drain();
+        CHECK_EQ(commands, added);
         CHECK(right);
         for (u32 k = 0; k < 1000; ++k) add();  // and may end with some waiting
     }

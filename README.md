@@ -501,13 +501,15 @@ so guest clocks always agree with each other.
   run at it throughout: systems calibrate their delays by timing one
   against a timer, and at the real speed enough of it is timed for the
   timer's resolution, so delays come out their real length and never short. Everything else runs as fast as
-  the host allows.
+  the host allows. The Newport graphics draw at their real speed: each
+  command takes the time the REX3's specification gives, and once 16 are
+  waiting the CPU stands still until there is room.
   If the host falls behind (a busy start, a stall), guest time catches up
   afterwards; only a gap of more than 10 seconds, such as the host
   sleeping, is skipped.
 - **cycle**: one cycle per instruction, reproducible from run to run.
 - **max**: as realtime (the real CPU's speed at boot and for delay loops
-  stays, keeping the guest's delays right), with disk and Ethernet
+  stays, keeping the guest's delays right), with graphics, disk and Ethernet
   not held to their real rates: SCSI data moves as fast as the host reads it (each
   command still takes its usual fraction of a millisecond), Ethernet carries frames at 1 Gbit/s, holding each until
   the system has a buffer for it instead of dropping it, and the memory
