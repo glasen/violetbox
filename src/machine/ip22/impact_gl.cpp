@@ -296,11 +296,11 @@ void Impact::gl_fragment_at(const GeDraw& d, const StorePlan& plan, int x, int y
 
 // A textured fragment's colour: the texel at (s, t) / q (level of detail
 // `lambda`) through the texture environment, then fog (factor `fog`).
-void Impact::gl_shade(const GeDraw& d, float* c, float s, float t, float q, float lambda, float fog) const {
+void Impact::gl_shade(const GeDraw& d, float* c, float s, float t, float q, float lambda, float fog, float r) const {
     const GeTexture& tx = d.tex;
-    if (q != 0) s /= q, t /= q;
+    if (q != 0) s /= q, t /= q, r /= q;
     const std::array<float, 4> f{c[0], c[1], c[2], c[3]};
-    const auto o = ImpactTram::environment(tx, f, tram_.sample(tx, s, t, lambda));
+    const auto o = ImpactTram::environment(tx, f, tram_.sample(tx, s, t, lambda, r));
     for (unsigned k = 0; k < 4; ++k) c[k] = o[k];
     if (tx.fog) {
         fog = std::clamp(fog, 0.0f, 1.0f);
@@ -311,7 +311,7 @@ void Impact::gl_shade(const GeDraw& d, float* c, float s, float t, float q, floa
 // The level of detail for texture coordinate derivatives (per pixel, in
 // level-0 texels): log2 of the larger footprint.
 static float tex_lambda(const GeTexture& t, float dsdx, float dtdx, float dsdy, float dtdy) {
-    const float w = static_cast<float>(1u << (t.size & 0xF)), h = static_cast<float>(1u << ((t.size >> 4) & 0xF));
+    const float w = static_cast<float>(1u << t.log_w()), h = static_cast<float>(1u << t.log_h());
     const float px = std::hypot(dsdx * w, dtdx * h), py = std::hypot(dsdy * w, dtdy * h);
     const float rho = std::max(px, py);
     return rho > 0 && std::isfinite(rho) ? std::log2(rho) : 0;
@@ -324,7 +324,7 @@ struct Impact::Triangle {
     float A;                           // twice the area
     std::array<float, 3> ex, ey;       // edge i runs from v[i] to v[i+1]; inside is to its left
     std::array<bool, 3> incl;          // pixel centres on the edge are inside
-    float tq[3][3];                    // s/w, t/w, q/w a vertex
+    float tq[3][4];                    // s/w, t/w, q/w, r/w a vertex
     int xa, xb;                        // the columns that may be touched
     int ox, oy;
     const StorePlan& plan;
@@ -393,7 +393,7 @@ u64 Impact::triangle_rows(const Triangle& tri, int ya, int yb) {
     // fragment first, so hidden fragments need no texel.
     const bool early = zst_used && !alpha_test;
     const bool footprint = tri.tex && tri.tex->needs_footprint();
-    const float tw = static_cast<float>(1u << (d.tex.size & 0xF)), th = static_cast<float>(1u << ((d.tex.size >> 4) & 0xF));
+    const float tw = static_cast<float>(1u << d.tex.log_w()), th = static_cast<float>(1u << d.tex.log_h());
     u64 drawn = 0;
     for (int y = ya; y <= yb; ++y) {
         const float py = static_cast<float>(y) + 0.5f;
@@ -515,7 +515,15 @@ u64 Impact::triangle_rows(const Triangle& tri, int ya, int yb) {
             const float l0 = L0[j], l1 = L1[j], l2 = L2[j];
             float col[4];
             for (unsigned c = 0; c < 4; ++c) col[c] = l0 * v[0]->c[c] + l1 * v[1]->c[c] + l2 * v[2]->c[c];
-            if (tri.tex) tri.tex->shade(col, S[j], T[j], rho[j], l0 * v[0]->fog + l1 * v[1]->fog + l2 * v[2]->fog);
+            if (tri.tex) {
+                float r = 0;
+                if (d.tex.volume()) {
+                    const auto& tq = tri.tq;
+                    const float q = l0 * tq[0][2] + l1 * tq[1][2] + l2 * tq[2][2];
+                    r = (l0 * tq[0][3] + l1 * tq[1][3] + l2 * tq[2][3]) / (q != 0 ? q : 1);
+                }
+                tri.tex->shade(col, S[j], T[j], rho[j], l0 * v[0]->fog + l1 * v[1]->fog + l2 * v[2]->fog, r);
+            }
             if (alpha_test) {
                 if (!compare(d.alpha_func, col[3], d.alpha_ref)) continue;
                 if (zst_used && !zst_test(d, zst[j], l0 * z0 + l1 * z1 + l2 * z2)) continue;
@@ -747,7 +755,7 @@ void Impact::ge_triangle(const GeDraw& d, const GeVertex& a, const GeVertex& b, 
         s.plan = plan;
         s.tex.reset();
         if (d.tex.on) s.tex.emplace(tram_, s.d.tex);
-        s.shareable = plan.puts == 1 && !plan.overlay && !plan.unhandled;
+        s.shareable = plan.puts == 1 && !plan.overlay && !plan.unhandled && !(gpu_ && d.tex.on && !d.tex.plain());
     }
     Batch::State& s = q.states[q.state_count - 1];
     const bool apart = s.shareable && rows_apart(xb + ox, yb + oy);
@@ -766,7 +774,7 @@ void Impact::ge_triangle(const GeDraw& d, const GeVertex& a, const GeVertex& b, 
         tri.ex[i] = r.x - p.x, tri.ey[i] = r.y - p.y;
         // A left edge runs downwards; a bottom edge runs to the right.
         tri.incl[i] = tri.ey[i] < 0 || (tri.ey[i] == 0 && tri.ex[i] > 0);
-        tri.tq[i][0] = p.t[0] * p.w, tri.tq[i][1] = p.t[1] * p.w, tri.tq[i][2] = p.t[3] * p.w;
+        tri.tq[i][0] = p.t[0] * p.w, tri.tq[i][1] = p.t[1] * p.w, tri.tq[i][2] = p.t[3] * p.w, tri.tq[i][3] = p.t[2] * p.w;
     }
     if (!apart) {  // on its own, here
         if (gpu_) host_area(tri.plan, xa + ox, xb + ox, ya + oy, yb + oy);
@@ -822,9 +830,11 @@ void Impact::ge_line(const GeDraw& d, const GeVertex& a, const GeVertex& b, floa
                 s = qq != 0 ? qs / qq : qs, tt = qq != 0 ? qt / qq : qt;
             };
             float s, tt, sn, tn;
+            const float q = a.t[3] * a.w + (b.t[3] * b.w - a.t[3] * a.w) * t, r = a.t[2] * a.w + (b.t[2] * b.w - a.t[2] * a.w) * t;
             st(t, s, tt);
             st(t + 1 / std::abs(da), sn, tn);
-            gl_shade(d, col, s, tt, 1, tex_lambda(d.tex, sn - s, tn - tt, 0, 0), a.fog + (b.fog - a.fog) * t);
+            gl_shade(d, col, s, tt, 1, tex_lambda(d.tex, sn - s, tn - tt, 0, 0), a.fog + (b.fog - a.fog) * t,
+                     q != 0 ? r / q : r);
         }
         for (int k = j - (w - 1) / 2; k <= j + w / 2; ++k) {
             if (xmajor) gl_fragment(d, plan, i, k, col, z);
@@ -876,7 +886,8 @@ void Impact::smooth_line(const GeDraw& d, const GeVertex& a, const GeVertex& b, 
             if (d.tex.on) {
                 const float qs = a.t[0] * a.w + (b.t[0] * b.w - a.t[0] * a.w) * t, qt = a.t[1] * a.w + (b.t[1] * b.w - a.t[1] * a.w) * t;
                 const float qq = a.t[3] * a.w + (b.t[3] * b.w - a.t[3] * a.w) * t;
-                gl_shade(d, col, qq != 0 ? qs / qq : qs, qq != 0 ? qt / qq : qt, 1, 0, a.fog + (b.fog - a.fog) * t);
+                const float qr = a.t[2] * a.w + (b.t[2] * b.w - a.t[2] * a.w) * t;
+                gl_shade(d, col, qs, qt, qq, 0, a.fog + (b.fog - a.fog) * t, qr);
             }
             if (!d.ci) col[3] *= static_cast<float>(n) / 16;
             gl_fragment(d, plan, x, y, col, a.z + (b.z - a.z) * t);
@@ -953,6 +964,13 @@ void Impact::ge_tex_read(const GeTexture& t, u32 xfrmode, bool raw, unsigned row
     if (dma_read_pending_) dma_run(std::exchange(dma_read_pending_, 0));
 }
 
+void Impact::ge_read_data(const u32* words, unsigned n) {
+    te_out_.clear();
+    for (unsigned i = 0; i < n; ++i)
+        for (unsigned b = 0; b < 4; ++b) te_out_.push_back(static_cast<u8>(words[i] >> (24 - 8 * b)));
+    if (dma_read_pending_) dma_run(std::exchange(dma_read_pending_, 0));
+}
+
 // Points: a square of the point's size (rounded) about its position. An
 // antialiased point (GL_POINT_SMOOTH) is a disc of the size's diameter (not
 // rounded), each pixel drawn with its coverage multiplying alpha (at least
@@ -963,7 +981,7 @@ void Impact::ge_point(const GeDraw& d, const GeVertex& v, float size) {
     if (d.point_smooth) {
         const float r = std::max(size, 1.0f) / 2;
         std::array<float, 4> c = v.c;
-        if (d.tex.on) gl_shade(d, c.data(), v.t[0], v.t[1], v.t[3], 0, v.fog);
+        if (d.tex.on) gl_shade(d, c.data(), v.t[0], v.t[1], v.t[3], 0, v.fog, v.t[2]);
         const StorePlan plan = store_plan(gl_target(d));
         for (int y = static_cast<int>(std::floor(v.y - r)); y < static_cast<int>(std::ceil(v.y + r)); ++y)
             for (int x = static_cast<int>(std::floor(v.x - r)); x < static_cast<int>(std::ceil(v.x + r)); ++x) {
@@ -982,7 +1000,7 @@ void Impact::ge_point(const GeDraw& d, const GeVertex& v, float size) {
     auto start = [&](float c) { return n & 1 ? static_cast<int>(std::floor(c)) - (n - 1) / 2 : static_cast<int>(std::floor(c + 0.5f)) - n / 2; };
     const int x0 = start(v.x), y0 = start(v.y);
     std::array<float, 4> c = v.c;
-    if (d.tex.on) gl_shade(d, c.data(), v.t[0], v.t[1], v.t[3], 0, v.fog);
+    if (d.tex.on) gl_shade(d, c.data(), v.t[0], v.t[1], v.t[3], 0, v.fog, v.t[2]);
     const StorePlan plan = store_plan(gl_target(d));
     for (int y = y0; y < y0 + n; ++y)
         for (int x = x0; x < x0 + n; ++x) gl_fragment(d, plan, x, y, c.data(), v.z);

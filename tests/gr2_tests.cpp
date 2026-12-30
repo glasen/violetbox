@@ -317,7 +317,7 @@ TEST(gr2_wide_dashed_and_smooth_lines) {
         t.cmd(0x17C);
         t.cmd(0x4EB);
         t.floats(0x1982, {1, 1, 1});
-        for (const auto& [x, y] : {std::pair{x0, y0}, std::pair{x1, y1}}) t.floats(0xA63, {x * 400 / 399, y * 300 / 299, 0});  // the viewport is that much smaller
+        for (const auto& [x, y] : {std::pair{x0, y0}, std::pair{x1, y1}}) t.floats(0xA63, {x, y, 0});
         t.cmd(0x057), t.cmd(0x465), t.cmd(kFlush);
     };
     t.cmd(0x017, 4u), t.data({0});

@@ -838,13 +838,13 @@ Gr2Engine::Vertex Gr2Engine::between(const Vertex& a, const Vertex& b, float t) 
 }
 
 // To the screen, to a sixteenth of a pixel. The viewport is given by its
-// first and last pixels' centres.
+// first and last pixels and goes from edge to edge.
 void Gr2Engine::project(Vertex& v) const {
     v.ok = v.h[3] > 0;
     if (!v.ok) return;
     const float w = 1 / v.h[3];
     auto map = [w](float c, float lo, float hi, int origin) {
-        const float at = lo + (c * w + 1) * 0.5f * (hi - lo) + static_cast<float>(origin);
+        const float at = lo + (c * w + 1) * 0.5f * (hi - lo + 1) + static_cast<float>(origin);
         return std::floor(at * 16 + 0.5f) / 16;
     };
     v.x = map(v.h[0], gl_.vp_x0, gl_.vp_x1, gl_.win_x);

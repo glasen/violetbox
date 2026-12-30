@@ -245,6 +245,12 @@ private:
                         unsigned zst) override;
     void ge_clear_colour(const GeDraw& d, u32 colour) override;
     void ge_clear_zst(const GeDraw& d, bool depth, u32 value, u32 mask) override;
+    void ge_read_data(const u32* words, unsigned n) override;
+    unsigned ge_count() const override { return model_.geometry_engines; }
+    void ge_tex_table(unsigned entry, u8 value) override {
+        settle();
+        tram_.set_table(entry, value);
+    }
     void ge_tex_load(const GeTexLoad& l, unsigned line, const u8* texels, unsigned n) override {
         settle();
         load_texels(l, line, texels, n);
@@ -254,7 +260,7 @@ private:
         if (gpu_) tram_.take_changed([this](unsigned page) { gpu_->tram_changed(tram_.data(), page); });
     }
     void ge_tex_read(const GeTexture& t, u32 xfrmode, bool raw, unsigned rows, unsigned w) override;
-    void gl_shade(const GeDraw& d, float* rgba, float s, float t, float q, float lambda, float fog) const;
+    void gl_shade(const GeDraw& d, float* rgba, float s, float t, float q, float lambda, float fog, float r) const;
     PixelTarget gl_target(const GeDraw& d) const;
     bool gl_to_framebuffer(const GeDraw& d, int x, int y, int& fx, int& fy) const;
     bool gl_visible(const GeDraw& d, int fx, int fy) const;

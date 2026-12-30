@@ -19,6 +19,10 @@
 // nothing can tell: here at as many cells as it could have texels, so that
 // no two overlap.)
 //
+// A one-dimensional texture is loaded as the bottom border row and sampled
+// there. A volume's slices lie in pairs, the odd one to the right of the even
+// one; each pair starts at a page of its own.
+//
 // Sampling takes texture coordinates (1.0 across the texture) and a level
 // of detail, wraps or clamps them, filters within a level (nearest or
 // bilinear) and between mipmap levels, and the texture environment then
@@ -46,6 +50,7 @@ public:
     // address of a w x h level's texel (0, 0), and of its first border texel.
     unsigned cell_nibbles(unsigned d, unsigned nc) const;
     std::size_t level_base(u32 page, unsigned w, unsigned h, unsigned cell) const;
+    static u32 pages(unsigned w, unsigned h, unsigned cell);
     std::size_t border_base(u32 page, unsigned w, unsigned h, unsigned cell) const;
     // Component `c`'s nibble offset in its cell, in select slot `sel`.
     unsigned comp_offset(unsigned sel, unsigned nc, unsigned c, unsigned d) const;
@@ -53,13 +58,17 @@ public:
     void load_line(const GeTexLoad& l, unsigned line, const u8* texels, unsigned n);
     // The filtered texel at (s, t) for level of detail `lambda` (log2 of
     // level-0 texels per pixel), components 0..1 in the texture's order.
-    std::array<float, 4> sample(const GeTexture& t, float s, float tc, float lambda) const;
+    // For a volume, `r` picks the slices.
+    std::array<float, 4> sample(const GeTexture& t, float s, float tc, float lambda, float r = 0) const;
     // The texture environment: fragment colour `f` with texel `tex`.
     static std::array<float, 4> environment(const GeTexture& t, const std::array<float, 4>& f, const std::array<float, 4>& tex);
 
     // Texel components of the level-`level` texel (i, j), wrapped or
     // clamped (outside the level: the border texel, or the border colour).
-    std::array<float, 4> texel(const GeTexture& t, unsigned level, long i, long j) const;
+    // `k` is the slice of a volume.
+    std::array<float, 4> texel(const GeTexture& t, unsigned level, long i, long j, long k = 0) const;
+
+    void set_table(unsigned entry, u8 value) { table_[entry % table_.size()] = value; }
 
     // Texture readback, row `line`, `w` texels in transfer mode `xfrmode`'s
     // layout: of the level the sampler is aimed at (glGetTexImage: the
@@ -90,12 +99,16 @@ public:
 private:
     u32 nibble(std::size_t a) const { return a / 2 < tram_.size() ? (tram_[a / 2] >> (4 * (a & 1))) & 0xF : 0; }
     void set_nibble(std::size_t a, u32 v);
-    std::array<float, 4> level(const GeTexture& t, unsigned level, float s, float tc, bool linear) const;
+    std::array<float, 4> level(const GeTexture& t, unsigned level, float s, float tc, bool linear, float r) const;
+    std::array<float, 4> slice(const GeTexture& t, unsigned level, float s, float tc, bool linear, long k) const;
+    std::array<float, 4> filtered(const GeTexture& t, float s, float tc, float lambda, float r) const;
+    std::array<float, 4> looked_up(const GeTexture& t, const std::array<float, 4>& texel) const;
 
     std::vector<u8> tram_;  // made on first load
     std::array<bool, kNibbles / kPageNibbles> changed_{};
     bool any_changed_ = false;
     std::size_t page_nibbles_ = kPageNibbles;
+    std::array<u8, 3 * 256> table_{};  // see ImpactRaster::ge_tex_table
     bool whole_cells_ = true;  // of four components
 };
 

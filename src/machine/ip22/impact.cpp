@@ -805,6 +805,12 @@ void Impact::ge_command(FifoPort& port, u32 cmd, const u32* data, unsigned words
             return;
         case 0x0A1:  // SPIN_AND_RETURN
         case 0x0A2:  // __MGR_RETURN_MODE: the state word at a GE address (glGet*, glIsEnabled, glFinish)
+            if (words >= 3 && data[1] == 0xFFFFFFFF) {  // __MGR_RETURN_MODE of a word of the selection's result
+                ge_answer_ = {0, gl_.select_word(w0)};
+                flags_ |= kFlagGeData;
+                update_irqs();
+                return;
+            }
             ge_answer_ = {0, gl_.state_word(w0).value_or(cmd == 0x0A1 ? w0 : 0)};
             if (!gl_.state_word(w0)) unknown("ge readback", cmd, w0);
             flags_ |= kFlagGeData;

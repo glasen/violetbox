@@ -28,11 +28,17 @@ public:
     bool needs_footprint() const { return needs_footprint_; }
 
     // The fragment colour `c` through the texel at (s, t), the environment
-    // and fog; `rho` is the footprint in level-0 texels (0: not known).
-    void shade(float* c, float s, float t, float rho, float fog) const {
+    // and fog; `rho` is the footprint in level-0 texels (0: not known), `r`
+    // the third coordinate, of a volume.
+    void shade(float* c, float s, float t, float rho, float fog, float r = 0) const {
         float x[4];
-        sample(x, s, t, rho);
-        environment(c, x);
+        if (t_.plain()) {
+            sample(x, s, t, rho);
+            environment(c, x);
+        } else {
+            const auto y = ImpactTram::environment(t_, {c[0], c[1], c[2], c[3]}, from_.sample(t_, s, t, rho > 1 ? std::log2(rho) : 0, r));
+            std::copy(y.begin(), y.end(), c);
+        }
         if (t_.fog) {
             fog = std::clamp(fog, 0.0f, 1.0f);
             for (unsigned k = 0; k < 3; ++k) c[k] = fog * c[k] + (1 - fog) * t_.fog_colour[k];

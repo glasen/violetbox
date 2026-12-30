@@ -112,7 +112,7 @@ bool Impact::gpu_add(const GeDraw& d, gpu::Item& item, int xa, int xb, int ya, i
     if (!s.known || !(d.serial && s.d.serial ? d.serial == s.d.serial : d == s.d)) {
         s.d = d, s.plan = store_plan(gl_target(d)), s.known = true, s.batch = 0;
         const StorePlan& p = s.plan;
-        s.usable = p.puts == 1 && !p.overlay && !p.unhandled;
+        s.usable = p.puts == 1 && !p.overlay && !p.unhandled && (!d.tex.on || d.tex.plain());
         if (s.usable) {
             State& o = s.state = State{};
             auto on = [&](bool set, u32 flag) {
@@ -217,7 +217,7 @@ bool Impact::gpu_point(const GeDraw& d, const GeVertex& v, float size) {
     if (!(std::abs(v.x) < 1e5f) || !(std::abs(v.y) < 1e5f) || !(size < 1e4f)) return false;
     gpu::Item t{};
     std::array<float, 4> c = v.c;
-    if (d.tex.on) gl_shade(d, c.data(), v.t[0], v.t[1], v.t[3], 0, v.fog);
+    if (d.tex.on) gl_shade(d, c.data(), v.t[0], v.t[1], v.t[3], 0, v.fog, v.t[2]);
     std::copy(c.begin(), c.end(), t.c);
     t.z[0] = v.z;
     int xa, xb, ya, yb;

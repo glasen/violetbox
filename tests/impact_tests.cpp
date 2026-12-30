@@ -437,7 +437,7 @@ TEST(impact_context_switch_takes_the_image_and_resumes_commands) {
     t.reg(kPp1FillMode, 0x0C006300);
     t.reg(kFillMode, 0);
     t.w(kFifo, ((0x1800u | kPackedColor) << 8) | 4);
-    switch_to(0x2000, true);  // B: its words are its own commands
+    switch_to(0x1000 + 0x17C7, true);  // B, in the next slot: its words are its own commands
     t.reg(kPackedColor, 0x00FF00);
     switch_to(0x1000, false);  // A again: its colour word arrives now
     t.w(kFifo, 0x0000FF);
@@ -1811,12 +1811,13 @@ TEST(impact_command_port_takes_words_and_doublewords) {
 
 namespace {
 
-// Keeps the triangles the geometry stage draws.
+// Keeps the triangles and points the geometry stage draws, and what it answers.
 struct TriangleList final : ImpactRaster {
-    std::vector<GeVertex> v;
+    std::vector<GeVertex> v, points;
+    std::vector<u32> data;
     void ge_triangle(const GeDraw&, const GeVertex& a, const GeVertex& b, const GeVertex& c) override { v.insert(v.end(), {a, b, c}); }
     void ge_line(const GeDraw&, const GeVertex&, const GeVertex&, float, bool, u32, u32, u32&) override {}
-    void ge_point(const GeDraw&, const GeVertex&, float) override {}
+    void ge_point(const GeDraw&, const GeVertex& a, float) override { points.push_back(a); }
     void ge_zst_put(const GeDraw&, int, int, bool, u32) override {}
     void ge_fragment(const GeDraw&, int, int, const std::array<float, 4>&, float) override {}
     unsigned ge_host_bpp(u32) const override { return 4; }
@@ -1827,6 +1828,9 @@ struct TriangleList final : ImpactRaster {
     void ge_clear_colour(const GeDraw&, u32) override {}
     void ge_clear_zst(const GeDraw&, bool, u32, u32) override {}
     void ge_tex_load(const GeTexLoad&, unsigned, const u8*, unsigned) override {}
+    void ge_tex_table(unsigned, u8) override {}
+    void ge_read_data(const u32* w, unsigned n) override { data.assign(w, w + n); }
+    unsigned ge_count() const override { return 1; }
     void ge_tex_read(const GeTexture&, u32, bool, unsigned, unsigned) override {}
 };
 
@@ -2025,4 +2029,211 @@ TEST(impact_ge_thread_changes_nothing_the_processor_sees) {
     CHECK(a == b);
     both([](Rig& t) { tok(t, 0x01A), t.board.reset(); });
     CHECK_EQ(with.r(kFlagSet), without.r(kFlagSet));
+}
+
+namespace {
+
+// The geometry stage by itself, with a 200 x 200 viewport.
+struct Stage {
+    TriangleList out;
+    std::unique_ptr<ImpactGe> ge = std::make_unique<ImpactGe>(out);
+    Stage() { send(0x009), send(0x033, {0, 0, 200, 200}); }
+    void send(u32 cmd, const std::vector<u32>& d = {}) {
+        static constexpr u32 kNone = 0;
+        CHECK(ge->token(cmd, d.empty() ? &kNone : d.data(), static_cast<unsigned>(d.size())));
+    }
+    void triangle(float z, float x = 0) {
+        send(0x01A);
+        for (const auto& [a, b] : {std::pair{x, 0.0f}, {x + 0.5f, 0.0f}, {x, 0.5f}}) send(0x000, {fbits(a), fbits(b), fbits(z), fbits(1)});
+        send(0x024);
+    }
+    // Pixel state memory at `addr`.
+    void memory(u32 addr, std::initializer_list<u32> v) {
+        std::vector<u32> d{0, 0, 0, addr, 0, 2, static_cast<u32>(v.size())};
+        d.insert(d.end(), v);
+        ge->pixel_state_block(d.data(), static_cast<unsigned>(d.size()));
+    }
+    // An image of `w` pixels in one row, RGBA floats, whose program ends
+    // before the raster engine.
+    void image(unsigned out_w, const std::vector<float>& rgba) {
+        memory(0xDA8, {0, 0, 0, 0, 1u << 16 | out_w});
+        ImpactGe::State& s = ge->state();
+        s.xfrmode = 0x80;
+        s.send_pixels = {static_cast<u32>(rgba.size()), 0, 0, 1, 0, 0, 0x62B9, 0};
+        s.send_pixels_pending = 1;
+        std::vector<u32> d;
+        for (float f : rgba) d.push_back(fbits(f));
+        CHECK_EQ(ge->pixel_words_needed(), d.size());
+        ge->pixel_data(d.data(), static_cast<unsigned>(d.size()));
+    }
+};
+
+}  // namespace
+
+// Selection draws nothing: each change of the names closes a record of what
+// would have been drawn since the one before.
+TEST(impact_ge_selection_lists_hits_with_names_and_depths) {
+    Stage t;
+    t.send(0x0CB), t.send(0x0C4), t.send(0x0C7, {5});
+    t.triangle(0);
+    t.send(0x0C7, {7});
+    t.triangle(-1), t.triangle(1);
+    t.send(0x0C5, {8});
+    t.triangle(0, 3);  // out of view
+    t.send(0x0C6);
+    t.triangle(1);
+    t.send(0x0C9);
+    CHECK(t.out.v.empty());
+    const std::vector<u32> want{0, 1, fbits(0.5f), fbits(0.5f), 5, 1, 2, fbits(0), fbits(1), 5, 7, 2, 1, fbits(1), fbits(1), 5};
+    CHECK_EQ(t.ge->state_word(0xC60).value_or(0), want.size());
+    for (u32 i = 0; i < want.size(); ++i)
+        if (i % 16 != 2 && i != 3) CHECK_EQ(t.ge->select_word(i), want[i]);
+        else CHECK(std::abs(std::bit_cast<float>(t.ge->select_word(i)) - 0.5f) < 1e-6f);
+    t.triangle(0);
+    CHECK_EQ(t.out.v.size(), 3u);  // drawing again
+}
+
+TEST(impact_ge_evaluates_curves_and_surfaces) {
+    Stage t;
+    // A parabola through (-1, -1) and (1, -1), its middle control point (0, 1).
+    t.send(0x0B0, {3, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+    t.send(0x0B2, {0, fbits(0), fbits(1), fbits(1), 9, 0});
+    const std::vector<float> curve{-1, 0, 1, -1, 1, -1, 0, 0, 0};
+    std::vector<u32> d;
+    for (float f : curve) d.push_back(fbits(f));
+    CHECK_EQ(t.ge->pixel_words_needed(), 9u);
+    t.ge->pixel_data(d.data(), 9);
+    t.send(0x0AE, {4, fbits(0), fbits(1), fbits(0.25f)});
+    t.send(0x0A9, {0, 0, 5});
+    CHECK_EQ(t.out.points.size(), 5u);
+    for (std::size_t i = 0; i < t.out.points.size(); ++i) {
+        const float u = static_cast<float>(i) / 4, x = 2 * u - 1, y = -(1 - u) * (1 - u) + 2 * u * (1 - u) - u * u;
+        CHECK(std::abs(t.out.points[i].x - (x + 1) * 100) < 0.01f && std::abs(t.out.points[i].y - (y + 1) * 100) < 0.01f);
+    }
+    // A flat surface over the whole view, 2 x 2 control points, as faces.
+    t.send(0x0B1, {0, 2, 2, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+    t.send(0x0B3, {0, fbits(0), fbits(1), fbits(1), fbits(0), fbits(1), fbits(1), 12, 0});
+    d.clear();
+    for (float f : {-1, 1, -1, 1, -1, -1, 1, 1, 0, 0, 0, 0}) d.push_back(fbits(f));
+    t.ge->pixel_data(d.data(), 12);
+    t.send(0x0AF, {2, fbits(0), fbits(1), fbits(0.5f), 2, fbits(0), fbits(1), fbits(0.5f)});
+    t.send(0x0AA, {2, 0, 0, 3, 0, 3});
+    float area = 0;
+    for (std::size_t i = 0; i + 2 < t.out.v.size(); i += 3) {
+        const GeVertex &a = t.out.v[i], &b = t.out.v[i + 1], &c = t.out.v[i + 2];
+        area += std::abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)) / 2;
+    }
+    CHECK(std::abs(area - 200 * 200) < 1);
+}
+
+TEST(impact_ge_filters_and_counts_images) {
+    Stage t;
+    // A histogram of 256 entries for each component, then nowhere.
+    t.memory(0x13B, {0x12EB, 0, 0x62B9, 0x1C0});
+    t.memory(0x1C0, {0, 0, 0, 0, 0, 0, 4, 256, fbits(255)});
+    t.send(0x083);
+    t.image(3, {0, 1, 0.2f, 1, 0, 1, 2, 1, 1, 1, -1, 0});
+    t.send(0x08A, {0, 0, 1024});
+    CHECK_EQ(t.out.data.size(), 1024u);
+    CHECK_EQ(t.out.data[0], 2u);
+    CHECK_EQ(t.out.data[255], 1u);  // red
+    CHECK_EQ(t.out.data[256 + 255], 3u);                                                         // green
+    CHECK_EQ(t.out.data[512], 1u);
+    CHECK_EQ(t.out.data[512 + 51], 1u);
+    CHECK_EQ(t.out.data[512 + 255], 1u);  // blue
+    CHECK_EQ(t.out.data[768], 1u);
+    CHECK_EQ(t.out.data[768 + 255], 2u);  // alpha
+    t.send(0x083), t.send(0x08A, {0, 0, 1024});
+    CHECK(t.out.data == std::vector<u32>(1024));
+    // The least and greatest of each component.
+    t.memory(0x13B, {0x1375, 0, 0x62B9, 0x1C0});
+    t.memory(0x1AC, {fbits(9), fbits(9), fbits(9), fbits(9), fbits(-9), fbits(-9), fbits(-9), fbits(-9)});
+    t.image(2, {0.5f, 1, -3, 0, 0.25f, 1, 4, 0});
+    t.send(0x0F3, {0x1AC, 8});
+    CHECK(t.out.data == (std::vector<u32>{fbits(0.25f), fbits(1), fbits(-3), fbits(0), fbits(0.5f), fbits(1), fbits(4), fbits(0)}));
+    // A filter of two columns, its own for each component, before the histogram.
+    t.memory(0x13B, {0x1FDA, 0, 0x12EB, 0, 0x62B9, 0x1C0});
+    t.memory(0xF2, {fbits(1), fbits(0), fbits(0), fbits(1), fbits(0.5f), fbits(0.5f), fbits(0), fbits(0)});
+    t.send(0x083);
+    t.image(2, {0, 0, 0, 1, 0.4f, 0.4f, 1, 1, 1, 1, 0, 1});
+    t.send(0x08A, {0, 0, 1024});
+    CHECK_EQ(t.out.data[0], 1u);
+    CHECK_EQ(t.out.data[102], 1u);  // red: the first of two
+    CHECK_EQ(t.out.data[256 + 102], 1u);
+    CHECK_EQ(t.out.data[256 + 255], 1u);  // green: the second
+    CHECK_EQ(t.out.data[512 + 128], 2u);                                      // blue: both, halved
+    CHECK_EQ(t.out.data[768], 2u);                                            // alpha: neither
+}
+
+TEST(impact_ge_answers_where_its_window_is) {
+    Stage t;
+    t.ge->set_window(200u << 16 | 100, 0, 0, {{{100u << 16 | 163, 200u << 16 | 263}, {}, {}, {}}}, 0x240);
+    CHECK_EQ(t.ge->state_word(0x293).value_or(0), 200u << 16 | 100);
+    CHECK_EQ(t.ge->state_word(0xB9D).value_or(0), 100u << 16 | 163);
+    CHECK_EQ(t.ge->state_word(0xB9E).value_or(0), 200u << 16 | 263);
+}
+
+TEST(impact_te_samples_lines_volumes_and_tables) {
+    ImpactTram tram;
+    constexpr u32 kFour8 = 3u << 1 | 1u << 5;  // four components of 8 bits
+    GeTexture t;
+    t.on = true, t.mode1 = 1 | 3u << 3 | 4u << 9;
+    t.pages[0] = 8, t.border_pages[0] = 9;
+    // A line of 8 texels lies in the bottom border row.
+    t.mode2 = 1u << 2 | 1u << 24, t.size = 3;
+    std::array<u8, 40> row{};
+    for (unsigned k = 0; k < 10; ++k) row[4 * k] = static_cast<u8>(20 * k);
+    tram.load_line({kFour8, 3u << 4, 8, 9, -1, -1}, 0, row.data(), 10);
+    for (unsigned k = 0; k < 8; ++k)
+        for (float across : {0.0f, 0.5f, 0.9f}) CHECK_EQ(std::lround(tram.sample(t, (static_cast<float>(k) + 0.5f) / 8, across, 0)[0] * 255), 20 * (k + 1));
+    // A volume of 4 x 8 x 4, two slices side by side on a page.
+    t.mode2 = 1u << 2 | 1u << 23, t.size = 3 | 3u << 4 | 2u << 8 | 3u << 12 | 2u << 19;
+    t.pages[0] = 16;
+    for (unsigned k = 0; k < 4; ++k)
+        for (unsigned y = 0; y < 8; ++y) {
+            for (unsigned x = 0; x < 4; ++x) row[4 * x] = static_cast<u8>(x * 10), row[4 * x + 1] = static_cast<u8>(y * 10), row[4 * x + 2] = static_cast<u8>(k * 60);
+            tram.load_line({kFour8, 3u << 4 | 3u << 8, 16 + k / 2 * ImpactTram::pages(8, 8, 8), 9, static_cast<s32>(4 * (k % 2)), 0}, y, row.data(), 4);
+        }
+    unsigned wrong = 0;
+    for (unsigned k = 0; k < 4; ++k)
+        for (unsigned y = 0; y < 8; ++y)
+            for (unsigned x = 0; x < 4; ++x) {
+                const auto c = tram.sample(t, (static_cast<float>(x) + 0.5f) / 4, (static_cast<float>(y) + 0.5f) / 8, 0, (static_cast<float>(k) + 0.5f) / 4);
+                wrong += std::lround(c[0] * 255) != 10 * x || std::lround(c[1] * 255) != 10 * y || std::lround(c[2] * 255) != 60 * k;
+            }
+    CHECK_EQ(wrong, 0u);
+    t.mode2 |= 1u << 7;  // between slices
+    CHECK_EQ(std::lround(tram.sample(t, 0.625f, 0.5f, 0, 0.5f)[2] * 255), 90);
+    t.mode2 &= ~(1u << 7);
+    // The same through a table for each of red, green and blue.
+    for (unsigned k = 0; k < 256; ++k) tram.set_table(k, static_cast<u8>(255 - k)), tram.set_table(256 + k, static_cast<u8>(k / 2)), tram.set_table(512 + k, 7);
+    t.mode1 |= 0xE000;
+    const auto c = tram.sample(t, 0.625f, 0.5f, 0, 0);
+    CHECK_EQ(std::lround(c[0] * 255), 235);
+    CHECK_EQ(std::lround(c[1] * 255), 20);
+    CHECK_EQ(std::lround(c[2] * 255), 7);
+}
+
+// Points on pixel borders, as in a window of any size.
+TEST(impact_ge_points_on_borders_do_not_slip) {
+    TriangleList out;
+    std::unique_ptr<ImpactGe> ge = std::make_unique<ImpactGe>(out);
+    const u32 none = 0;
+    ge->token(0x009, &none, 0);
+    unsigned wrong = 0;
+    for (unsigned size : {700u, 720u, 980u}) {
+        const std::array<u32, 4> port{0, 0, size, size};
+        ge->token(0x033, port.data(), 4);
+        out.points.clear();
+        ge->token(0x016, &none, 0);  // BEGIN_POINTS
+        for (unsigned k = 0; k < size; ++k) {
+            const float at = static_cast<float>(k) * (2.0f / static_cast<float>(size)) - 1.0f;
+            const std::array<u32, 4> v{fbits(at), fbits(at), fbits(0), fbits(1)};
+            ge->token(0x000, v.data(), 4);
+        }
+        ge->token(0x020, &none, 0);
+        CHECK_EQ(out.points.size(), size);
+        for (unsigned k = 0; k < out.points.size(); ++k) wrong += std::floor(out.points[k].x) != static_cast<float>(k) || std::floor(out.points[k].y) != static_cast<float>(k);
+    }
+    CHECK_EQ(wrong, 0u);
 }
