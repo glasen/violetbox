@@ -1,217 +1,216 @@
 # Violetbox architecture
 
-Violetbox is an emulator for the SGI **Indy (IP22)**: MIPS R4000/R4400 CPU,
-the MC/HPC3/IOC2 chipset and **Newport (REX3)** graphics. It aims to run the
-original boot PROM and IRIX 5.3/6.5 unmodified at **≥100% of native speed**.
-It runs on Linux.
+Violetbox emulates three families of SGI machines, closely enough that SGI's
+boot PROMs and IRIX run on them unchanged:
 
-> Why Indy and not Indigo: Newport/REX3 only exists on IP22 machines (Indy and
-> Indigo²). The R4000 Indigo (IP20) used Express (Elan/XS/XZ) or LG1/LG2
-> graphics. Indigo² (IP22 "Fullhouse") is a small follow-on target: same CPU
-> board logic plus EISA and a GIO64 Newport XL.
+| Machine | Board | Code |
+|---|---|---|
+| Indy, Indigo², Indigo² IMPACT | IP22: MC memory controller, HPC3 and IOC2 for the devices | `src/machine/ip22/` |
+| Indigo² IMPACT 10000 | IP28: the same with an R10000 and its ECC memory board | `src/machine/ip22/` |
+| Onyx | Everest: IP19 (R4400) or IP25 (R10000) processor board, MC3 memory board, IO4 board | `src/machine/ip19/` |
+
+This document says how the parts fit together and why they are built as they
+are. The details are at the top of each header. How to use the program is in the
+[README](../README.md).
 
 ## Guiding principles
 
-1. **Correct first, fast second.** The interpreter is the reference
-   implementation; every performance feature (soft-TLB, fastmem, JIT) must
-   produce exactly the same architectural results.
-2. **Guest memory stays in guest byte order** (big-endian). DMA, PROM and disk
-   images need no conversion; loads/stores do one `bswap` (free on every host).
-3. **No global state.** A `Machine` owns its bus, memory, CPU and devices, so
-   tests can build many small machines and, later, save states are tractable.
-4. **Portable core, platform code at the edges.** The emulation core is plain
-   C++20 with no dependencies; SDL3, networking (TAP/slirp) and JIT memory
-   management live behind small interfaces.
+1. **The interpreter is the reference.** Whatever makes the CPU faster (soft TLB,
+   block cache, recompiler, idle skipping) must give exactly the same results,
+   and all but the soft TLB can be switched off to compare.
+2. **Guest memory stays in guest byte order** (big-endian). DMA, PROMs and disk
+   images need no conversion; a load or store swaps the bytes once.
+3. **No global state.** A machine owns its bus, memory, CPUs and devices, so tests
+   can build many small ones. The only things the process shares are the pool of
+   worker threads and the log.
+4. **Threads are not visible to the guest.** A graphics board's work may be done on
+   another thread, but whoever looks at the result waits for it first. The one
+   exception is the Onyx with several processors, which are not in step on a real
+   one either.
+5. **The core knows no window.** Everything but `src/app/` is plain C++20; libslirp
+   and Vulkan are optional.
 
 ## Source layout
 
 ```
-src/core/          types, endian helpers, 128-bit multiply, logging
-src/mem/           physical bus (64 KiB page table → host RAM or Device)
-src/cpu/r4000/     R4000/R4400: interpreter, COP0/TLB, disassembler (JIT later: src/cpu/r4000/jit/)
-src/devices/       chipset and peripheral models (stub device for now)
-src/machine/       machine.h: what the front end sees of a machine (Machine) and its screen (Display)
-src/machine/ip22/  Indy and Indigo²: IP22 memory map and machine assembly, graphics boards
-src/machine/ip19/  Onyx: Everest bus registers, IO4 board, serial keyboard and mouse, RealityEngine²
-src/app/           command line, settings and sound (SDL3); the window (Qt 6) in src/app/qt/
-tests/             dependency-free unit tests + hand assembler
-docs/              this document, hardware notes
+src/core/          scheduler, pacer, command queue, worker threads, Vulkan, logging
+src/mem/           physical bus: 64 KiB pages, each host memory or a Device
+src/cpu/r4000/     all processors: interpreter, FPU, block cache, recompilers, disassembler
+src/jit/           x86-64 and AArch64 instruction encoders, memory for generated code
+src/devices/       chips that several machines use: SCSI, disks, Ethernet, serial, clock, keyboard
+src/machine/       machine.h: what a front end sees of a machine (Machine) and its screen (Display)
+src/machine/ip22/  Indy and Indigo²: chipset, sound, graphics boards; shaders in gpu/
+src/machine/ip19/  Onyx: Everest boards, RealityEngine²; shaders in gpu/
+src/net/           NAT and TAP networking, the installation server and the shared folder
+src/app/           command line, settings, PROM recognition, sound, terminal
+src/app/qt/        the window (Qt 6)
+tests/             unit tests with a small MIPS assembler; ip19_run.cpp, the Onyx without a window
 ```
 
-## CPU: R4000/R4400
+CMake builds these as three libraries: `sg_emu` (the machines), `sg_app` (settings
+and power control) and `sg_window`. The program is `violetbox`, the unit tests are
+`sg_tests`, and `sg_ip19` runs an Onyx by a script of keys, clicks and pictures.
 
-### Interpreter (implemented)
+## Machine and front end
 
-* Full MIPS III integer ISA including 64-bit ops, `LWL/LWR/LDL/LDR/SWL/SWR/SDL/SDR`,
-  `LL/SC/LLD/SCD`, traps and branch-likely nullification.
-* Precise exceptions with branch-delay tracking (`EPC`/`Cause.BD`), BEV and
-  normal vectors, TLB refill vs XTLB refill vs general vector selection.
-* COP0: all architectural registers, 48-entry joint TLB with variable page
-  size, `TLBR/TLBWI/TLBWR/TLBP/ERET`, Count/Compare timer on IP7, external
-  interrupt lines on IP2–IP6.
-* 32- and 64-bit addressing modes (kuseg/kseg0/1/ksseg/kseg3, xkuseg/xksseg/
-  xkphys/xkseg, user/supervisor variants) with address-error checking.
-* COP1: register moves, CFC1/CTC1 and FP loads/stores honour `Status.FR`.
+`Machine` (`src/machine/machine.h`) is all a front end knows: run for so many
+cycles, power, mouse, serial ports, CD drive, sound, network, NVRAM, and counters for
+the status bar. `Display` is the picture of a graphics board. `ip22::Indy` and
+`ip19::Machine` implement `Machine`.
 
-* COP1: full R4000 FPU. Arithmetic runs on the host FPU under the guest
-  rounding mode; denormal and quiet-NaN operands, tiny results and
-  out-of-range integer conversions raise Unimplemented Operation exactly as
-  the R4000 does, so the operating system's software completion path runs.
-* `CACHE`: primary and secondary tag arrays (no cached data, so memory is
-  always coherent) with index/hit/create-dirty/fill operations and Status.CH.
+`Session` (`src/app/session.h`) builds a machine from the `Settings`, and owns it
+together with its network, pacer and NVRAM file. The window and the text console
+both use it. In the window, `Emulation` runs the session on a thread of its own;
+the window never touches the machine but sends it work with `post()`.
 
-**Not yet:** watchpoints, reverse-endian user mode, NMI/soft reset,
-pipeline timing (1 instruction = 1 cycle; Count = cycles/2).
+## Processors
 
-### Memory access path
+One class, `R4000`, is all the processors, told apart by `Core`:
 
-```
-vaddr ──► soft-TLB (per mode × {read, write}, 256 entries, 4 KiB tags)
-            hit + host ptr ──► load_be/store_be on host memory       (fast path)
-            hit + MMIO     ──► Bus::read/write ──► Device virtual call
-            miss           ──► segment decode ──► R4000 TLB search ──► fill
-```
-
-The soft-TLB is flushed on TLB writes, ASID changes and changes to
-`Status.KX/SX/UX`; ERL gets its own table because it changes kuseg semantics.
-Write-table entries are only filled through a successful store translation, so
-the TLB `D` bit and ROM read-only status are enforced without per-access checks.
-
-### Road to ≥100% native speed
-
-A 150 MHz R4400 Indy delivers roughly 100–150 MIPS on real code (cache misses
-included). A plain interpreter can approach that on simple code; IRIX
-workloads (TLB-heavy, lots of MMIO, FP) need more:
-
-1. **Interpreter tuning:** threaded dispatch with a predecoded instruction
-   cache per physical page; fetch-page pointer caching; device-event scheduler
-   instead of per-step checks.
-2. **Fastmem:** reserve 4 GiB of host address space per address-space view and
-   map guest RAM pages directly, using host page faults for MMIO/TLB misses
-   (`mmap`/`mprotect` + SIGSEGV on Linux/macOS, `VirtualAlloc2` + VEH on
-   Windows). That removes the soft-TLB compare from JIT code.
-3. **JIT (dynarec):** basic-block → superblock translation with a
-   platform-neutral IR, register allocation of hot GPRs, and back ends for
-   **x86-64** first and then **AArch64**. On macOS/Apple Silicon this means
-   `MAP_JIT` + `pthread_jit_write_protect_np`; on Linux/Windows, dual-mapped
-   W^X code buffers. Self-modifying code is handled by write-protecting
-   translated physical pages.
-4. **Decoded-block cache (in place):** straight-line runs are fetched and
-   translated once and cached by host address, so physical aliases share
-   them. A per-4 KiB "holds cached code" flag on the bus makes CPU stores and
-   device DMA (`Bus::write_block`) drop affected blocks, so self-modifying
-   code and freshly loaded programs behave exactly as with the interpreter.
-   Each instruction is decoded once into a handler and its register fields;
-   uncommon instructions fall back to the interpreter's `execute()`. Blocks
-   are linked within a 4 KiB page: when a block ends, execution continues
-   directly with the block at the new pc while the mode and the page's
-   translation are unchanged.
-5. **x86-64 recompiler (first stage, in place):** a block that has run eight
-   times is translated into one host function (`src/cpu/r4000/jit_x64.cpp`,
-   with a small encoder in `src/jit/`). Register operations and RAM loads
-   and stores are emitted inline, the latter with the soft-TLB lookup;
-   misses, MMIO, unaligned addresses and pages holding translated code take
-   the handler path. Branches and jumps are inline too, including the cheap
-   case of the idle-loop bookkeeping. Other instructions call their handlers
-   with the same bookkeeping as the block loop, and the function returns
-   early wherever the block loop would stop, so the two always agree. The
-   guest registers a block uses most (up to eight) live in host registers
-   while it runs: loaded on first use, written back before handler calls,
-   the idle-loop bookkeeping and leaving the block, and kept across passes
-   of a block that loops on itself. At the end of a block, translated code
-   jumps straight into the translation of the next block when the mode is
-   unchanged, nothing needs checking and the next block fits before the
-   next timer or run-limit check. Within the page the target is known (a
-   direct branch target or the fall-through); anywhere else, including
-   jumps through a register, the fetch soft-TLB and the block cache are
-   looked up as the block loop would. Translated code tells the block loop
-   which block it finished in. Generated code lives in a buffer mapped
-   twice (writable, executable); when it fills, all translations are
-   dropped. `--debug no-jit` turns the recompiler off.
-6. **AArch64 recompiler:** the same translation for AArch64 hosts
-   (`jit_a64.cpp`, encoder in `src/jit/a64_emitter.h`): callee-saved
-   x19-x23 hold the CPU, entry time, entry pc, soft-TLB table and entry
-   mode; x8-x15 hold guest registers; x16/x17 are the encoder's scratch for
-   out-of-range immediates and offsets. New code is published with a data
-   cache clean and instruction cache invalidate. CPU fields translated code
-   uses are laid out before the large tables so a single load reaches them.
-   macOS will need MAP_JIT and per-thread write protection instead of the
-   dual mapping.
-4. **Idle detection:** loops are tracked per backward branch (so nested
-   loops are seen too). A loop is a spin when two consecutive iterations end
-   with the same registers and stored the same values to the same RAM
-   locations, with no other side effect: no device access except reads that
-   devices declare pure (status registers that only change at scheduled
-   events), no exceptions, CP0 or FPU state changes. Machine state is then
-   identical at every visit, so the loop is fast-forwarded in whole
-   iterations to just before the next timer or device event, and the guest
-   ends up exactly where it would have by spinning. IRIX's idle loop
-   qualifies. The PROM's console wait does not: it increments a poll counter
-   every pass, so its state never repeats.
-
-## Timing and scheduling
-
-The CPU's cycle counter is the master clock: Count/Compare, the 8254, the RTC
-and every device delay derive from it, so guest clocks always agree with each
-other. Devices register events on a single scheduler keyed by cycle. The run
-loop executes until the next event, then dispatches it. This replaces
-per-instruction polling and is what the JIT will exit to. The counter keeps
-running through resets.
-
-The counter has fractional precision, so the guest time charged per
-instruction need not be one cycle. A pacer relates guest time to the host
-clock after every 1 ms slice (`--timing`):
-
-* `realtime` (default): guest time follows the wall clock. The CPU runs as
-  many instructions as the host can, and the charge per instruction adapts
-  (down to 1/64 and up to 16 cycles), so a fast host
-  looks like a faster R4400 while a guest second remains a second. Guest
-  software times the CPU against its timers: IRIX 5.3 times a
-  1024-instruction loop against the 8254 at boot and divides by zero if it
-  takes under 2 us, i.e. beyond about 2.9x a 175 MHz part. A latch of the
-  8254's counter marks the guest timing the CPU, and for half a second
-  after it the CPU runs at the real CPU's speed. Delays
-  calibrated then must not run short when the CPU is faster later: delay
-  loops (a block that branches to itself and only counts one register,
-  such as `bgtz t5, self; addiu t5, t5, -1`) are recognised when decoded,
-  never translated, and run by a stepper that charges each instruction at
-  least the real CPU's charge. The extra time is accounted like idle
-  skipping, so the instruction count is unchanged.
-* `cycle`: one cycle per instruction, reproducible from run to run; waits
-  when ahead of the wall clock and lags when the host is too slow.
-* `max`: no waiting, one cycle per instruction (the default with `--debug max=N`).
-
-## Front end and host integration
-
-* **Qt 6** for the window, **SDL3** for audio and key codes. The headless CLI stays for
-  tests and CI.
-* Disks: raw SCSI disk and CD-ROM images of 512-byte blocks (`--disk`,
-  `--cdrom`). IRIX CDs are not ISO 9660: they carry an SGI volume header and
-  EFS file system, so a raw dump of the disc is used as-is. A new disk is a
-  blank (sparse) file, labelled as on real hardware with `fx` from the CD:
-  `boot -f dksc(0,4,8)sashARCS dksc(0,4,7)stand/fx.ARCS --x`, then
-  `repartition/rootdrive` and `label/sync`. "Install System Software" then
-  copies the miniroot to the swap partition and runs `inst`. Later:
-  copy-on-write disk images.
-* Networking: the Seeq behind a small host backend interface (`src/net/`):
-  user-mode NAT through libslirp, or a Linux TAP interface.
-* Config: TOML machine profiles (RAM size, PROM path, disks, display size).
-
-## Milestones
-
-| | Goal | Done when |
+| Core | Instructions | What differs |
 |---|---|---|
-| **M0** | Scaffold: bus, R4000 integer interpreter, TLB, tests, CLI | ✅ |
-| **M1** | CPU complete: FPU arithmetic (IEEE + unimplemented-op traps), CACHE ops + primary/secondary cache tag model sufficient for PROM diagnostics | ✅ |
-| **M2** | Chipset: MC, HPC3, IOC2/INT3, 8254, Z85230, DS1386, EEPROM. Event scheduler | ✅ PROM 5.3 boots to the System Maintenance Menu on the serial console |
-| **M3** | Newport + SDL3 front end, 8042 keyboard/mouse | ✅ graphical PROM menu; IRIX desktop with keyboard and mouse |
-| **M4** | WD33C93 SCSI, HPC3 SCSI DMA, disk and CD-ROM images | ✅ IRIX 5.3 installs from its CD and boots multi-user from disk (serial console) |
-| **M5** | Seeq ethernet, HAL2 audio, NVRAM persistence | ✅ networked IRIX desktop with sound (audio input pending) |
-| **M6** | Performance: threaded interpreter, fastmem, x86-64 JIT, idle skip | ≥100% of a 150 MHz R4400 Indy |
-| **M7** | AArch64 JIT, macOS/Windows packaging; Indigo² profile | AArch64 JIT on Linux done (tested under emulation) |
+| R4000, R4400 | MIPS III | direct-mapped primary caches, 48 TLB entries |
+| R4600 | MIPS III | two-way primary caches, `WAIT`, no watch registers |
+| R5000 | MIPS IV | as the R4600, larger caches |
+| R10000 | MIPS IV | 64 TLB entries, 44-bit virtual and 40-bit physical addresses |
+
+What the interpreter does:
+
+- **Exceptions are precise**, branch delay slots included, with the separate vectors for
+  TLB refills. The watch registers work.
+- **The FPU** calculates on the host's under the guest's rounding mode. Operands and
+  results that the real chip leaves to software raise Unimplemented Operation, so that
+  IRIX's own code finishes them.
+- **Caches have tags but no data**, enough for the PROM's tests and `CACHE`
+  instructions. Memory is therefore always coherent.
+
+**Not modelled:** the pipeline (every instruction costs the same, but for reads from
+slow devices, and the R10000 does not run out of order), the time of cache misses, and reverse-endian user mode.
+
+### From an address to memory
+
+```
+vaddr ──► soft TLB (per mode and kind of access, 4096 entries of 4 KiB)
+            hit, host memory ──► byte-swapped access           (fast path)
+            hit, device      ──► Device::read / write, or its store port
+            miss             ──► segment ──► the guest's TLB ──► new entry
+```
+
+- The soft TLB's tags hold the address space number, so switching processes does not
+  empty it. The kernel's tags leave it out.
+- Entries for stores are only made by a store that was allowed. The guest's dirty bit
+  and read-only memory thus need no check on each access.
+- A **store port** (`src/core/store_port.h`) lets translated code put a plain write to
+  a graphics board straight into the board's queue, without a call.
+
+### Blocks and translations
+
+1. **Decoded blocks.** Straight-line code is decoded once and kept by its address in
+   host memory, so all aliases share it. Every 4 KiB of memory has a flag "code was
+   taken from here"; a write there, by a CPU or by DMA, drops the blocks. Blocks link to
+   each other within their page.
+2. **Translation.** A block that has run 64 times is translated together with the blocks
+   of its page that it leads to (a region: up to 8 blocks, up to 32 in a busy loop).
+   Register operations, memory accesses that hit the soft TLB, branches and most of
+   the FPU become host code. Everything else calls the interpreter's handler. The
+   guest registers used most stay in host registers.
+3. **Leaving.** Translated code stops wherever the interpreter's loop would: at the next
+   event, an interrupt or a change of mode.
+
+`jit_plan.cpp` decides which registers are held, for both back ends: `jit_x64.cpp`, and
+`jit_a64.cpp` for AArch64, which so far was only run under emulation. Memory for
+generated code is never writable and executable through the same address.
+`--debug no-jit` and `--debug no-block-cache` switch the layers off.
+
+### Loops that only wait
+
+- **Idle loops.** If two passes of a loop end with the same registers, stored the same
+  values and had no other effect, every further pass will too. The loop is then skipped,
+  in whole passes, up to the next event. Devices say which of their registers can be
+  read without an effect (`read_is_pure`). `--debug no-idle-skip` turns it off.
+- **Delay loops** (a register counted down, nothing else) are recognised when decoded
+  and charged at least the time the real CPU takes. The guest measures its delays with
+  such loops, and they must not get shorter later.
+
+## Time
+
+The CPU's cycle counter is the master clock. Timers, clocks, video and all delays of
+devices derive from it, so they always agree. Devices set `Timer`s in one `Scheduler`;
+the run loop executes up to the next one that is due, so nothing is polled.
+
+After each millisecond of guest time the `Pacer` compares it with the host's clock and
+sets how many cycles an instruction costs (1/64 to 16). A fast host therefore looks
+like a faster CPU, while a guest second stays a second. When the guest times
+its own CPU, it runs at the real speed. The modes of `--timing` are in the
+[README](../README.md#timing).
+
+## Graphics boards
+
+| Board | Code | What is emulated |
+|---|---|---|
+| Newport XL (Indy, Indigo²) | `newport.cpp` | the chips' registers: REX3, VC2, XMAP9, CMAP |
+| XZ, Elan, Extreme | `gr2*.cpp` | RE3 registers; the geometry engines by their commands |
+| Solid, High, Maximum IMPACT | `impact*.cpp` | raster and texture registers; the geometry engines by their commands |
+| RealityEngine² (Onyx) | `venice*.cpp` | the commands of the X server, OpenGL and IRIS GL |
+
+The geometry engines of the last three run microcode that IRIX loads. It is stored but
+not run: the code here does what each command makes it do. IP22 boards derive from
+`GfxBoard`; the Onyx's is reached through the IO4.
+
+**Beside the CPU.** Commands go into a `CommandQueue`, which a thread of the board's own
+empties. Before anything looks at what they change, the owner calls `drain()`.
+At its real speed the Newport needs no such thread: it draws at once, and
+only the time the REX3 would have taken passes, for which the CPU may have to wait. The
+other boards have no speed limit.
+
+**On the host's graphics card.** The 3D of IMPACT and RealityEngine² can be drawn with
+Vulkan compute shaders (`impact_gpu.cpp`, `venice_gpu.cpp`, `gpu/*.comp`; common parts in
+`src/core/vulkan_card.cpp`):
+
+- Transforming, lighting and clipping stay on the CPU. The card gets batches of
+  triangles, lines and pixels in window coordinates.
+- `small.comp` and `large.comp` sort them into tiles of 8 x 8 pixels; `draw.comp` then
+  draws each tile, its items in their order.
+- Pixels exist twice, in host memory and on the card. For each part it is known which
+  copy is newer, and only parts that both sides use are copied.
+- The software drawing is the reference. The shaders may differ from it by a rounding. It
+  takes over where there is no suitable card, and always with `--graphics BOARD,cpu`.
+
+A change to how something is drawn has to be made in both, the C++ code and the shader.
+
+## The Onyx's processors
+
+Up to four processors share the bus and one scheduler. None gets more than 100 µs
+ahead of the others. While IRIX is still starting them it is 0.5 µs, as the
+start depends on their timing.
+
+Every millisecond it is decided anew how they run. If two or more have work, and the
+host has more cores than the Onyx has processors, each runs on its own thread.
+Otherwise they take turns on one thread, which is cheaper and repeats exactly.
+While they run side by side, only one at a time may use the devices, and code pages that one
+writes are reported to the others.
+
+## Storage and network
+
+- **Disks and CDs** are raw images of 512-byte blocks. IRIX's CDs are not ISO 9660 but
+  have an SGI volume header and an EFS file system. `ScsiDisk` is the drive; the
+  controller is a WD33C93 (IP22) or a WD33C95A (Onyx).
+- **Networking** goes through `NetBackend`: NAT with libslirp or a Linux TAP
+  interface.
+- **The installation server** (BOOTP, TFTP and rsh) and **the shared folder** (NFS version 3)
+  are part of the program. They answer as 10.0.2.2 by taking the guest's packets before
+  libslirp sees them. They need no rights on the host, only the guest reaches
+  them, and nothing outside their folder can be reached.
+
+## Tests
+
+`sg_tests` builds small machines and runs short programs on them. The same MIPS code runs
+with and without the block cache and the recompiler, and drawing with and without the
+thread; the results must be the same. `sg_ip19` starts a whole Onyx and needs its ROMs.
 
 ## Legal
 
-Violetbox is GPL-2.0-or-later. It does not ship SGI PROM images or IRIX;
-users supply their own dumps and media. GPL-compatible references (Linux,
+Violetbox is GPL-2.0-or-later; the files for XZ, Elan and Extreme (`gr2*`) were written after
+those of the IRIS emulator and carry its BSD-3-Clause licence as well. Violetbox does
+not ship SGI's PROMs or IRIX; users supply their own. GPL-compatible sources (Linux,
 NetBSD, MAME's GPL-licensed code) may be consulted and adapted with attribution.
