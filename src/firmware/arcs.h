@@ -168,6 +168,7 @@ private:
     std::string saved(const Setting& s) const;
     u32 save(const Setting& s, const std::string& value);
     void load_environment();
+    void define_needed();
     const std::string* environment(const std::string& name) const;
     void define(const std::string& name, const std::string& value);  // empty: removes it
     u32 set_environment(const std::string& name, const std::string& value);

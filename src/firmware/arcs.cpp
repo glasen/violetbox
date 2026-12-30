@@ -452,6 +452,13 @@ void Arcs::load_environment() {
     if (graphical_) define("nogui", "y");
     define("gfx", graphical_ ? "alive" : "");  // else IRIX writes to the serial port
     define("cpufreq", format("%u", static_cast<unsigned>(host_.cpu_hz / 1e6 + 0.5)));
+    define_needed();
+    if (const std::string* e = environment("eaddr"); e && e->size() == 17)
+        for (unsigned i = 0; i < 8; ++i) rom_[kSystemId + 8 + i] = static_cast<u8>((*e)[6 + i + i / 2]);
+}
+
+// The settings without which nothing starts are always there.
+void Arcs::define_needed() {
     unsigned id = 1;
     for (const Drive& d : host_.drives)
         if (!d.cdrom) {
@@ -465,8 +472,6 @@ void Arcs::load_environment() {
     standard("OSLoadPartition", format("scsi(0)disk(%u)rdisk(0)partition(0)", id));
     standard("OSLoader", "sash");
     standard("OSLoadFilename", "/unix");
-    if (const std::string* e = environment("eaddr"); e && e->size() == 17)
-        for (unsigned i = 0; i < 8; ++i) rom_[kSystemId + 8 + i] = static_cast<u8>((*e)[6 + i + i / 2]);
 }
 
 u32 Arcs::set_environment(const std::string& name, const std::string& value) {
@@ -477,6 +482,7 @@ u32 Arcs::set_environment(const std::string& name, const std::string& value) {
         if (name == s.name) error = save(s, value);
     if (error) return error;
     define(name, value);
+    define_needed();
     return kOk;
 }
 
@@ -1443,9 +1449,6 @@ void Arcs::command(const std::string& line) {
         std::string value;
         for (std::size_t i = 1; i < words.size(); ++i) value += (i > 1 ? " " : "") + words[i];
         if (const u32 error = set_environment(words[0], value)) say(words[0] + (error == kNoAccess ? " cannot be changed\n" : ": not a valid value\n"));
-        // The PROM itself needs these.
-        for (const char* needed : {"SystemPartition", "OSLoadPartition", "OSLoader"})
-            if (!environment(needed)) load_environment();
     } else {
         say(name + ": unknown, or something is missing (try \"help\")\n");
     }

@@ -541,6 +541,9 @@ TEST(firmware_monitor) {
     m.type("printenv\r");
     CHECK(m.until(">> ") && m.seen.find("netaddr=1.2.3.4\r\n") != std::string::npos && m.seen.find("AutoLoad=No\r\n") != std::string::npos);
     CHECK(m.seen.find("SystemPartition=scsi(0)disk(1)rdisk(0)partition(8)\r\n") != std::string::npos);
+    // Without these nothing would start, so they come back.
+    m.type("unsetenv SystemPartition\runsetenv OSLoader\rauto\r");
+    CHECK(m.until("partition(8)sash: no such file"));
     m.type("off\r");
     m.indy->run(10000000);
     CHECK(m.indy->powered_off());
