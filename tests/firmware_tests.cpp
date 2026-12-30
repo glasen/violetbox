@@ -236,11 +236,13 @@ struct TestIndy {
     std::string path = (std::filesystem::temp_directory_path() / ("sg_firmware_test" + std::to_string(std::random_device{}()) + ".img")).string();
     std::unique_ptr<ip22::Indy> indy;
     std::string out;
-    explicit TestIndy(unsigned ram_mb = 32, bool graphics = false) {
-        const Bytes image = disk();
+    explicit TestIndy(unsigned ram_mb = 32, bool graphics = false, const Bytes& image = disk(), const Bytes& cd = {}, u64 size = 0) {
+        if (!cd.empty()) std::ofstream(path + ".cd", std::ios::binary).write(reinterpret_cast<const char*>(cd.data()), static_cast<std::streamsize>(cd.size()));
         std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(image.data()), static_cast<std::streamsize>(image.size()));
+        if (size) std::filesystem::resize_file(path, size);
         ip22::IndyConfig c;
         c.graphics = graphics, c.ram_mb = ram_mb, c.cpu_hz = 100e6, c.disk_image = path, c.console = graphics ? 'g' : 'd';
+        if (!cd.empty()) c.cdrom_images = {path + ".cd"};
         indy = std::make_unique<ip22::Indy>(c);
         indy->use_builtin_prom();
         indy->rtc().power_on();
@@ -253,6 +255,7 @@ struct TestIndy {
         indy.reset();
         std::error_code ec;
         std::filesystem::remove(path, ec);
+        std::filesystem::remove(path + ".cd", ec);
     }
     // Runs until the output since the last call has `text`, at most `seconds` of its time.
     bool until(const std::string& text, double seconds = 3) {
@@ -473,7 +476,7 @@ TEST(firmware_menu_on_the_screen) {
     CHECK(m.screen() != nullptr);
     m.press("\x1B");
     m.indy->run(1000000);
-    m.send({0xE0, 0x72, 0xE0, 0xF0, 0x72});  // down
+    m.send({0xE0, 0x72, 0xE0, 0xF0, 0x72, 0xE0, 0x72, 0xE0, 0xF0, 0x72});  // down, twice
     m.press("\r");
     CHECK(m.shows(">> "));
     m.press("printenv\r");
@@ -489,12 +492,12 @@ TEST(firmware_menu_on_the_screen) {
     m.indy->run(2000000);
     int x = 0, y = 0;
     CHECK(m.screen() && m.screen()->cursor_position(x, y));
-    m.click(300, 280 + 2 * 84 + 30);
+    m.click(300, 280 + 3 * 84 + 30);
     m.indy->run(400000000);  // (longer than the wait before the system starts)
     CHECK(m.screen() && m.screen()->cursor_position(x, y) && !m.indy->powered_off());
     m.click(20, 20);
     CHECK(!m.indy->powered_off());
-    m.click(300, 280 + 3 * 84 + 30);
+    m.click(300, 280 + 4 * 84 + 30);
     CHECK(m.indy->powered_off());
 }
 
@@ -513,4 +516,89 @@ TEST(firmware_leaves_the_screen_to_the_system) {
     m.indy->reset();
     m.indy->run(1000000);
     CHECK(m.screen() != nullptr);
+}
+
+TEST(firmware_labels_a_new_disk) {
+    CHECK(new_volume_header(100u << 20).empty());
+    for (const u64 size : {u64{300} << 20, u64{4} << 30, u64{3000} << 30}) {
+        const Bytes b = new_volume_header(size);
+        VolumeHeader h;
+        CHECK(b.size() == kBlock && read_volume_header(over(b), h) && h.partitions.size() == 16 && h.programs.empty());
+        if (h.partitions.size() != 16) continue;
+        const auto &root = h.partitions[0], &swap = h.partitions[1], &header = h.partitions[8], &whole = h.partitions[10];
+        CHECK(header.offset == 0 && swap.offset == header.size && root.offset == swap.offset + swap.size);
+        CHECK(root.offset + root.size == whole.size && whole.offset == 0 && whole.size <= size && root.size > swap.size);
+        CHECK(swap.size >= 64u << 20);
+    }
+}
+
+// The standard settings are among a program's arguments, besides the settings it gets.
+TEST(firmware_passes_the_settings_as_arguments) {
+    TestIndy m;
+    CHECK(m.until("(press Esc"));
+    m.type("\x1B");
+    CHECK(m.until(">> "));
+    m.type("setenv OSLoadOptions inst\r");
+    CHECK(m.until(">> "));
+    const auto count = [&](const std::string& what) {
+        std::string top;
+        for (u32 at = 0x0A000000 - 0x10000; at < 0x0A000000; at += 4096) top.append(reinterpret_cast<const char*>(m.indy->bus().host_read_ptr(at)), 4096);
+        int n = 0;
+        for (std::size_t at = 0; (at = top.find(what + std::string(1, '\0'), at)) != std::string::npos; ++at) ++n;
+        return n;
+    };
+    m.type("boot dksc(0,1,8)prog\r");
+    CHECK(m.until("hello") && count("OSLoadOptions=inst") == 2 && count("OSLoader=sash") == 2);
+    m.type("K");
+    CHECK(m.until(">> "));
+    m.type("boot dksc(0,1,8)prog OSLoadOptions=mini\r");  // one that is given stays
+    CHECK(m.until("hello") && count("OSLoadOptions=inst") == 1 && count("OSLoadOptions=mini") == 1);
+}
+
+TEST(firmware_installs_from_cd) {
+    Bytes cd = disk();
+    chars(cd, 72, "sashARCS");  // the program that writes "hello"
+    be32(cd, 504, 0);
+    u32 sum = 0;
+    for (unsigned i = 0; i < kBlock; i += 4) sum += get32(cd, i);
+    be32(cd, 504, 0u - sum);
+    const auto start = [](TestIndy& m) {
+        CHECK(m.until("(press Esc"));
+        m.type("\x1B");
+        CHECK(m.until(">> "));
+        m.type("install\r");
+    };
+    const auto first_block = [](const TestIndy& m) {
+        Bytes b(kBlock);
+        std::ifstream(m.path, std::ios::binary).read(reinterpret_cast<char*>(b.data()), kBlock);
+        return b;
+    };
+    {
+        TestIndy m;
+        start(m);
+        CHECK(m.until("no CD") && m.until(">> "));
+    }
+    // A disk with something unknown on it stays as it is.
+    Bytes foreign(1u << 20);
+    foreign[0x10438] = 0x53;
+    {
+        TestIndy m(32, false, foreign, cd, 300u << 20);
+        start(m);
+        CHECK(m.until("neither empty nor") && m.until(">> ") && first_block(m) == Bytes(kBlock));
+    }
+    // An empty one gets its label, an IRIX disk keeps the one it has; then the CD's program runs.
+    for (const bool empty : {true, false}) {
+        const Bytes image = empty ? Bytes(kBlock) : disk();
+        TestIndy m(32, false, image, cd, empty ? 300u << 20 : 0);
+        start(m);
+        CHECK(m.until("hello"));
+        if (!empty) m.type("K");
+        CHECK(m.until("back") && m.until(">> "));
+        const Bytes b = first_block(m);
+        CHECK(b == (empty ? new_volume_header(300u << 20) : Bytes(image.begin(), image.begin() + kBlock)));
+        m.type("printenv tapedevice\r");
+        CHECK(m.until("=scsi(0)cdrom(4)rdisk(0)partition(8)"));
+        m.type("boot dksc(0,4,8)(sashARCS)\r");
+        CHECK(m.until("hello"));
+    }
 }

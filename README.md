@@ -244,7 +244,7 @@ what that machine can be fitted with and whether its PROM is there):
 | `--headless` | no window: both serial ports use the terminal |
 | `--screenshot FILE` | save the screen as a PPM picture at the end |
 | `--log LEVEL` | `error`, `warn`, `info`, `debug` or `trace`; the messages stay on the terminal |
-| `--debug LIST` | settings for work on the emulator, separated by commas (`--help debug` lists them): the unfinished built-in PROM, which starts an Indy without a PROM dump, but cannot install from CD or network yet (`prom=builtin`), turning the speed-ups off (`no-jit`, `no-block-cache`, `no-idle-skip`), clocks no such machine shipped with (`any-clock`), running a bare-metal MIPS program instead of the PROM (`elf=FILE`), with a test device in GIO expansion slot 0 (`test-device`), and so on |
+| `--debug LIST` | settings for work on the emulator, separated by commas (`--help debug` lists them): the unfinished built-in PROM, which starts an Indy without a PROM dump, but cannot install over the network yet (`prom=builtin`), turning the speed-ups off (`no-jit`, `no-block-cache`, `no-idle-skip`), clocks no such machine shipped with (`any-clock`), running a bare-metal MIPS program instead of the PROM (`elf=FILE`), with a test device in GIO expansion slot 0 (`test-device`), and so on |
 
 ### The Onyx
 
@@ -361,6 +361,11 @@ ISO 9660, so a raw dump of the disc is used as it is. To install:
    `repartition/rootdrive` and `label/sync`.
 3. Choose *Install System Software* from the maintenance menu and install
    from the CD-ROM as on a real Indy.
+
+With the built-in PROM (`--debug prom=builtin`, Indy only) step 2 is not
+needed: *Install System* in its menu, or `install` in its command monitor,
+labels a disk that is entirely empty by itself. The system's partition is
+marked as XFS; for an IRIX without XFS label the disk with `fx`.
 
 For a set of discs, such as IRIX 6.5, give `--cdrom` once for each disc, in
 the order the installer reads them (Installation Tools first). When the

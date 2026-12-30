@@ -156,7 +156,7 @@ private:
     u32 load(const std::string& path, u32 top, u32& entry, u32& low, u32& high);
     u32 room() const;  // what lies below this address is free
     void start(u32 entry, u32 stack, u32 argc, u32 argv, u32 envp, u32 low, u32 high, bool called);
-    u32 run(const std::vector<std::string>& arguments);  // from the PROM itself
+    u32 run(std::vector<std::string> arguments);  // from the PROM itself
     void program_returned();
 
     // The console
@@ -175,6 +175,7 @@ private:
     void draw_menu();
     void choose(std::size_t item);
     void autoboot();
+    std::string install();  // from CD; returns what is wrong, if it cannot start
     void enter_monitor();
     void monitor_key(u8 c);
     void command(const std::string& line);

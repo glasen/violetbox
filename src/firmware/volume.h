@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Reading SGI disks from the host's side, for the built-in PROM: the volume
 // header (partitions, and the programs kept in it) and files in EFS and XFS
-// file systems. Read only; nothing here changes a disk.
+// file systems. Nothing here changes a disk.
 #pragma once
 
 #include <functional>
@@ -30,6 +30,9 @@ struct VolumeHeader {
 };
 // False if the disk has no valid header (such as a new one).
 bool read_volume_header(const ReadAt& disk, VolumeHeader& out);
+// The first block of a new system disk of this size (in bytes): a small partition
+// for the header, one to swap in, and the rest for the system. Empty: too small.
+std::vector<u8> new_volume_header(u64 size);
 
 // A file, or a stretch of the disk that is used as one.
 class File {

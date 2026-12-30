@@ -349,6 +349,32 @@ bool FileSystem::find(const std::string& path, Node& out) const {
     return true;
 }
 
+std::vector<u8> new_volume_header(u64 size) {
+    constexpr u32 kHeads = 16, kTrack = 2000, kHeader = 4096, kMegabyte = 2048;  // in blocks
+    enum : u32 { kHeaderType = 0, kRaw = 3, kWholeDisk = 6, kXfs = 10 };
+    const u32 blocks = static_cast<u32>(std::min<u64>(size / kSector, 0xFFFFFFF8u)) & ~7u;
+    if (blocks < 200 * kMegabyte) return {};
+    const u32 swap = (blocks < 1000 * kMegabyte ? 64 : 128) * kMegabyte, cylinders = blocks / (kHeads * kTrack);
+    std::vector<u8> b(kSector);
+    const auto put16 = [&](std::size_t at, u32 v) { b[at] = static_cast<u8>(v >> 8), b[at + 1] = static_cast<u8>(v); };
+    const auto put32 = [&](std::size_t at, u32 v) { put16(at, v >> 16), put16(at + 2, v & 0xFFFF); };
+    put32(0, 0x0BE5A941);
+    put16(4, 0), put16(6, 1);  // the partitions to start from and to swap in
+    std::memcpy(&b[8], "/unix", 5);
+    put16(28, cylinders & 0xFFFF), b[35] = static_cast<u8>(cylinders >> 16);
+    put16(32, kHeads), put16(38, kTrack), put16(40, kSector);
+    put32(68, blocks);
+    const auto partition = [&](unsigned n, u32 first, u32 count, u32 type) { put32(312 + n * 12, count), put32(316 + n * 12, first), put32(320 + n * 12, type); };
+    partition(0, kHeader + swap, blocks - kHeader - swap, kXfs);
+    partition(1, kHeader, swap, kRaw);
+    partition(VolumeHeader::kVolumeHeaderPartition, 0, kHeader, kHeaderType);
+    partition(VolumeHeader::kWholeDiskPartition, 0, blocks, kWholeDisk);
+    u32 sum = 0;
+    for (std::size_t at = 0; at < kSector; at += 4) sum += be32(&b[at]);
+    put32(504, 0u - sum);
+    return b;
+}
+
 std::unique_ptr<FileSystem> open_file_system(ReadAt partition) {
     if (auto fs = Xfs::open(partition)) return fs;
     return Efs::open(partition);

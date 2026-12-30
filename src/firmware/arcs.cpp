@@ -44,11 +44,12 @@ constexpr u32 kParameterBlock = 0x1000;
 constexpr u32 kRestartBlock = 0x1100, kSaveArea = 512;  // in the same page; programs note the state of the boot in it
 constexpr u32 kPage = 4096, kStack = 0x10000;
 constexpr u32 kSector = 512;
+constexpr const char* kInstaller = "sashARCS";
 
 // Keys that are no characters
 enum Key : u8 { kUp = 0x80, kDown };
 constexpr Screen::Box kStopButton{140, 420, 440, 60};
-constexpr const char* kMenu[] = {"Start System", "Command Monitor", "Restart", "Switch Off"};
+constexpr const char* kMenu[] = {"Start System", "Install System", "Command Monitor", "Restart", "Switch Off"};
 constexpr Screen::Box menu_button(std::size_t n) { return {140, 280 + static_cast<int>(n) * 84, 440, 60}; }
 
 // ARCS component classes and types
@@ -526,7 +527,8 @@ u32 Arcs::open_file(const std::string& path, bool directory, Open& out) const {
         return kOk;
     }
     if (d.partition == VolumeHeader::kVolumeHeaderPartition) {
-        const std::string name = d.file.substr(std::min(d.file.find_first_not_of('/'), d.file.size()));
+        std::string name = d.file.substr(std::min(d.file.find_first_not_of('/'), d.file.size()));
+        if (name.size() > 2 && name.front() == '(' && name.back() == ')') name = name.substr(1, name.size() - 2);
         if (directory) {
             if (!name.empty()) return kNotDirectory;
             out.kind = Open::Kind::Directory;
@@ -754,10 +756,16 @@ void Arcs::start(u32 entry, u32 stack, u32 argc, u32 argv, u32 envp, u32 low, u3
     cpu_.set_pc(extended(entry));
 }
 
-u32 Arcs::run(const std::vector<std::string>& arguments) {
+u32 Arcs::run(std::vector<std::string> arguments) {
     u32 entry = 0, low = 0, high = 0;
     if (const u32 error = load(arguments.at(0), 0, entry, low, high)) return error;
     define("kernname", arguments[0]);
+    // The standard settings are arguments too: by them sash knows that an installation is finished.
+    for (const char* name : {"ConsoleIn", "ConsoleOut", "SystemPartition", "OSLoader", "OSLoadPartition", "OSLoadFilename", "OSLoadOptions"}) {
+        const std::string start = std::string(name) + "=";
+        const std::string* const value = environment(name);
+        if (value && std::none_of(arguments.begin(), arguments.end(), [&](const auto& a) { return a.starts_with(start); })) arguments.push_back(start + *value);
+    }
     // The arguments and the settings lie at the top of memory, below them the stack.
     const u32 top = 0x80000000u + host_.ram_base + host_.ram_bytes;
     std::vector<std::string> settings;
@@ -765,11 +773,11 @@ u32 Arcs::run(const std::vector<std::string>& arguments) {
     std::vector<u32> pointers;
     std::vector<u8> bytes;
     std::size_t length = 0;
-    for (const auto* list : {&arguments, &std::as_const(settings)})
+    for (const auto* list : {&arguments, &settings})
         for (const auto& s : *list) length += s.size() + 1;
     if (length > kStack / 2) return kNoMemory;
     const u32 base = (top - static_cast<u32>(length)) & ~15u;
-    for (const auto* list : {&arguments, &std::as_const(settings)}) {
+    for (const auto* list : {&arguments, &settings}) {
         for (const auto& s : *list) {
             pointers.push_back(base + static_cast<u32>(bytes.size()));
             bytes.insert(bytes.end(), s.begin(), s.end());
@@ -1117,8 +1125,11 @@ void Arcs::choose(std::size_t item) {
     task_ = Task::None;
     switch (item) {
         case 0: autoboot(); break;
-        case 1: enter_monitor(); break;
-        case 2: stay_ = true, host_.restart(); break;
+        case 1:
+            if (notice_ = install(); !notice_.empty()) enter_menu();
+            break;
+        case 2: enter_monitor(); break;
+        case 3: stay_ = true, host_.restart(); break;
         default: host_.power_off(); break;
     }
 }
@@ -1128,9 +1139,38 @@ void Arcs::autoboot() {
     std::vector<std::string> arguments{path};
     if (!environment("OSLoadOptions")) arguments.push_back("OSLoadOptions=auto");
     if (const u32 error = run(arguments)) {
-        say("Cannot start " + path + ": " + explain(error) + "\n");
+        const std::string problem = error == kNoFileSystem ? "There is no system on the disk yet." : "Cannot start " + path + ": " + explain(error);
+        if (graphical_) return notice_ = problem, enter_menu();
+        say(problem + "\n");
         enter_monitor();
     }
+}
+
+// The CD's own loader does it: it copies the installer to the disk's swap partition and starts it.
+std::string Arcs::install() {
+    std::string cd;
+    for (const Drive& d : host_.drives) {
+        const std::string path = format("scsi(0)cdrom(%u)rdisk(0)partition(8)", d.id);
+        Open o;
+        if (d.cdrom && cd.empty() && open_file(path + kInstaller, false, o) == kOk) cd = path;
+    }
+    if (cd.empty()) return "There is no CD with IRIX's installation tools in the drive.";
+    Device target;
+    if (find_device(*environment("SystemPartition"), target) || target.kind != Device::Kind::Disk || !target.drive->disk->host_writable())
+        return "There is no disk to install on.";
+    ScsiDisk& disk = *target.drive->disk;
+    VolumeHeader header;
+    if (!read_volume_header(reader(disk, 0, disk.host_size()), header)) {
+        const std::vector<u8> first = new_volume_header(disk.host_size());
+        std::vector<u8> start(2u << 20);
+        if (first.empty()) return "The disk is too small for IRIX.";
+        if (!disk.host_read(0, start.data(), start.size())) return "The disk cannot be read.";
+        if (std::any_of(start.begin(), start.end(), [](u8 b) { return b != 0; })) return "The disk is neither empty nor IRIX's. Label it with fx to use it.";
+        if (!disk.host_write(0, first.data(), first.size())) return "The disk cannot be written to.";
+    }
+    define("tapedevice", cd);
+    if (const u32 error = run({cd + kInstaller, "OSLoadOptions=mini"})) return "The CD's installation tools do not start: " + std::string(explain(error)) + ".";
+    return {};
 }
 
 void Arcs::enter_monitor() {
@@ -1193,6 +1233,7 @@ void Arcs::command(const std::string& line) {
             "  exit                  back to the menu (on the screen)\n"
             "  hinv                  the hardware\n"
             "  init                  restart the PROM\n"
+            "  install               install IRIX from CD\n"
             "  ls PATH               a directory, such as dksc(0,1,0)/\n"
             "  off                   switch the machine off\n"
             "  printenv [NAME]       the settings\n"
@@ -1219,6 +1260,8 @@ void Arcs::command(const std::string& line) {
         stay_ = true;
         task_ = Task::None;
         host_.restart();
+    } else if (name == "install") {
+        if (const std::string problem = install(); !problem.empty()) say(problem + "\n");
     } else if (name == "ls" && words.size() == 1) {
         Open o;
         if (const u32 error = open_file(words[0], true, o)) return say(words[0] + ": " + explain(error) + "\n");
