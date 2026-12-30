@@ -549,11 +549,13 @@ TEST(impact_pio_pixel_transfers) {
     CHECK_EQ(t.pixel(5, 4), 0x00FF00u);
     CHECK_EQ(t.pixel(4, 5), 0xFF0000u);
     CHECK_EQ(t.pixel(5, 5), 0x808080u);
-    arm(t, 4, 4, 2, 2, 2, 0x40080);  // read back, DMA order
-    CHECK_EQ(t.r(0x7D1C0), 0x000000FFu);
-    CHECK_EQ(t.r(0x7C1C4), 0x0000FF00u);
-    CHECK_EQ(t.r(0x7D1C0), 0x00FF0000u);
-    CHECK_EQ(t.r(0x7C1C4), 0x00808080u);
+    for (u32 mode : {0x80u, 0x40080u}) {  // read back as written: IRIX 5.3's X server, 6.5's
+        arm(t, 4, 4, 2, 2, 2, mode);
+        CHECK_EQ(t.r(0x7D1C0), 0x000000FFu);
+        CHECK_EQ(t.r(0x7C1C4), 0x0000FF00u);
+        CHECK_EQ(t.r(0x7D1C0), 0x00FF0000u);
+        CHECK_EQ(t.r(0x7C1C4), 0x00808080u);
+    }
 }
 
 // DMA through a pool's page table: host to board into a write transfer,

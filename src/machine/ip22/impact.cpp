@@ -1396,8 +1396,9 @@ void Impact::xline() {
 // engine. XFRMODE gives the host format: component type (3:0), pixel
 // format (7:4: 0 colour index, 7 RGB, 8 RGBA, 3-6 one component), the
 // first pixel's byte offset in its doubleword (10:8), padding after each
-// line (17:14), PIO reads in DMA order (18) and RGBorder (22: RGBA red
-// first rather than ABGR). XFRSIZE's low half is the pixels per line.
+// line (17:14) and RGBorder (22: RGBA red first rather than ABGR). IRIX 6.5's
+// X server sets bit 18 for its reads, 5.3's does not: the bytes are the same.
+// XFRSIZE's low half is the pixels per line.
 
 namespace {
 
@@ -1632,16 +1633,7 @@ u32 Impact::pio_read_hi() {
     if (!x.armed || !x.read || !x.pio) return 0;
     while (x.out.size() - x.out_pos < 8 && x.line < x.lines) {
         const unsigned begin = x.begin;
-        std::vector<u8> line = transfer_line_out();
-        // RGB(A) PIO reads come in the reverse of the DMA component order unless bit 18 asks for DMA order.
-        const u32 mode = rss_[kXfrMode];
-        const unsigned f = (mode >> 4) & 15;
-        if ((f == 7 || f == 8) && !(mode & (1u << 18))) {
-            const unsigned per = static_cast<unsigned>(format_comps(f, mode & (1u << 22)).size()), n = x.bpp / std::max(1u, per);
-            for (std::size_t p = 0; p + x.bpp <= line.size(); p += x.bpp)
-                for (unsigned c = 0; c < per / 2; ++c)
-                    for (unsigned b = 0; b < n; ++b) std::swap(line[p + c * n + b], line[p + (per - 1 - c) * n + b]);
-        }
+        const std::vector<u8> line = transfer_line_out();
         x.out.insert(x.out.end(), begin, 0);
         x.out.insert(x.out.end(), line.begin(), line.end());
         while ((x.out.size() - x.out_pos) % 8) x.out.push_back(0);
