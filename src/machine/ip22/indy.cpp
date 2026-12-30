@@ -311,6 +311,7 @@ void Indy::use_builtin_prom(const std::string& install_folder) {
     firmware::Arcs::Host h;
     h.rom_base = kProm;
     h.wide = r10000;
+    if (r10000) h.status = 0x344000E0;  // with 64-bit addresses and all the floating-point registers
     h.ram_base = r10000 ? kRamBaseR10000 : kRamBase, h.ram_bytes = config_.ram_mb << 20;
     h.ram_end = h.ram_base + (r10000 ? h.ram_bytes : std::min(h.ram_bytes, 256u << 20));  // the rest is beyond KSEG0
     h.cpu_hz = config_.cpu_hz;

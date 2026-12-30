@@ -288,6 +288,10 @@ ip19::Board Settings::onyx_board() const {
 
 ip19::Config Settings::onyx_config() const {
     ip19::Config c;
+    c.board = onyx_board();
+    c.machine_name = std::string("SGI ") + platform_of(*this).name;
+    if (const CpuModel* m = find_cpu_model(cpu)) c.cpu_name = m->label;
+    if (const GraphicsModel* g = find_graphics_model(graphics_board)) c.graphics_name = g->label;
     c.graphics = graphics;
     c.graphics_gpu = graphics_gpu;
     c.processors = processors;

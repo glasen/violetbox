@@ -244,7 +244,7 @@ what that machine can be fitted with and whether its PROM is there):
 | `--headless` | no window: both serial ports use the terminal |
 | `--screenshot FILE` | save the screen as a PPM picture at the end |
 | `--log LEVEL` | `error`, `warn`, `info`, `debug` or `trace`; the messages stay on the terminal |
-| `--debug LIST` | settings for work on the emulator, separated by commas (`--help debug` lists them): the unfinished built-in PROM, which starts an Indy or Indigo2 without a PROM dump (`prom=builtin`), turning the speed-ups off (`no-jit`, `no-block-cache`, `no-idle-skip`), clocks no such machine shipped with (`any-clock`), running a bare-metal MIPS program instead of the PROM (`elf=FILE`), with a test device in GIO expansion slot 0 (`test-device`), and so on |
+| `--debug LIST` | settings for work on the emulator, separated by commas (`--help debug` lists them): the unfinished built-in PROM, which starts a machine without a PROM dump (`prom=builtin`), turning the speed-ups off (`no-jit`, `no-block-cache`, `no-idle-skip`), clocks no such machine shipped with (`any-clock`), running a bare-metal MIPS program instead of the PROM (`elf=FILE`), with a test device in GIO expansion slot 0 (`test-device`), and so on |
 
 ### The Onyx
 
@@ -256,6 +256,8 @@ It needs these ROM files in the ROM folder, under any names:
   board (IRIX 6.5.22 has version 4.21, 5.3 has 3.14). Of several the newest
   is used, which starts both systems; `--debug prom=3.14` takes another;
 - only for IO4 PROMs before version 4.00: the graphics board's ROM, IRIX 5.3's `GE10prom.u`.
+
+With the built-in PROM (`--debug prom=builtin`) it needs none of them.
 
 The Onyx has a key switch, not
 a power button: shut IRIX down (`init 0`, or *System > Shut Down System* on the desktop), and the machine
@@ -362,7 +364,7 @@ ISO 9660, so a raw dump of the disc is used as it is. To install:
 3. Choose *Install System Software* from the maintenance menu and install
    from the CD-ROM as on a real Indy.
 
-With the built-in PROM (`--debug prom=builtin`; Indy and Indigo2) step 2 is not
+With the built-in PROM (`--debug prom=builtin`) step 2 is not
 needed: *Install System* in its menu, or `install` in its command monitor,
 labels a disk that is entirely empty by itself. The system's partition is
 marked as XFS; for an IRIX without XFS label the disk with `fx`. If there is

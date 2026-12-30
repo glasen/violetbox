@@ -24,7 +24,9 @@ public:
     // The IO4 PROM loads programs of its own into the board, with a few commands for its text screen. True from 306, which
     // starts that screen, until the normal programs are loaded.
     bool text_screen() const { return text_screen_; }
-    void end_text_screen() { text_screen_ = false; arrow_registers_[0] = 0; }
+    // IRIX's graphics start: until then the PROM's picture stays, whatever the kernel sets up.
+    void end_text_screen() { text_screen_ = false; arrow_registers_[0] = 0; ++starts_; }
+    u64 starts() const { return starts_; }  // how often they have
     // The IO4 PROM's cursor is in a chip of its own (like a Bt431): address low, high, shape, registers.
     void arrow_register(unsigned which, u8 value);
     int arrow_first_pixel = 0;
@@ -130,7 +132,7 @@ private:
     int pen_x_ = 0, pen_y_ = 0;  // y from the bottom
     u32 arc_size_ = 0, arc_filled_ = 0;
 
-    u64 changes_ = 0;
+    u64 changes_ = 0, starts_ = 0;
     int cursor_x_ = -64, cursor_y_ = -64;
     static constexpr u32 kNoGlyph = 32;
     std::array<u8, kNoGlyph + 1> glyph_rows_{};

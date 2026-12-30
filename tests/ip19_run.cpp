@@ -109,7 +109,7 @@ constexpr char kUsage[] =
     "  --at SECONDS ACTION             \"type TEXT\", \"move RIGHT DOWN\", \"press N\", \"release N\", \"click N\" (0 left,\n"
     "                      1 middle, 2 right), \"picture FILE\", \"memory FILE\"; may be repeated, in order\n"
     "  --do FIFO           the same actions, a line each, at once as they arrive there, \"trace\" (on or off) and \"quit\"; each is answered on stderr\n"
-    "  --debug LIST        trace, no-jit, charge=CYCLES (per instruction), threads=never|always (default: when busy), dip=HEX (switches), watch=HEX (report changes of a word of RAM)\n";
+    "  --debug LIST        trace, no-jit, charge=CYCLES (per instruction), threads=never|always (default: when busy), dip=HEX (switches), prom=builtin (no ROM files), watch=HEX (report changes of a word of RAM)\n";
 
 }  // namespace
 
@@ -122,7 +122,7 @@ int main(int argc, char** argv) try {
     bool net = false;
     std::deque<std::pair<double, std::string>> actions;
     std::vector<sg::net::PortForward> forwards;
-    bool trace = false, watching = false, typing = false, quit = false;
+    bool builtin = false, trace = false, watching = false, typing = false, quit = false;
     int orders = -1;
     std::string order;
     sg::u64 watch = 0;  // a word of RAM: report changes, with the code's rough place
@@ -159,6 +159,7 @@ int main(int argc, char** argv) try {
                 else if (item.starts_with("charge=")) charge = std::stod(item.substr(7));
                 else if (item == "threads=never") config.threads = sg::ip19::Config::Threads::Never;
                 else if (item == "threads=always") config.threads = sg::ip19::Config::Threads::Always;
+                else if (item == "prom=builtin") builtin = true;
                 else if (item.starts_with("dip=")) config.dip_switches = static_cast<sg::u16>(std::stoul(item.substr(4), nullptr, 16));
                 else if (item.starts_with("watch=")) watch = std::stoul(item.substr(6), nullptr, 16), watching = true;
                 else throw std::runtime_error("--debug does not know " + item);
@@ -195,8 +196,12 @@ int main(int argc, char** argv) try {
         }
         else throw std::runtime_error("unknown option " + a + " (--help lists the options)");
     }
-    sg::ip19::Roms roms = sg::ip19::find_roms(rom_folder, io4_version, config.graphics, board);
-    config.cpu_prom = std::move(roms.cpu_prom), config.io4_flash = std::move(roms.io4_flash), config.board_rom = std::move(roms.board_rom);
+    config.board = board;
+    config.cpu_name = board == sg::ip19::Board::IP25 ? "R10000" : "R4400", config.graphics_name = "RealityEngine2";
+    if (!builtin) {
+        sg::ip19::Roms roms = sg::ip19::find_roms(rom_folder, io4_version, config.graphics, board);
+        config.cpu_prom = std::move(roms.cpu_prom), config.io4_flash = std::move(roms.io4_flash), config.board_rom = std::move(roms.board_rom);
+    }
     if (seconds <= 0) seconds = 60;
     std::unique_ptr<sg::net::NetBackend> network;
     if (std::string error; net) {
@@ -263,9 +268,11 @@ int main(int argc, char** argv) try {
     }
     const auto save_picture = [&](const std::string& file) {
         std::vector<sg::u32> pixels;
-        machine.raster().compose(pixels);
+        unsigned width = 0, height = 0;
+        const sg::Display* const screen = machine.graphics();
+        if (!screen || !screen->render_full(pixels, width, height)) return;
         std::ofstream f(file, std::ios::binary);
-        f << "P6\n" << sg::ip19::VeniceRaster::kWidth << ' ' << sg::ip19::VeniceRaster::kHeight << "\n255\n";
+        f << "P6\n" << width << ' ' << height << "\n255\n";
         for (const sg::u32 p : pixels) f.put(static_cast<char>(p >> 16)).put(static_cast<char>(p >> 8)).put(static_cast<char>(p));
     };
     sg::u32 last = 0;

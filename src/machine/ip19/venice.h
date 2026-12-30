@@ -44,6 +44,9 @@ public:
     bool window_read(u32 off, unsigned size, u64& v);
     bool window_write(u32 off, unsigned size, u64 v);
 
+    // The state in which a PROM leaves the board: its processors have their programs, and say so to a kernel that asks.
+    void leave_running() { program_loaded_ = true; }
+
     // Lets the host's graphics card draw; false, with the reason, if there is none that can.
     bool use_gpu(std::string& error);
 

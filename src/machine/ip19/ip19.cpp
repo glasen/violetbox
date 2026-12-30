@@ -17,7 +17,7 @@ namespace sg::ip19 {
 
 namespace {
 
-constexpr u32 kProm = 0x1FC00000, kLocal = 0x18000000, kLocalSize = 0x02010000;
+constexpr u32 kLocal = 0x18000000, kLocalSize = 0x02010000;
 constexpr u32 kSmallWindows = 0x10000000, kSmallWindowsSize = 0x08000000;
 constexpr u64 kSmallWindowsHigh = 0x400000000ull, kLargeWindows = 0x440000000ull, kLargeWindowsSize = 0x1C0000000ull;
 
@@ -74,7 +74,8 @@ mips::R4000::Options cpu_options(const Config& config, Board board) {
     o.scache_bytes = 1u << 20;
     if (board == Board::IP25) {
         // The R10000 takes its mode, which Config shows, from the PROM: the secondary cache's size and speed too.
-        const u32 mode = static_cast<u32>(get_be(config.cpu_prom, 0x400, 4));
+        constexpr u32 kUsualMode = 0x11A885;  // 1 MB
+        const u32 mode = config.cpu_prom.empty() ? kUsualMode : static_cast<u32>(get_be(config.cpu_prom, 0x400, 4));
         o.core = mips::Core::R10000;
         o.prid = 0x0926;
         o.config = (mips::R4000::kR10000Config & 0xFC000000) | (mode & 0x3FFFFF);
@@ -86,7 +87,7 @@ mips::R4000::Options cpu_options(const Config& config, Board board) {
 }  // namespace
 
 Machine::Machine(const Config& config)
-    : config_(config), board_(board_of(config.cpu_prom)), hz_(cpu_hz(board_)), ram_(std::size_t{config.ram_mb} << 20), nvram_(config.nvram),
+    : config_(config), board_(config.cpu_prom.empty() ? config.board : board_of(config.cpu_prom)), hz_(cpu_hz(board_)), ram_(std::size_t{config.ram_mb} << 20), nvram_(config.nvram),
       local_(*this, "ip19-local", &Machine::local_read, &Machine::local_write),
       small_(*this, "io4-small-windows", &Machine::small_read, &Machine::small_write),
       large_(*this, "io4-large-windows", &Machine::large_read, &Machine::large_write),
@@ -121,7 +122,9 @@ Machine::Machine(const Config& config)
       map_ram_(0x10000),
       duarts_{Z85230(scheduler_, kCharCycles, hz_ / 3.672e6), Z85230(scheduler_, kCharCycles, hz_ / 3.672e6),
               Z85230(scheduler_, kCharCycles, hz_ / 3.672e6)} {
-    if (config_.cpu_prom.size() != 0x20000) throw std::invalid_argument("the processor board's PROM must be 128 KiB");
+    const bool builtin = config_.cpu_prom.empty();
+    if (builtin) config_.cpu_prom.resize(kBuiltinPromSize);
+    else if (config_.cpu_prom.size() != 0x20000) throw std::invalid_argument("the processor board's PROM must be 128 KiB");
     if (config_.processors != 1 && config_.processors != 2 && config_.processors != 4)
         throw std::invalid_argument("the Onyx has 1, 2 or 4 processors here");
     if (config_.ram_mb != 128 && config_.ram_mb != 256) throw std::invalid_argument("the Onyx has 128 or 256 MiB here");
@@ -161,6 +164,7 @@ Machine::Machine(const Config& config)
             set_epc_source(i == 0 ? 1 : 2, i == 0 ? duarts_[0].irq() : duarts_[1].irq() || duarts_[2].irq());
         });
     }
+    if (builtin) use_builtin_prom();
     reset();
     for (auto& p : cpus_) p->cpu.set_jit(config_.jit);
 }
@@ -210,6 +214,10 @@ void Machine::reset() {
     for (auto& p : cpus_) p->reset();
     controller_timer_.schedule_in(static_cast<u64>(hz_ / 10));
     reset_pending_ = started_all_ = threads_next_ = false;
+    if (firmware_) {
+        firmware_->reset();
+        leave_as_prom();
+    }
 }
 
 void Machine::set_audio(ip22::Hpc3::AudioSink sink, ip22::Hpc3::AudioSource source) {
@@ -351,7 +359,8 @@ void Machine::run_turns(u64 end) {
         }
         if (first >= end || first >= scheduler_.next_event() || cpu().stop_requested()) break;
         others_ = second;
-        turn_end_ = std::min({end, second + (started_all_ ? kLead : kStartTurn), scheduler_.next_event()});
+        const bool long_turns = started_all_ || (firmware_ && firmware_->pending());  // (while the PROM waits for the user, the others wait too)
+        turn_end_ = std::min({end, second + (long_turns ? kLead : kStartTurn), scheduler_.next_event()});
         me().cpu.run_until(turn_end_, &turn_end_);
     }
 }
@@ -520,6 +529,11 @@ u64 Machine::run(u64 cycles) {
         }
         scheduler_.run_due(earliest());
         enet_->service();
+        if (firmware_ && firmware_->pending()) {
+            firmware_->service();
+            if (powered_off_) break;
+            clear_stop();
+        }
         if (reset_pending_) {
             // IRIX tells the PROM why. A real Onyx shows the PROM's menu after a shutdown, until somebody turns the key; that is done here.
             u8& request = nvram_[kNvramRequest];
@@ -584,9 +598,21 @@ u8 Machine::nvram_checksum() const {
     return sum;
 }
 
+// The checksums of both PROMs. The CPU PROM compares byte 0 with a sum of its
+// own, over everything, byte 0 too. The IO4 PROM always writes A5 there, so
+// one start in 256 would accept the settings and the saved list of the
+// hardware. The last byte is in no other sum and used for nothing: it makes
+// this one right.
+void Machine::sum_nvram() {
+    nvram_[kNvramChecksum] = nvram_checksum();
+    u8 sum = 0xA5;
+    for (std::size_t i = 0; i + 1 < nvram_.size(); ++i) sum = std::rotl(static_cast<u8>(sum ^ nvram_[i]), 1);
+    nvram_.back() = sum ^ std::rotr(nvram_[0], 1);
+}
+
 // The console variable, in settings the PROM has already made. And `nonstop`:
 // the IO4 PROM would stop at every start with hardware that differs from the
-// list it has saved. Then the CPU PROM's checksum.
+// list it has saved. Then the checksums.
 void Machine::apply_nvram_settings() {
     const auto all = [this](u8 v) { return std::all_of(nvram_.begin(), nvram_.end(), [v](u8 b) { return b == v; }); };
     if (config_.console && (all(0) || all(0xFF))) {
@@ -611,15 +637,8 @@ void Machine::apply_nvram_settings() {
         nvram_[kNvramConsole + 1] = 0;
         nvram_[kNvramNonstop] = '1';
         nvram_[kNvramNonstop + 1] = 0;
-        nvram_[kNvramChecksum] = nvram_checksum();
     }
-    // The CPU PROM compares byte 0 with a sum of its own, over everything,
-    // byte 0 too. The IO4 PROM always writes A5 there, so one start in 256
-    // would accept the settings and the saved list of the hardware. The last
-    // byte is in no other sum and used for nothing: it makes this one right.
-    u8 sum = 0xA5;
-    for (std::size_t i = 0; i + 1 < nvram_.size(); ++i) sum = std::rotl(static_cast<u8>(sum ^ nvram_[i]), 1);
-    nvram_.back() = sum ^ std::rotr(nvram_[0], 1);
+    sum_nvram();
 }
 
 void Machine::trace(const char* what, u64 where, unsigned size, u64 value, bool write) {

@@ -227,10 +227,6 @@ std::string prom_folder(const Settings& s) {
 bool select_prom(const Settings& s, PromImage& out, std::string& error) {
     std::string why;
     if (s.builtin_prom()) {
-        if (!platform_of(s).board) {
-            error = "the built-in PROM is for the Indy and the Indigo2";
-            return false;
-        }
         out = {};
         out.system = prom_system(s), out.version = "built-in";
         return true;

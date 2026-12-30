@@ -12,6 +12,7 @@
 #include "firmware/volume.h"
 #include "firmware/screen.h"
 #include "firmware/shape.h"
+#include "machine/ip19/ip19.h"
 #include "machine/ip22/indy.h"
 #include "mips_asm.h"
 #include "test.h"
@@ -836,4 +837,261 @@ TEST(firmware_starts_64_bit_programs) {
         CHECK(m.until("R10000"));
         CHECK(m.until(">> "));
     }
+}
+
+// ---- The Onyx
+
+namespace {
+
+struct TestOnyx {
+    std::string path = (std::filesystem::temp_directory_path() / ("sg_firmware_onyx" + std::to_string(std::random_device{}()) + ".img")).string();
+    std::unique_ptr<ip19::Machine> onyx;
+    std::string out;
+    explicit TestOnyx(ip19::Board board, unsigned processors = 1, bool graphics = false, const Bytes& image = disk()) {
+        std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(image.data()), static_cast<std::streamsize>(image.size()));
+        ip19::Config c;
+        c.board = board, c.processors = processors, c.graphics = graphics, c.ram_mb = 256, c.console = graphics ? 'g' : 'd';
+        c.cpu_name = board == ip19::Board::IP25 ? "R10000" : "R4400SC", c.graphics_name = "RE2";
+        c.drives.push_back({0, 1, ScsiDisk::Kind::Disk, path});
+        onyx = std::make_unique<ip19::Machine>(c);
+        onyx->set_serial_output([this](unsigned channel, u8 b) {
+            if (channel == 1) out.push_back(static_cast<char>(b));
+        });
+        onyx->reset();
+    }
+    ~TestOnyx() {
+        onyx.reset();
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+    void run(double seconds) { onyx->run(static_cast<u64>(seconds * onyx->cycles_per_second())); }
+    // Runs until the output since the last call has `text`, at most `seconds` of its time.
+    bool until(const std::string& text, double seconds = 3) {
+        for (int i = 0; i < seconds * 500; ++i) {
+            run(0.002);
+            if (const auto at = out.find(text); at != std::string::npos) return out.erase(0, at + text.size()), true;
+        }
+        std::fprintf(stderr, "  \"%s\" did not come, but \"%s\"\n", text.c_str(), out.c_str());
+        return false;
+    }
+    void type(const std::string& s) {
+        for (char c : s) onyx->serial_input(1, static_cast<u8>(c));
+    }
+    void press(std::initializer_list<u8> keys) {
+        for (u8 k : keys) onyx->keyboard().key(k, true), onyx->keyboard().key(k, false);
+    }
+    const Screen* screen() { return dynamic_cast<const Screen*>(onyx->graphics()); }
+    bool shows(const std::string& text) {
+        for (int i = 0; i < 1500; ++i) {
+            run(0.002);
+            std::string all;
+            if (const Screen* s = screen())
+                for (int l = 0; l < Screen::kLines; ++l, all += '\n')
+                    for (int c = 0; c < Screen::kColumns; ++c) all += s->character(c, l);
+            if (all.find(text) != std::string::npos) return true;
+        }
+        std::fprintf(stderr, "  the screen does not show \"%s\"\n", text.c_str());
+        return false;
+    }
+    u32 word(u32 at) const { return onyx->ram_word(at); }
+    // As a program does that has the memory to itself.
+    void store(u32 at, u32 v) {
+        u8* const p = const_cast<u8*>(onyx->ram().data()) + at;
+        for (unsigned i = 0; i < 4; ++i) p[i] = static_cast<u8>(v >> (24 - 8 * i));
+    }
+};
+
+// An ELF file with 64-bit addresses, as IRIX 6.5's kernel is, that leaves a mark in memory and returns.
+Bytes kernel64() {
+    constexpr u64 kBase = 0xA800000000010000;
+    Bytes f(0x100);
+    chars(f, 0, "\x7F" "ELF");
+    f[4] = 2, f[5] = 2;
+    be16(f, 16, 2), be16(f, 18, 8), be64(f, 24, kBase), be64(f, 32, 64), be16(f, 54, 56), be16(f, 56, 1);
+    be32(f, 64, 1), be64(f, 72, 0x80), be64(f, 80, kBase), be64(f, 96, 0x40), be64(f, 104, 0x1000);
+    const u32 code[] = {as::LUI(as::t0, 0xA001), as::ORI(as::t1, 0, 0x64), as::SW(as::t1, 0x800, as::t0), as::JR(as::ra), as::NOP};
+    for (std::size_t i = 0; i < std::size(code); ++i) be32(f, 0x80 + i * 4, code[i]);
+    return f;
+}
+
+}  // namespace
+
+TEST(firmware_starts_an_onyx) {
+    {
+        TestOnyx m(ip19::Board::IP19, 2);
+        CHECK(m.until("SGI Onyx: 2 x R4400SC, 150 MHz  |  No graphics  |  256 MB RAM\r\n"));
+        m.type("\x1B");
+        CHECK(m.until(">> "));
+        m.type("hinv\r");
+        CHECK(m.until("R4400, 150 MHz") && m.until("R4400, 150 MHz") && m.until(">> "));
+        m.type("boot -f dksc(0,1,8)prog\r");
+        CHECK(m.until("hello\r\ndksc(0,1,0)/dir/link10.0.2.15"));
+        m.type("k");
+        CHECK(m.until("kback\r\n") && m.until(">> "));
+        m.type("off\r");
+        m.run(0.01);
+        CHECK(m.onyx->powered_off());
+    }
+    TestOnyx m(ip19::Board::IP25, 1, false, disk(loader64("dksc(0,1,0)/unix")));
+    CHECK(m.until("SGI Onyx: R10000, 195 MHz  |  No graphics  |  256 MB RAM\r\n"));
+    m.type("\x1B");
+    CHECK(m.until(">> "));
+    m.type("boot -f dksc(0,1,8)prog\r");
+    CHECK(m.until("hello\r\ndksc(0,1,8)prog2netaddr") && m.until(">> "));
+}
+
+// IRIX 6.5's kernel for the R4400 board has 64 bits, the PROM 32: the kernel sees that by the tables of calls in memory.
+TEST(firmware_starts_a_64_bit_kernel_through_32_bit_calls) {
+    TestOnyx m(ip19::Board::IP19, 1, false, disk(kernel64()));
+    CHECK(m.until("(press Esc"));
+    m.type("\x1B");
+    CHECK(m.until(">> "));
+    CHECK_EQ(m.word(0x1000), 0x53435241u);
+    CHECK_EQ(m.word(0x1800) >> 16, 0xBFC0u);
+    CHECK_EQ(m.word(0x1804) >> 16, 0xBFC0u);
+    m.type("boot -f dksc(0,1,8)prog\r");
+    CHECK(m.until(">> "));
+    CHECK_EQ(m.word(0x10800), 0x64u);
+    TestOnyx r10000(ip19::Board::IP25);
+    CHECK(r10000.until("(press Esc"));
+    CHECK_EQ(r10000.word(0x1800), 0xFFFFFFFFu);
+    CHECK_EQ(r10000.word(0x1804) >> 16, 0xBFC0u);
+}
+
+// What IRIX takes from memory instead of looking for it.
+TEST(firmware_describes_the_onyx_boards) {
+    for (const auto board : {ip19::Board::IP19, ip19::Board::IP25}) {
+        const bool r10000 = board == ip19::Board::IP25;
+        TestOnyx m(board, 2, true);
+        CHECK_EQ(m.word(0x400), 0x58464552u);
+        CHECK_EQ(m.word(0x410), 4u);
+        const auto slot = [](unsigned n) { return 0x2000 + n * 108; };
+        CHECK_EQ(m.word(slot(0) + 100), 0u);
+        CHECK_EQ(m.word(slot(0) + 104) >> 16, 0xFF00u);
+        CHECK_EQ(m.word(slot(1) + 100) >> 24, r10000 ? 0x13u : 0x11u);
+        CHECK_EQ(m.word(slot(1) + 8), 0x00010100u);
+        CHECK_EQ(m.word(slot(1) + 12), r10000 ? 0x00611406u : 0x004B140Du);
+        CHECK_EQ(m.word(slot(1) + 28) >> 24, 1u);   // the second's number
+        CHECK_EQ(m.word(slot(1) + 40), 0x000000FFu);  // there is no third
+        CHECK_EQ(m.word(slot(1) + 44) >> 24, 0xFFu);
+        CHECK_EQ(m.word(slot(2) + 100), 0x31100131u);
+        CHECK_EQ(m.word(slot(2) + 4), 0x02010100u);
+        CHECK_EQ(m.word(slot(2) + 8), 0x00010102u);
+        CHECK_EQ(m.word(slot(2) + 12), 0x80000u);  // the second pair, from 128 MB on
+        CHECK_EQ(m.word(slot(2) + 24 + 4), 0x02010700u);
+        CHECK_EQ(m.word(slot(2) + 48 + 8), 0x01010102u);
+        CHECK_EQ(m.word(slot(3) + 12 + 4), 0x010E000Eu);
+        CHECK_EQ(m.word(slot(3) + 60 + 4), 0x010F000Fu);
+        CHECK_EQ(m.word(slot(3) + 60 + 8) >> 16, 0x0020u);
+        CHECK_EQ(m.word(slot(3) + 96) >> 24, 1u);
+        CHECK_EQ(m.word(0x26C0), 0xDEADBABEu);
+        CHECK_EQ(m.word(0x26D0), 0x100000u);
+        CHECK_EQ(m.word(0x26DC), 0x53303030u);
+        CHECK_EQ(m.word(0x3040), 0xBADDEED2u);
+        CHECK_EQ(m.word(0x3048), r10000 ? 0x05010003u : 0x05010001u);
+        CHECK_EQ(m.word(0x3080), 0u);
+    }
+}
+
+// The others wait until they are given something to do, and then again.
+TEST(firmware_keeps_the_other_processors_waiting) {
+    for (const auto board : {ip19::Board::IP19, ip19::Board::IP25}) {
+        TestOnyx m(board, 4);
+        CHECK(m.until("(press Esc"));
+        const u32 code[] = {as::SW(as::sp, 4, as::a0), as::LW(as::t0, 0, as::a0), as::ADDIU(as::t0, as::t0, 1), as::JR(as::ra), as::SW(as::t0, 0, as::a0)};
+        for (u32 i = 0; i < std::size(code); ++i) m.store(0x10000 + i * 4, code[i]);
+        for (unsigned round = 1; round <= 2; ++round) {
+            for (unsigned n = 1; n < 4; ++n) {
+                const u32 block = 0x3000 + n * 64;
+                m.store(block + 44, 0xA0020000 + n * 16), m.store(block + 56, 0xFFFFFFFF), m.store(block + 60, 0xA0030000 + n);
+                m.store(block + 12, 0xA0010000);
+            }
+            m.run(0.01);
+            for (unsigned n = 1; n < 4; ++n) {
+                CHECK_EQ(m.word(0x3000 + n * 64 + 12), 0u);
+                CHECK_EQ(m.word(0x20000 + n * 16), round);
+                CHECK_EQ(m.word(0x20004 + n * 16), 0xA0030000 + n);
+            }
+        }
+        m.type("\x1B");  // which did not disturb the first
+        CHECK(m.until(">> "));
+    }
+}
+
+TEST(firmware_menu_on_the_onyx) {
+    TestOnyx m(ip19::Board::IP19, 1, true);
+    m.run(0.01);
+    CHECK(m.screen() != nullptr);
+    m.press({6});  // Esc
+    m.run(0.2);
+    m.press({14});  // 3: the monitor
+    CHECK(m.shows("Command monitor"));
+    // "ls dksc(0,1,8)", with the shift key
+    auto& keys = m.onyx->keyboard();
+    m.press({41, 11, 82, 17, 34, 11, 27});
+    keys.key(5, true), m.press({38}), keys.key(5, false);
+    m.press({45, 44, 7, 44, 37});
+    keys.key(4, true), m.press({45}), keys.key(4, false);
+    m.press({50});
+    CHECK(m.shows("\nprog"));
+    m.press({16, 20, 39, 24, 50});  // exit
+    m.run(0.5);
+    // Switch off, with the mouse.
+    const Screen* const s = m.screen();
+    CHECK(s != nullptr);
+    if (!s) return;
+    m.onyx->mouse_motion(300 - s->pointer_x(), s->pointer_y() - (280 + 4 * 84 + 30), 0);
+    m.run(0.2);
+    m.onyx->mouse_motion(0, 0, 1);
+    m.run(0.1);
+    CHECK(m.onyx->powered_off());
+    CHECK(m.out.empty());
+}
+
+// A kernel finds the graphics board running, and the PROM's picture stays until its own graphics start.
+TEST(firmware_hands_over_a_running_onyx_board) {
+    TestOnyx m(ip19::Board::IP19, 2, true);
+    m.run(0.01);
+    // The second processor sends a command with words of 5 and reads the board's answer.
+    auto command = [&m, at = 0x10000u](u32 cmd, unsigned words) mutable {
+        at += 0x1000;  // (code changed from here would go unnoticed)
+        std::vector<u32> code = {as::LUI(as::t0, 0xB830), as::ORI(as::t2, as::t0, cmd << 5), as::ORI(as::t1, 0, 5), as::SW(as::t1, 0, as::t2)};
+        for (unsigned n = 1; n < words; ++n) code.push_back(as::SW(as::t1, 0, as::t0));
+        code.insert(code.end(), {as::SW(as::t1, 0xFF << 5, as::t0), as::LUI(as::t0, 0xB00D), as::ORI(as::t0, as::t0, 0x9000), as::LW(as::t1, 0, as::t0),
+                                 as::JR(as::ra), as::SW(as::t1, 0, as::a0)});
+        for (u32 i = 0; i < code.size(); ++i) m.store(at + i * 4, code[i]);
+        m.store(0x3040 + 44, 0xA0020000), m.store(0x3040 + 12, 0xA0000000 + at);
+        m.run(0.001);
+        CHECK_EQ(m.word(0x3040 + 12), 0u);
+    };
+    command(0x308, 4);
+    CHECK_EQ(m.word(0x20000), 5u);
+    command(0x306, 6);
+    command(0x307, 1);
+    CHECK(m.screen() != nullptr);
+    command(0x320, 7);
+    CHECK(m.onyx->graphics() != nullptr && m.screen() == nullptr);
+}
+
+TEST(firmware_keeps_the_onyx_settings) {
+    TestOnyx m(ip19::Board::IP19);
+    CHECK(m.until("(press Esc"));
+    m.type("\x1B");
+    CHECK(m.until(">> "));
+    m.type("setenv netaddr 10.0.2.77\r");
+    CHECK(m.until(">> "));
+    m.type("setenv eaddr 08:00:69:00:00:01\r");
+    CHECK(m.until("cannot be changed") && m.until(">> "));
+    const std::vector<u8> settings = m.onyx->nvram_image();
+    CHECK(settings[221] == 10 && settings[222] == 0 && settings[223] == 2 && settings[224] == 77);
+    // The checksums are right: the machine changes the console only in valid settings.
+    ip19::Config c;
+    c.nvram = settings, c.console = 'g';
+    CHECK_EQ(ip19::Machine(c).nvram_image()[2], 'g');
+    m.type("init\r");
+    CHECK(m.until(">> ", 6));
+    m.type("printenv netaddr\r");
+    CHECK(m.until("netaddr=10.0.2.77"));
+    m.type("printenv eaddr\r");
+    CHECK(m.until("eaddr=08:00:69:06:19:01"));
 }

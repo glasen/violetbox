@@ -23,6 +23,7 @@
 #include "cpu/r4000/r4000.h"
 #include "devices/scsi_disk.h"
 #include "devices/z85230.h"
+#include "firmware/arcs.h"
 #include "machine/ip19/audio_board.h"
 #include "machine/ip19/enet.h"
 #include "machine/ip19/keyboard.h"
@@ -35,7 +36,8 @@
 namespace sg::ip19 {
 
 struct Config {
-    std::vector<u8> cpu_prom;   // 128 KiB, at 0x1FC00000; it decides which processor board this is
+    std::vector<u8> cpu_prom;   // 128 KiB, at 0x1FC00000; it decides which processor board this is. Empty: the built-in PROM
+    Board board = Board::IP19;  // with that one
     std::vector<u8> io4_flash;  // the IO4 board's flash, as the CPU PROM reads it
     std::vector<u8> nvram;      // 4 KiB; empty: blank
     // The system controller's virtual DIP switches, for tests: 0x10 skips the CPU PROM's self-tests.
@@ -64,6 +66,8 @@ struct Config {
     // The PROM's console variable, written to a valid NVRAM at power-on: 'g' (graphics) or 'd' (serial port); 0 leaves it.
     // A new NVRAM gets a whole set of values with it.
     char console = 0;
+    // For the built-in PROM: names to show, and a folder with IRIX to install, as from the network
+    std::string machine_name = "SGI Onyx", cpu_name, graphics_name, install_folder;
 };
 
 class Machine final : public sg::Machine {
@@ -93,7 +97,11 @@ public:
     mips::R4000& processor(unsigned i) override { return cpus_[i]->cpu; }
     Progress progress() override { return {earliest(), pace_instructions_, pace_idle_}; }
     double cycles_per_second() const override { return hz_; }
-    Display* graphics() override { return config_.graphics ? &venice_->raster() : nullptr; }
+    // The board's picture, or the built-in PROM's before a system has started the board.
+    Display* graphics() override {
+        Display* const prom = firmware_ && config_.graphics ? firmware_->picture() : nullptr;
+        return prom ? prom : config_.graphics ? &venice_->raster() : nullptr;
+    }
     void mouse_motion(int right, int up, unsigned buttons, int wheel = 0) override;
     void set_audio(ip22::Hpc3::AudioSink sink, ip22::Hpc3::AudioSource source) override;
     void set_network(net::NetBackend* backend) override { enet_->connect(config_.network = backend); }
@@ -133,6 +141,7 @@ private:
     std::function<void(const std::string&)> on_trace_;
     static constexpr unsigned kNvramVersion = 1, kNvramConsole = 2, kNvramNonstop = 0x113, kNvramRequest = 0x31B, kNvramChecksum = 0x368;
     enum Request : u8 { kHalt = 1, kPowerDown, kRestart, kReboot };  // (kRestart: to the PROM's menu, what `init 0` asks for)
+    static constexpr u32 kProm = 0x1FC00000, kBuiltinPromSize = 512u << 10;
     static constexpr unsigned kCpuSlot = 1, kMemSlot = 2, kIo4Slot = 3;
     // Of the R10000 board, for each processor: when the cache controller answers and writes back, and its revision above that.
     static constexpr unsigned kTriggers = 0x20;
@@ -227,6 +236,12 @@ private:
     void describe_boards();
     void apply_nvram_settings();
     u8 nvram_checksum() const;
+    void sum_nvram();
+    // With the built-in PROM (builtin_prom.cpp):
+    void use_builtin_prom();
+    void leave_as_prom();  // at a reset: the machine as its PROMs leave it
+    void write_tables();
+    std::optional<std::pair<u8, bool>> prom_input();
     void fix_large_window_code();
     void skip_cache_fills();
 
@@ -294,6 +309,9 @@ private:
     std::time_t started_ = std::time(nullptr);
     u64 nvram_changes_ = 0;
     unsigned buttons_ = 0;  // held, as mouse_motion() has them
+    std::unique_ptr<firmware::Arcs> firmware_;  // the built-in PROM, else null
+    std::deque<std::pair<u8, bool>> prom_input_;  // for it, see prom_input()
+    std::vector<u8> prom_mouse_;
     std::atomic<bool> reset_pending_{false};
     bool powered_off_ = false;
 };

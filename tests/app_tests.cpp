@@ -330,6 +330,8 @@ TEST(settings_onyx_describes_its_own_machine) {
     app::PromImage p;
     CHECK(!app::select_prom(s, p, error));
     CHECK(error.find("ROM folder") != std::string::npos);
+    s.prom_version = "builtin";  // needs none
+    CHECK(app::select_prom(s, p, error) && p.path.empty() && p.system == "ip19");
     // From the command line, all it needs is its name.
     app::Options o;
     CHECK(app::parse_options({"--machine", "onyx"}, o, error));

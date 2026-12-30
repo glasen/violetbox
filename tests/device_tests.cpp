@@ -3,6 +3,7 @@
 // Tests for the generic peripheral chips (PIT, RTC, EEPROM, SCC).
 #include <filesystem>
 #include <fstream>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -574,9 +575,11 @@ TEST(wd33c93_quick_selection_timeout) {
 
 namespace {
 std::string make_image(unsigned blocks) {
-    static unsigned serial = 0;  // a name per image, so a test can have several
+    // A name per image, so a test can have several, and several programs can run the tests.
+    static const std::string run = std::to_string(std::random_device{}()) + "_";
+    static unsigned serial = 0;
     const std::string path =
-        (std::filesystem::temp_directory_path() / ("sg_scsi_test" + std::to_string(serial++) + ".img")).string();
+        (std::filesystem::temp_directory_path() / ("sg_scsi_test" + run + std::to_string(serial++) + ".img")).string();
     std::ofstream f(path, std::ios::binary);
     for (unsigned b = 0; b < blocks; ++b) {
         std::vector<char> block(512, static_cast<char>(b));

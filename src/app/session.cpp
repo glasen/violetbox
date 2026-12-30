@@ -85,7 +85,9 @@ bool Session::power_on(std::string& error) {
             machine = std::move(indy);
         } else {
             ip19::Config config = s.onyx_config();
-            if (s.load_elf.empty()) {
+            if (s.builtin_prom()) {
+                if (s.net == "user") config.install_folder = s.net_install;
+            } else if (s.load_elf.empty()) {
                 ip19::Roms roms = ip19::find_roms(prom_folder(s), s.prom_version, s.graphics, s.onyx_board());
                 config.cpu_prom = std::move(roms.cpu_prom);
                 config.io4_flash = std::move(roms.io4_flash);

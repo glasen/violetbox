@@ -34,7 +34,7 @@ enum Call : unsigned {
 };
 
 // The ROM's layout
-constexpr u32 kGatesAt = 0x1000, kGateSize = 16;
+constexpr u32 kEntries = 8, kGatesAt = 0x1000, kGateSize = 16, kWaitingLoop = 0x1800;
 constexpr u32 kArcsTable = 0x2000, kSgiTable = 0x2200, kSystemId = 0x2300, kTime = 0x2320;
 constexpr u32 kComponents = 0x3000, kComponentSize = 64, kIdentifiers = 0x4000;  // (36 or 56 bytes of each are used)
 constexpr u32 kMemoryList = 0x5000;
@@ -43,6 +43,7 @@ constexpr u32 kDoorbell = 0x7F000;
 
 constexpr u32 kParameterBlock = 0x1000;
 constexpr u32 kRestartBlock = 0x1100, kSaveArea = 512;  // in the same page; programs note the state of the boot in it
+constexpr u32 kArcsCopy = 0x1800, kSgiCopy = 0x1C00;    // so are copies of the tables of calls
 constexpr u32 kPage = 4096, kStack = 0x10000;
 constexpr u32 kSector = 512;
 constexpr const char* kServer = "10.0.2.2";
@@ -233,13 +234,37 @@ void Arcs::gate(u32 offset, u32 number) {
 
 void Arcs::write_tables() {
     std::fill(rom_.begin(), rom_.end(), u8{0});
-    gate(0, kPowerOn);
+    // Where processors start, and after that SGI's further entry points: there is nothing to go on with, so the monitor
+    // takes over. (Only the first processor's calls are heard: others stay at the gate, as they should.)
+    for (u32 n = 0; n < kEntries; ++n) {
+        const u32 at = n * 8, to = kGatesAt + (n ? kReturned : kPowerOn) * kGateSize;
+        rom32(at, 0x10000000u | ((to - at - 4) / 4 & 0xFFFF));  // b     ...; nop
+    }
+    static constexpr u32 kWait[] = {
+        0x8E08000C,  // lw    t0, 12(s0)
+        0x1100FFFE,  // beqz  t0, .-4
+        0,           // nop
+        0xAE00000C,  // sw    zero, 12(s0)
+        0xDE1D0038,  // ld    sp, 56(s0)
+        0x0100F809,  // jalr  t0
+        0x8E04002C,  // lw    a0, 44(s0)
+        0x1000FFF8,  // b     the start
+        0,           // nop
+    };
+    for (u32 n = 0; n < std::size(kWait); ++n) rom32(kWaitingLoop + n * 4, kWait[n]);
     for (u32 vector : {0x200u, 0x280u, 0x300u, 0x380u}) gate(vector, kException);
     const auto at = [this](unsigned n) { return rom_address(kGatesAt + n * kGateSize); };
     for (unsigned n = 0; n < kGates; ++n) gate(kGatesAt + n * kGateSize, n);
     for (unsigned n = 0; n < kArcsCalls; ++n) rom_long(kArcsTable + n * long_size(), n == kReserved1 || n == kReserved2 ? 0 : at(n));
     for (unsigned n = kArcsCalls; n < kLastCall; ++n) rom_long(kSgiTable + (n - kArcsCalls) * long_size(), at(n));
     std::memcpy(&rom_[kSystemId], "SGI", 3);
+}
+
+void Arcs::park(mips::R4000& other, u64 block) const {
+    other.cp0_write(12, host_.status);
+    other.cp0_write(16, (other.cp0_read(16) & ~u64{7}) | host_.cache_mode);
+    other.gpr[16] = block;
+    other.set_pc(rom_address(kWaitingLoop));
 }
 
 void Arcs::write_components() {
@@ -279,50 +304,51 @@ void Arcs::write_components() {
                              : (cpu_.cp0_read(15) & 0xF0) >= 0x40 ? "R4400" : "R4000";
     const u32 ways = r4000 ? 1 : 2;
     const u32 root = add(0, kSystemClass, kArc, 0, 0, host_.system);
-    const u32 cpu = add(root, kProcessorClass, kCpu, 0, 0, "MIPS-" + name);
-    const u32 fpu = add(cpu, kProcessorClass, kFpu, 0, 0, "MIPS-" + name + "FPC");
-    (void)fpu;
-    if (r10000) {
-        add(cpu, kCacheClass, kPrimaryICache, 0, cache(2, 64, 0x1000u << (config >> 29 & 7)), "");
-        add(cpu, kCacheClass, kPrimaryDCache, 0, cache(2, 32, 0x1000u << (config >> 26 & 7)), "");
-        add(cpu, kCacheClass, kSecondaryCache, 0, cache(2, config & 0x2000 ? 128 : 64, host_.scache_bytes), "");
-    } else {
-        add(cpu, kCacheClass, kPrimaryICache, 0, cache(ways, config & 0x20 ? 32 : 16, 0x1000u << (config >> 9 & 7)), "");
-        add(cpu, kCacheClass, kPrimaryDCache, 0, cache(ways, config & 0x10 ? 32 : 16, 0x1000u << (config >> 6 & 7)), "");
-        if (host_.scache_bytes) add(cpu, kCacheClass, kSecondaryCache, 0, cache(1, r4000 ? 16u << (config >> 22 & 3) : 32, host_.scache_bytes), "");
+    for (u32 n = 0; n < host_.processors; ++n) {
+        const u32 cpu = add(root, kProcessorClass, kCpu, 0, n, "MIPS-" + name);
+        add(cpu, kProcessorClass, kFpu, 0, n, "MIPS-" + name + "FPC");
+        if (r10000) {
+            add(cpu, kCacheClass, kPrimaryICache, 0, cache(2, 64, 0x1000u << (config >> 29 & 7)), "");
+            add(cpu, kCacheClass, kPrimaryDCache, 0, cache(2, 32, 0x1000u << (config >> 26 & 7)), "");
+            add(cpu, kCacheClass, kSecondaryCache, 0, cache(2, config & 0x2000 ? 128 : 64, host_.scache_bytes), "");
+        } else {
+            add(cpu, kCacheClass, kPrimaryICache, 0, cache(ways, config & 0x20 ? 32 : 16, 0x1000u << (config >> 9 & 7)), "");
+            add(cpu, kCacheClass, kPrimaryDCache, 0, cache(ways, config & 0x10 ? 32 : 16, 0x1000u << (config >> 6 & 7)), "");
+            if (host_.scache_bytes) add(cpu, kCacheClass, kSecondaryCache, 0, cache(1, r4000 ? 16u << (config >> 22 & 3) : 32, host_.scache_bytes), "");
+        }
+        if (n == 0) add(cpu, kMemoryClass, kMemory, 0, host_.ram_bytes / kPage, "main");
     }
-    add(cpu, kMemoryClass, kMemory, 0, host_.ram_bytes / kPage, "main");
     if (!host_.graphics.empty()) {
         const u32 screen = kOutput | (graphical_ ? u32{kConsoleOut} : 0);
         const u32 display = add(root, kControllerClass, kDisplayController, screen, 0, host_.graphics);
         add(display, kPeripheralClass, kMonitorPeripheral, screen, 0, "");
     }
-    const u32 network = add(root, kControllerClass, kNetworkController, kInput | kOutput, 0, "ec0");
+    const u32 network = add(root, kControllerClass, kNetworkController, kInput | kOutput, 0, host_.network);
     add(network, kPeripheralClass, kNetworkPeripheral, kInput | kOutput, 0, "");
-    const u32 scsi = add(root, kAdapterClass, kScsiAdapter, 0, 0, "WD33C93A");
+    const u32 scsi = add(root, kAdapterClass, kScsiAdapter, 0, 0, host_.scsi);
     for (const Drive& d : host_.drives) {
         const u32 flags = kInput | (d.cdrom ? kRemovable : kOutput);
         const u32 drive = add(scsi, kControllerClass, d.cdrom ? kCdromController : kDiskController, flags, d.id,
                               d.cdrom ? "TOSHIBA CD-ROM XM-3401TA" : "SGI SEAGATE ST31200N");
         add(drive, kPeripheralClass, kDiskPeripheral, flags, 0, "");
     }
-    for (u32 n = 1; n < host_.scsi_adapters; ++n) add(root, kAdapterClass, kScsiAdapter, 0, n, "WD33C93A");
+    for (u32 n = 1; n < host_.scsi_adapters; ++n) add(root, kAdapterClass, kScsiAdapter, 0, n, host_.scsi);
     for (u32 port = 0; port < 2; ++port) {
         const u32 flags = kInput | kOutput | (port || graphical_ ? 0 : kConsoleIn | kConsoleOut);
         const u32 serial = add(root, kControllerClass, kSerialController, flags, port, host_.serial);
         add(serial, kPeripheralClass, kLinePeripheral, flags, 0, "");
     }
-    add(root, kControllerClass, kAudioController, kOutput, 0x4010, "HAL2");
+    add(root, kControllerClass, kAudioController, kOutput, 0x4010, host_.audio);
     const u32 keys = kInput | (graphical_ ? u32{kConsoleIn} : 0);
-    const u32 keyboard = add(root, kControllerClass, kKeyboardController, keys, 0, "pckbd");
+    const u32 keyboard = add(root, kControllerClass, kKeyboardController, keys, 0, host_.keyboard);
     add(keyboard, kPeripheralClass, kKeyboardPeripheral, keys, 0, "");
-    const u32 pointer = add(root, kControllerClass, kPointerController, kInput, 0, "pcms");
+    const u32 pointer = add(root, kControllerClass, kPointerController, kInput, 0, host_.mouse);
     add(pointer, kPeripheralClass, kPointerPeripheral, kInput, 0, "");
 }
 
 // The memory's pages: the exception vectors, the parameter block, and what programs take.
 void Arcs::write_memory_list() {
-    enum { kExceptionBlock, kParameterPage, kFreeContiguous, kFreeMemory, kBadMemory, kLoadedProgram };
+    enum { kExceptionBlock, kParameterPage, kFreeContiguous, kFreeMemory, kBadMemory, kLoadedProgram, kFirmwareTemporary, kFirmwarePermanent };
     u32 at = kMemoryList;
     const auto add = [&](u32 type, u32 page, u32 count) {
         if (!count) return;
@@ -330,17 +356,18 @@ void Arcs::write_memory_list() {
         rom32(at, type), rom_long(at + size, page), rom_long(at + 2 * size, count);
         at += 3 * size;
     };
-    const u32 first = host_.ram_base / kPage, end = host_.ram_end / kPage;
+    const u32 first = host_.ram_base / kPage, free = first + host_.own_pages, end = host_.ram_end / kPage;
     add(kExceptionBlock, first, 1);
     add(kParameterPage, first + 1, 1);
+    add(kFirmwarePermanent, first + 2, host_.own_pages - 2);
     std::vector<std::pair<u32, u32>> taken;
     for (const Running& r : running_) {
         if (r.high <= r.low) continue;
         const u32 low = physical(r.low) / kPage, high = physical(r.high - 1) / kPage + 1;
-        if (low >= first + 2 && high <= end) taken.emplace_back(low, high);
+        if (low >= free && high <= end) taken.emplace_back(low, high);
     }
     std::sort(taken.begin(), taken.end());
-    u32 page = first + 2;
+    u32 page = free;
     for (const auto& [low, high] : taken) {
         if (low > page) add(kFreeMemory, page, low - page);
         if (high > page) add(kLoadedProgram, std::max(low, page), high - std::max(low, page));
@@ -415,6 +442,7 @@ void Arcs::load_environment() {
         if (name == "passwd_key" || name == "netpasswd_key" || name == "rbaud") continue;
         define(name, saved(s));
     }
+    for (const auto& [name, value] : host_.environment) define(name, value);
     const std::string* const console = environment("console");
     graphical_ = host_.board_version && (!console || (*console)[0] != 'd');
     define("console", graphical_ ? "g" : "d");
@@ -443,7 +471,7 @@ void Arcs::load_environment() {
 
 u32 Arcs::set_environment(const std::string& name, const std::string& value) {
     if (name.empty() || name.find('=') != std::string::npos) return kInvalid;
-    if (name == "cpufreq") return kNoAccess;
+    if (name == "cpufreq" || std::any_of(host_.environment.begin(), host_.environment.end(), [&](const auto& e) { return e.first == name; })) return kNoAccess;
     u32 error = kOk;
     for (const Setting& s : host_.settings)
         if (name == s.name) error = save(s, value);
@@ -801,13 +829,14 @@ u32 Arcs::load(const std::string& path, u64 top, u64& entry, u64& low, u64& high
     }
     for (const auto& s : p.segments) {
         const u32 from = physical(s.address), to = from + static_cast<u32>(s.data.size());
-        if (from < host_.ram_base + 2 * kPage || to > host_.ram_end) return kNoMemory;
+        if (from < host_.ram_base + host_.own_pages * kPage || to > host_.ram_end) return kNoMemory;
         for (const Running& r : running_)
             if (r.high > r.low && from <= physical(r.high - 1) && physical(r.low) < to) return kNoMemory;
     }
     for (const auto& s : p.segments)
         if (!put(s.address, s.data.data(), s.data.size())) return kNoMemory;
     entry = p.entry, low = p.low, high = p.high;
+    if (!host_.wide && entry >> 62 == 2) entry = ram_address(physical(entry));  // a 64-bit kernel, started through 32-bit calls
     SG_LOG(Info, "arcs", "%s: %08llx to %08llx%s, starts at %08llx", path.c_str(), static_cast<unsigned long long>(low), static_cast<unsigned long long>(high),
            relocated ? " (moved there)" : "", static_cast<unsigned long long>(entry));
     return kOk;
@@ -859,9 +888,7 @@ u32 Arcs::run(std::vector<std::string> arguments) {
     const u64 table = (base - pointers.size() * size) & ~u64{15};
     if (!put(base, bytes.data(), bytes.size())) return kFault;
     for (std::size_t i = 0; i < pointers.size(); ++i) put_long(table + i * size, pointers[i]);
-    // Exceptions go to the ROM until a kernel has its own; coprocessors 0 and 1 are usable, on a wide
-    // machine with 64-bit addresses and all the floating-point registers.
-    cpu_.cp0_write(12, host_.wide ? 0x344000E0 : 0x30400000);
+    cpu_.cp0_write(12, host_.status);
     start(entry, table - 64, arguments.size(), table, table + (arguments.size() + 1) * size, low, high, false);
     return kOk;
 }
@@ -890,8 +917,8 @@ bool Arcs::call(unsigned number) {
     u64 result = kOk;
     switch (number) {
         case kPowerOn: {
-            host_.power_on();
-            cpu_.cp0_write(16, (cpu_.cp0_read(16) & ~u64{7}) | 3);
+            if (host_.power_on) host_.power_on();
+            cpu_.cp0_write(16, (cpu_.cp0_read(16) & ~u64{7}) | host_.cache_mode);
             // The system parameter block
             const u64 block = 0xFFFFFFFFA0000000u + kParameterBlock;
             const u32 size = long_size();
@@ -907,6 +934,9 @@ bool Arcs::call(unsigned number) {
             const u64 restart = 0xFFFFFFFFA0000000u + kRestartBlock;
             begin(block, 0x53435241, 16 * size);
             longs(block + 3 * size, {restart, 0, 0, 0, kArcsCalls * size, rom_address(kArcsTable), (kLastCall - kArcsCalls) * size, rom_address(kSgiTable)});
+            // The Onyx's kernels tell by the first two entries here how long the PROM's addresses are.
+            put(0xFFFFFFFFA0000000u + kArcsCopy, &rom_[kArcsTable], kArcsCalls * size);
+            put(0xFFFFFFFFA0000000u + kSgiCopy, &rom_[kSgiTable], (kLastCall - kArcsCalls) * size);
             const u32 length = 10 * size + kSaveArea;
             begin(restart, 0x42545352, length);
             longs(restart + 8 * size, {0u - (0x42545352 + length + (1 << 16 | 10) + kSaveArea), kSaveArea});
@@ -1169,7 +1199,7 @@ bool Arcs::character_waiting() {
 Display* Arcs::picture() { return graphical_ && host_.board_version() == board_version_ ? &screen_ : nullptr; }
 
 std::string Arcs::configuration() const {
-    std::string all = host_.cpu + (host_.cpu.empty() ? "" : ", ") + format("%u MHz", static_cast<unsigned>(host_.cpu_hz / 1e6 + 0.5));
+    std::string all = (host_.processors > 1 ? format("%u x ", host_.processors) : "") + host_.cpu + (host_.cpu.empty() ? "" : ", ") + format("%u MHz", static_cast<unsigned>(host_.cpu_hz / 1e6 + 0.5));
     if (!host_.board.empty()) all += "  |  " + host_.board;
     return all + format("  |  %u MB RAM", host_.ram_bytes >> 20);
 }

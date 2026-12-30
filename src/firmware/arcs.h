@@ -54,17 +54,23 @@ public:
     // What it needs from the machine around it.
     struct Host {
         bool wide = false;
+        u32 status = 0x30400000;  // the status register programs start with: exceptions go to the ROM until a kernel has its own
+        unsigned cache_mode = 3;  // of KSEG0
         u32 rom_base = 0x1FC00000;  // physical
         u32 ram_base = 0, ram_bytes = 0;
         u32 ram_end = 0;  // of the memory from ram_base on without a gap, which programs get
+        unsigned own_pages = 2;  // the first ones, which they do not: exception vectors, parameter block, a machine's own tables
+        unsigned processors = 1;
         double cpu_hz = 0;
         u32 scache_bytes = 0;
         unsigned scsi_adapters = 1;  // the drives are on the first
         std::string system;    // "SGI-IP22"
-        std::string serial = "IP22 tty";  // what the serial ports are called
+        // What its devices are called
+        std::string serial = "IP22 tty", scsi = "WD33C93A", network = "ec0", audio = "HAL2", keyboard = "pckbd", mouse = "pcms";
         std::string graphics;  // the board's name; empty: none
         std::string machine, cpu, board;  // the names people know, to show
         std::vector<Setting> settings;
+        std::vector<std::pair<std::string, std::string>> environment;  // more of it, which cannot be changed
         std::vector<Drive> drives;
         // The server on the network, 10.0.2.2: a path's file on the host (empty: there is none), and
         // the folders with installation tools. Not set: no server.
@@ -74,12 +80,12 @@ public:
         std::function<void(unsigned, u8)> write_nvram;
         std::function<void()> finish_nvram;  // after changes (its checksum)
         std::function<Time()> time;
-        std::function<u64()> board_version;      // the graphics board's display_version(), if there is one
+        std::function<u64()> board_version;      // the graphics board, if there is one: changes when it has a picture of its own
         std::function<std::optional<std::pair<u8, bool>>()> key;  // a byte from the keyboard, or (true) the mouse
         std::function<void(u8)> put;             // the serial console
         std::function<std::optional<u8>()> get;
         std::function<bool()> waiting;  // get() has something
-        std::function<void()> power_on;  // sets the chips up as a PROM leaves them
+        std::function<void()> power_on;  // sets the chips up as a PROM leaves them; may be left out
         std::function<void()> restart, power_off;
     };
 
@@ -88,7 +94,10 @@ public:
 
     // With the machine's reset.
     void reset();
-    // The guest has stored to the ROM at `offset`; true if that is a call.
+    // Has another of the machine's processors wait in the ROM for work. It finds that in its block of memory, whose
+    // layout is the Onyx's: at 12 the address to call (0: none yet), at 44 the argument, at 56 the stack.
+    void park(mips::R4000& other, u64 block) const;
+    // The first processor has stored to the ROM at `offset`; true if that is a call.
     bool rom_written(u32 offset);
     // A call waits to be done, or goes on (reading the console, say).
     bool pending() const { return task_ != Task::None; }
