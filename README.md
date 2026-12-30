@@ -1,132 +1,107 @@
 # Violetbox
 
-An open-source emulator for the SGI **Indy** and **Indigo²** (IP22, and the
-R10000 Indigo², IP28) and, in part, the **Onyx** (IP19, IP25): MIPS R4000, R4400, R4600, R5000 and R10000
-processors, the MC/HPC3/IOC2 chipset, **Newport (REX3)** graphics and, on
-the Indigo², **IMPACT** graphics, and the Onyx's **RealityEngine²**. The aim is to run the
-original boot PROM and IRIX unmodified, at or above the speed of the real
-machine. It runs on Linux.
-
-It is a fork of [SiliconGhost](https://github.com/MW0MWZ/SiliconGhost) by Andy
-Taylor (MW0MWZ), changed since December 2026: a Qt 6 window instead of the
-Dear ImGui one, a smaller command line, more machines and graphics boards
-(the R10000 Indigo², the Onyx, IMPACT, XZ, Elan and Extreme), installing IRIX over the
-network, shared folders, and a faster processor and graphics emulation. The
-two are separate projects: please report problems with this one here.
+Violetbox emulates the Silicon Graphics workstations **Indy**, **Indigo²** and
+**Onyx** on Linux, with their graphics boards. It starts SGI's original boot
+PROMs and runs IRIX 5.3 and 6.5 unmodified: the desktop, sound, networking, and
+OpenGL and IRIS GL programs.
 
 <p align="center">
-  <img src="docs/screenshots/irix65-max-impact.png" alt="IRIX 6.5.22 on the emulated R10000 Indigo² with Maximum IMPACT: Open Inventor models of an Indigo² and a Lego dog, and hinv listing the hardware" width="100%"><br>
-  <sub>IRIX 6.5.22 on the R10000 Indigo² with Maximum IMPACT graphics: OpenGL through the board's geometry engines</sub>
+  <img src="docs/screenshots/irix65-onyx.png" alt="IRIX 6.5.22 on the emulated Onyx with RealityEngine²: the town of OpenGL Performer and hinv listing the hardware" width="100%"><br>
+  <sub>IRIX 6.5.22 on the Onyx with four processors and RealityEngine²: the town of OpenGL Performer</sub>
 </p>
 
 <table>
   <tr>
-    <td width="33%"><img src="docs/screenshots/indy-prom-menu.png" alt="The Indy boot PROM's System Maintenance Menu"></td>
-    <td width="33%"><img src="docs/screenshots/irix53-login.png" alt="The IRIX 5.3 graphical login on the Indy"></td>
-    <td width="33%"><img src="docs/screenshots/irix53-indy.png" alt="IRIX 5.3 on the Indy running the atlantis and ideas demos, with hinv"></td>
+    <td width="50%"><img src="docs/screenshots/irix65-max-impact.png" alt="IRIX 6.5.22 on the R10000 Indigo² with Maximum IMPACT: two Open Inventor models and hinv"></td>
+    <td width="50%"><img src="docs/screenshots/irix53-indy.png" alt="IRIX 5.3 on the Indy: the atlantis and ideas demos and hinv"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>IRIX 6.5.22 on the R10000 Indigo², Maximum IMPACT</sub></td>
+    <td align="center"><sub>IRIX 5.3 on the Indy: IRIS GL demos</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/indy-prom-menu.png" alt="The System Maintenance Menu of the Indy's boot PROM"></td>
+    <td><img src="docs/screenshots/irix53-login.png" alt="The graphical login of IRIX 5.3"></td>
   </tr>
   <tr>
     <td align="center"><sub>The Indy's boot PROM</sub></td>
-    <td align="center"><sub>IRIX 5.3 login on Newport</sub></td>
-    <td align="center"><sub>IRIS GL demos on the Indy</sub></td>
+    <td align="center"><sub>The login of IRIX 5.3</sub></td>
   </tr>
 </table>
 
+Violetbox began in December 2026 as a fork of
+[SiliconGhost](https://github.com/MW0MWZ/SiliconGhost) by Andy Taylor (MW0MWZ)
+and is a separate project: please report problems with it here, not there. New
+since then are the R10000 Indigo², the Onyx, the graphics boards beyond the
+Newport, drawing on the PC's graphics card, network installation, shared folders,
+the Qt window and a faster processor emulation.
+
+**Contents:** [Quick start](#quick-start) · [What works](#what-works) ·
+[Building](#building) · [Running](#running) · [The Onyx](#the-onyx) ·
+[The window](#the-window) · [Installing from CD](#installing-irix-on-a-new-disk) ·
+[Installing over the network](#installing-irix-over-the-network) ·
+[Shared folder](#sharing-a-folder-with-the-guest) · [Networking](#networking) ·
+[Timing](#timing) · [Limitations](#known-limitations) · [Legal](#legal)
+
 ## Quick start
 
-Violetbox does not include any SGI software: you need a dump of the
-machine's boot PROM and, for IRIX, your own installation CDs (raw images of
-the discs).
+Violetbox does not include any SGI software: you need a dump of the machine's
+boot PROM and, for IRIX, your own installation CDs.
 
 1. [Build it](#building) and start it once. It makes the folder
    `~/.local/share/violetbox`.
 2. Put your PROM dump in its `roms` folder, under any name. Violetbox
    recognises it and picks the right one for each machine.
 3. Open *Machine > Settings*: choose the machine, make a new NVRAM and a new
-   blank disk image (the 4 GB default suits IRIX 5.3 and 6.5), and choose
-   your IRIX CD image as the CD-ROM. Then power on.
-4. At the System Maintenance Menu, label the disk with `fx` and install
-   IRIX from the CD as on a real machine: see
-   [Installing IRIX on a new disk](#installing-irix-on-a-new-disk).
+   blank disk image (4 GB suits both versions of IRIX), and power on. To see the
+   PROM's menu, this is all you need.
+4. Install IRIX, either [from CD images](#installing-irix-on-a-new-disk) or
+   [over the network](#installing-irix-over-the-network) from a folder with
+   the CDs' contents, which saves changing discs.
 
-To get to the PROM's menu without any disks, step 2 is all you need. The
-rest of this page covers building from source and every option.
+## What works
 
-## Status
+| Machine | Processors | Graphics boards | IRIX |
+|---|---|---|---|
+| Indy | R4000, R4400, R4600, R5000 | Newport XL (8 and 24 bits), XZ | 5.3, 6.5 |
+| Indigo² (teal) | R4000, R4400, R4600 | Newport XL, XZ, Elan, Extreme | 5.3, 6.5 |
+| Indigo² IMPACT (purple) | R4400 | Solid, High and Maximum IMPACT | 5.3 (SGI's IMPACT edition), 6.5 |
+| Indigo² IMPACT 10000 (purple) | R10000 | Solid, High and Maximum IMPACT | 6.5 |
+| Onyx | one, two or four R4400 or R10000 | RealityEngine² | 5.3 (R4400 only), 6.5 |
 
-Violetbox is under active development. What works today:
+IRIX 5.3 and 6.5.22 were installed from scratch with every board in this table.
+On each of them the desktop comes up, and test programs that draw through the X
+server, OpenGL and IRIS GL and read the pixels back give the right picture, but
+for a few faults of IRIX's own. Viewperf's scenes match pictures drawn by
+a PC.
 
-- **Boot PROM:** the IP24 PROMs (5.0 and 5.3) pass their power-on tests, play the
-  start-up chime and reach the System Maintenance Menu, on the serial
-  console or on the Newport graphics console.
-- **IRIX 5.3:** installs from its CD onto a blank disk image (labelled with
-  `fx`, as on real hardware) and boots multi-user, on the serial console or
-  to the graphical login and the IRIX desktop (4Dwm, Toolchest, winterm) on
-  Newport, with the PS/2 keyboard and mouse. IRIS GL programs run, such as
-  the flight simulator and the atlantis and ideas demos.
-- **IRIX 6.5 (June 1998):** installs from its CD set (Installation Tools,
-  Foundation 1 and 2, Applications, ONC3/NFS, Development Foundation and
-  Libraries) onto an XFS disk, changing discs as the installer asks, and
-  boots to the graphical login on Newport.
-- **Audio:** what the machine plays goes to the host's sound output, with or
-  without the display window, at the volume the guest sets; with
-  `--audio record` it can also record from the host's audio input.
-- **Networking:** the Ethernet port works (DHCP, ping, DNS, telnet, ssh,
-  file transfers in both directions), through user-mode NAT on the host (no
-  privileges needed) or a Linux TAP interface.
-- **Indigo² (IP22 "Full House"):** with `--machine indigo2` (the teal one) and the Indigo²
-  PROM (5.1), IRIX 5.3 and 6.5 boot from the same disks as on the Indy, to
-  the graphical desktop on a Newport (XL) board; IRIX finds the EISA bus and
-  both SCSI controllers. Up to 384 MiB of memory in three banks.
-- **R10000 Indigo² (IP28):** with `--machine indigo2-r10000` and the IP28
-  PROM, IRIX 6.5 (up to 6.5.22m, the last release for this machine) installs
-  from its CDs and boots to the 4Dwm desktop, with keyboard, mouse,
-  networking and sound. The R10000
-  processor, ECC memory (up to 1 GiB) and the rest of the board are complete.
-- **Maximum IMPACT graphics:** complete. The X server and 2D drawing
-  work, and OpenGL programs draw through the board's geometry engines
-  (lit and smooth-shaded triangles, lines, points, depth, stencil,
-  blending, mipmapped textures, pixel images, bitmaps and display lists,
-  polygon offset, antialiased lines and points, pixel zoom, depth and
-  stencil images); several programs can share texture memory, with IRIX
-  paging their textures in and out when together they need more than it
-  holds.
-- **Onyx (IP19, IP25):** with `--machine onyx`, one, two or four R4400 at 150 MHz or R10000 at 195 MHz, 128 or 256 MB and
-  RealityEngine² graphics. IRIX 6.5.22 and 5.3 run to the desktop, with
-  keyboard, mouse, SCSI disk and CD-ROM and networking, 5.3 also with sound. OpenGL and IRIS GL programs draw through
-  the board, textures and multisampling included. See [The Onyx](#the-onyx).
-- **CPU:** the full R4000/R4400 and R4600 (MIPS III) and R5000 (MIPS IV)
-  integer and floating-point instruction sets, TLB, exceptions, 32/64-bit
-  addressing and cache tag operations, with or without a secondary cache.
-  IRIX 5.3 and 6.5 boot on the R4600 and the R5000.
-- **Speed:** hot code is translated to x86-64 or AArch64 machine code, and idle loops
-  are skipped exactly. On a modest host, IRIX runs at about one and a half
-  times the speed of a 175 MHz Indy, and an idle IRIX uses about 2% of one
-  host core.
+**Which IRIX?** Take 6.5.22, the last release for all these machines, unless you
+need 5.3 for old software. With 5.3, Solid IMPACT has textures only after SGI's
+patch 1332.
 
-See [Known limitations](#known-limitations) and the [Roadmap](#roadmap).
+- **Drawing on the PC's graphics card:** the 3D of the IMPACT boards and the
+  RealityEngine² is drawn with Vulkan where there is a suitable card, else by the
+  processor.
+- **Speed:** hot code is translated to the PC's machine code, and the machine's
+  clock keeps the PC's time. The emulated processors generally run faster
+  than the originals; `hinv` still shows the real clock.
+- **Sound** plays on the PC, and can be recorded from it. On the Onyx, IRIX 5.3
+  needs a driver [put in by hand](#the-onyx); 6.5.22 has none on its discs.
+- **Network:** NAT without any rights on the PC, or a TAP interface; port
+  forwarding; a [shared folder](#sharing-a-folder-with-the-guest) by NFS.
 
 ## Emulated hardware
 
-| Component | Model | State |
-|---|---|---|
-| CPU | MIPS R4000, R4400, R4600 or R5000 (PC or SC module), FPU, 48-entry TLB | complete |
-| CPU (IP28) | MIPS R10000 (MIPS IV, 64-entry TLB, primary and secondary caches) | working |
-| Memory controller | MC: memory configuration, GIO bus errors | working |
-| Peripheral controller | HPC3: SCSI, PBUS and Ethernet DMA | working |
-| Interrupts/timers | IOC2 / INT3 (Indy), INT2 and EXTIO (Indigo²), 8254 PIT | working |
-| Serial | Zilog 85C30 with the 85230's FIFOs (the IOC2's 85CX30, two ports): asynchronous mode, interrupts with acknowledge and under-service, loopback and echo | working |
-| Real-time clock/NVRAM | Dallas DS1386; on the Indigo², settings in the 93CS56 serial EEPROM | working, saved as it changes |
-| SCSI | WD33C93 with disk and CD-ROM targets (a second controller on the Indigo²) | working |
-| EISA (Indigo²) | the bus, with no cards fitted | working |
-| Graphics | Newport XL, 8 and 24 bits (REX3, VC2, XMAP9, CMAP, RAMDAC) | working |
-| Graphics | XZ and, on the Indigo², Elan and Extreme (GR2: the commands of the HQ2 and GE7s, not their microcode; RE3, VC1, XMAP5, Bt457) | working |
-| Graphics (Indigo²) | Solid, High and Maximum IMPACT with up to 4 MB texture memory (HQ3, one or two GE11s and RE4s, PP1, TE1, VC3, XMAP, CMAP, RAMDAC), 3D drawn by this computer's graphics card or the processor | complete |
-| Keyboard / mouse | 8042-compatible PS/2 | working |
-| Onyx | IP19 processor board with one, two or four R4400SC, or IP25 with R10000, MC3 memory board, IO4 board (EPC: serial ports, clock, NVRAM, Ethernet; S1 with WD33C95A SCSI), serial keyboard and mouse | working |
-| Graphics (Onyx) | RealityEngine² (its commands, not its microcode), drawn by this computer's graphics card or the processor | 2D and most of OpenGL |
-| Ethernet | Seeq 80C03 | working |
-| Audio | HAL2 | working (playback and recording) |
+| Part | Model |
+|---|---|
+| Processors | R4000, R4400, R4600 (MIPS III), R5000 (MIPS IV), R10000 (MIPS IV), with FPU, TLB and caches |
+| Indy, Indigo² boards | MC memory controller, HPC3, IOC2 (Indy) or INT2 with EXTIO (Indigo²), 8254 timers, EISA bus without cards (Indigo²), ECC memory (IP28) |
+| Newport XL | REX3, VC2, XMAP9, CMAP, RAMDAC |
+| XZ, Elan, Extreme | the commands of the HQ2 and GE7s (not their microcode), RE3, VC1, XMAP5, Bt457 |
+| Solid, High, Maximum IMPACT | HQ3, one or two GE11s and RE4s, PP1, TE1, VC3, XMAP, CMAP, RAMDAC, up to 4 MB of texture memory |
+| Onyx | IP19 (R4400) or IP25 (R10000) processor board, MC3 memory board, IO4 board with EPC and S1, RealityEngine² (its commands, not its microcode), serial keyboard and mouse, front panel display |
+| SCSI | WD33C93 or WD33C95A, with disk and CD-ROM drives |
+| Other | HAL2 sound, Seeq 80C03 Ethernet, Zilog 85C30 serial ports, PS/2 keyboard and mouse, DS1386 clock and settings memory (Indigo²: also the 93CS56) |
 
 ## Building
 
@@ -136,21 +111,23 @@ You need:
 - a **C++20 compiler**: GCC 12 or later, or Clang 15 or later;
 - **Qt 6** (6.4 or later, Widgets and OpenGLWidgets) for the window;
 - **SDL3** for sound and the window's key codes;
-- **Vulkan** (headers, loader and the `glslc` shader compiler; optional)
-  to draw the IMPACT and RealityEngine² 3D graphics on the graphics card
-- **libslirp** for user-mode networking (`--net user`). Without it only
-  `--net tap:NAME` is available.
+- **Vulkan** (headers, loader and the `glslc` shader compiler; optional) to
+  draw the 3D of IMPACT and RealityEngine² on the graphics card. Without it the
+  processor draws, which is too slow for many textured programs;
+- **libslirp** (optional) for `--net user`, on which shared folders, network
+  installation and port forwarding rest. Without it only `--net tap:NAME` is
+  available.
 
 On **Debian 13** or **Ubuntu 25.04 and later** (including 26.04 LTS):
 
 ```sh
-sudo apt install build-essential cmake ninja-build pkg-config libsdl3-dev libslirp-dev qt6-base-dev
+sudo apt install build-essential cmake ninja-build pkg-config libsdl3-dev libslirp-dev libvulkan-dev glslc qt6-base-dev
 ```
 
 On **Fedora**:
 
 ```sh
-sudo dnf install gcc-c++ cmake ninja-build pkgconf-pkg-config SDL3-devel libslirp-devel qt6-qtbase-devel
+sudo dnf install gcc-c++ cmake ninja-build pkgconf-pkg-config SDL3-devel libslirp-devel vulkan-loader-devel vulkan-headers glslc qt6-qtbase-devel
 ```
 
 Ubuntu 24.04 LTS and older releases do not package SDL3; build and install
@@ -162,7 +139,7 @@ Then configure and build (the first command makes the
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
-ctest --test-dir build      # unit tests
+ctest --test-dir build      # unit tests, some minutes
 ```
 
 `sudo cmake --install build` puts the program and its icon into the desktop's menu.
@@ -211,8 +188,9 @@ The machines and what each can be fitted with:
 | Onyx | one, two or four R4400SC with 1 MB of secondary cache 150, or R10000 195 | RealityEngine² |
 
 High and Maximum IMPACT come with 1 or 4 MB of texture memory, High IMPACT AA
-(a second geometry engine) with 1 MB; Solid IMPACT has none, and IRIX draws its
-textures on the processor. The same goes for the XL, XZ and Extreme boards. The
+(a second geometry engine) with 1 MB; Solid IMPACT has none, and neither have the XL, XZ,
+Elan and Extreme boards: there IRIX computes textures on the processor (on Solid
+IMPACT, 5.3 has textures only with patch 1332). The
 XZ has four geometry engines in the Indy and two in the Indigo², whose later XZ
 (hinv: GR3-Elan) has four; the Extreme has eight. The Indy and the teal Indigo²
 without graphics (sold as the Challenge S and Challenge M servers), and the Onyx
@@ -225,7 +203,7 @@ what that machine can be fitted with and whether its PROM is there):
 
 | Option | Meaning |
 |---|---|
-| `--machine indy\|indigo2\|indigo2-impact\|indigo2-r10000\|onyx` | the machine (default Indy): `indigo2` is the teal Indigo² (IP22), `indigo2-impact` the purple Indigo² IMPACT with an R4400 (IP22; needs the 5.3 PROM), `indigo2-r10000` the Indigo² IMPACT 10000 (IP28, with its own PROM), `onyx` the Onyx (IP19; see *The Onyx*). Combinations of machine, processor, clock, graphics and memory that SGI never sold are refused with the choices that would fit: see the table below |
+| `--machine indy\|indigo2\|indigo2-impact\|indigo2-r10000\|onyx` | the machine (default Indy): `indigo2` is the teal Indigo² (IP22), `indigo2-impact` the purple Indigo² IMPACT with an R4400 (IP22; needs the 5.3 PROM), `indigo2-r10000` the Indigo² IMPACT 10000 (IP28, with its own PROM), `onyx` the Onyx (IP19 or IP25; see *The Onyx*). Combinations of machine, processor, clock, graphics and memory that SGI never sold are refused with the choices that would fit: see the table above |
 | `--cpu MODEL[@MHZ]` | processor module, and the clock it runs at, e.g. `r4400sc@175` (default: the machine's usual module and clock). For the Onyx also how many: `2x`, `4x`, `4xr4400sc@150` |
 | `--ram MB` | memory size: 16, 32, 48, 64, 80, 96, 128, 144, 160, 192 or 256 (one or two banks of 16, 32, 64 or 128; default 64); on the Indigo² up to three banks (384); on the IP28 up to three banks of 64, 128, 256 or 512 (512 in two at most; 1024 in all); the Onyx has 128 (default) or 256 |
 | `--graphics xl8\|xl24\|xz\|elan\|extreme\|solid-impact\|high-impact\|high-impact-aa\|max-impact\|none` | the machine's own board is the default: the 24-bit Newport in the Indy and the teal Indigo², Maximum IMPACT with 4 MB of texture memory in the two IMPACT models. `high-impact-1mb` and `max-impact-1mb` have 1 MB of texture memory. The Onyx has `re2`. The Indy and the teal Indigo² also run with no board (the console is then on the first serial port). The 3D graphics of the IMPACT boards and of `re2` are drawn on this computer's graphics card (Vulkan 1.2), which textured programs need to run at full speed; a colour may differ by a step here and there from what the processor draws. `BOARD,cpu` leaves the drawing to the processor, which also draws where there is no suitable card |
@@ -380,7 +358,7 @@ the kernel.
 
 ### Sharing a folder with the guest
 
-`--share DIR` (in the Qt window: *Media*, *Shared Folder*, at any time)
+`--share DIR` (in the window: *Media > Shared Folder*, at any time)
 shares a folder of the host with the guest over its user-mode network, by an
 NFS version 3 server inside the emulator. It needs no service and no rights
 on the host, and only the guest can reach it. With the guest's network set
@@ -535,20 +513,18 @@ with performance layers on top that must give exactly the same results:
 
 ## Known limitations
 
-- Newport: CID checking (CLIPMODE's CIDMATCH) is not applied; IRIX clears
-  the CID planes to one code and clips windows with the screen masks. The
-  order of the antialiased-line weight table's entries is assumed (the
-  specification does not give it).
-- IRIX 5.3 and 6.5 are the systems it is made for and tested with; Linux has
-  not been tried. (Current Debian releases no longer include
-  Indy support: the Debian 10 MIPS CD carries Malta and Octeon kernels only.)
-- Maximum IMPACT on the R4400 Indigo²: the IP22 PROM has no IMPACT
-  console (IRIX still drives the board).
-- The JIT runs on x86-64 and AArch64; elsewhere the slower block cache and interpreter run everything.
-
-## Roadmap
-
-- Linux/mips
+- **Graphics speed:** only the Newport boards draw at the speed of the real ones.
+  XZ, Elan, Extreme, IMPACT and RealityEngine² draw as fast as the PC can.
+- **Newport:** windows are not checked by their CID planes (IRIX does not depend on
+  it), and the order of the weights for smooth lines is an assumption.
+- **Onyx:** always 60 Hz and at most 1280 x 1024; the fields of stereo formats
+  appear one below the other. Missing are the sound option's serial ports, the
+  parallel port and the hardware's error registers.
+- **Faults of IRIX** look like the emulator's: 5.3 and its patches 1332 and 1826
+  have several in OpenGL, IRIS GL and the X server that 6.5.22 does not have.
+- **Nothing was compared with a real machine:** the emulation follows SGI's
+  documents and what IRIX and its programs expect.
+- Other systems than IRIX have not been tried.
 
 ## Legal
 
