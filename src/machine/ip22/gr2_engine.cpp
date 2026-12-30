@@ -57,7 +57,7 @@ enum : u32 {
     k2dGlyph8 = 323, k2dGlyph64 = 326, k2dDmaWrite = 327, k2dLineMode = 328, k2dLineClip = 330, k2dMode = 331,
     k2dRop = 332, k2dCid = 336, k2dImageFormat = 337, k2dDmaRead = 338, k2dCopy = 340, k2dImage = 342,
     k2dImageSmall = 343, k2dReadImage = 344, k2dSegments = 345, k2dStippledSpans = 346, k2dStippledSpans32 = 347,
-    k2dStippleRect = 348, k2dMono8 = 349, k2dMono64 = 352, k2dPoints = 353, k2dDashes = 354, k2dSegmentsAlt = 356, k2dPolylineAlt = 357, k2dEnd = 490,
+    k2dStippleRect = 348, k2dMono8 = 349, k2dMono64 = 352, k2dPoints = 353, k2dDashes = 354, k2dLineSegAlt = 355, k2dSegmentsAlt = 356, k2dPolylineAlt = 357, k2dEnd = 490,
 };
 // Pixel rectangles the kernel sends or fetches by DMA for the GL.
 enum : u32 { kGlDmaRead = 0x0AC, kGlDmaWrite = 0x0B5, kGlDmaWriteZoom = 0x0B8 };
@@ -129,7 +129,7 @@ u32 Gr2Engine::arg_count(u32 cmd) {
         case k2dGlyph8: case k2dGlyph8 + 1: case k2dGlyph8 + 2: case k2dGlyph64: return 4 + (8u << (cmd - k2dGlyph8));
         case k2dStippleRect: case k2dStippleBox: case k2dStippleBoxOdd: case k2dTileRect: case k2dTileRectOdd: return 7;
         case k2dCopy: return 8;
-        case k2dSpans: case k2dPolyline: case k2dPolylineAlt: case k2dSegments: case k2dSegmentsAlt: case k2dLineSeg:
+        case k2dSpans: case k2dPolyline: case k2dPolylineAlt: case k2dSegments: case k2dSegmentsAlt: case k2dLineSeg: case k2dLineSegAlt:
         case k2dPoints: case k2dPointList: case k2dLineRun: case k2dDashes: case k2dRects:
         case k2dStippledSpans: case k2dStippledSpans32: return kStream;
         default: break;
@@ -275,7 +275,8 @@ void Gr2Engine::stream_word(u32 value) {
         case k2dSegments:  // with the last point
         case k2dSegmentsAlt:
         case k2dLineSeg:   // without
-            if (!pad && !(a[0] == kPadX && a[2] == kPadX)) line2d(s(a[0]), s(a[1]), s(a[2]), s(a[3]), cmd_ != k2dLineSeg);
+        case k2dLineSegAlt:
+            if (!pad && !(a[0] == kPadX && a[2] == kPadX)) line2d(s(a[0]), s(a[1]), s(a[2]), s(a[3]), cmd_ != k2dLineSeg && cmd_ != k2dLineSegAlt);
             break;
         default:  // polylines: joints once, the last point not at all
             if (pad) {
@@ -704,8 +705,8 @@ u32 Gr2Engine::read_value2d(u32 p) const {
         case 8: return aux;
         case 0xB: return s2_.aux_mask & 0xC ? aux >> 2 : aux & 3;
         case 2: {
-            const u32 v = p >> (s2_.flag & 8 ? 12 : 0);
-            return wide4(v) | wide4(v >> 4) << 8 | wide4(v >> 8) << 16;
+            const auto c = R::rgb444(p >> (s2_.flag & 8 ? 12 : 0));
+            return c[0] | c[1] << 8 | c[2] << 16;
         }
         default: return p & 0xFFFFFF;
     }
@@ -718,10 +719,7 @@ u32 Gr2Engine::decode(const Read& r, u32 p) const {
         case Decode::Overlay: return p >> 26 & 3;
         case Decode::Popup: return p >> 24 & 3;
         case Decode::Rgb24: return 0xFF000000u | (p & 0xFFFFFF);
-        case Decode::Rgb12: {
-            const u32 v = p >> (12 * r.bank);
-            return rgb({wide4(v), wide4(v >> 4), wide4(v >> 8)});
-        }
+        case Decode::Rgb12: return rgb(R::rgb444(p >> (12 * r.bank)));
         case Decode::Ci12: return (p >> (12 * r.bank)) & 0xFFF;
         case Decode::Ci8: return (p >> (8 * r.bank)) & 0xFF;
         case Decode::Rgb8: return rgb(R::rgb332((p >> (8 * r.bank)) & 0xFF));

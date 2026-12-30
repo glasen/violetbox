@@ -145,10 +145,12 @@ public:
     virtual void ge_bracket(bool enter, const GeDraw* d) = 0;
     virtual void ge_rss_write(u32 reg, u32 value) = 0;
     // glReadPixels: arm a read of the block (window coordinates) from the
-    // colour buffer at `drb` (the read field picking a pair's half), or
+    // colour buffer at `drb` (read `field`: 1 a pair's second half, 4 the overlay), or
     // the depth / stencil buffer; the host's DMA or PIO reads follow.
-    virtual void ge_read_pixels(const GeDraw& d, u32 block_start, u32 block_end, u32 xfrmode, bool pio, u32 drb, bool b_half,
+    virtual void ge_read_pixels(const GeDraw& d, u32 block_start, u32 block_end, u32 xfrmode, bool pio, u32 drb, u32 field,
                                 unsigned zst) = 0;
+    // The block armed so, for the GE itself: its rows in whole words.
+    virtual std::vector<u32> ge_read_words() = 0;
     // A clear of the window cut to the scissor box: colour buffer (`colour`
     // as 8-8-8-8 or an index, through d's plane masks), or depth / stencil.
     virtual void ge_clear_colour(const GeDraw& d, u32 colour) = 0;
@@ -269,9 +271,9 @@ public:
         // buffers
         u32 ci = 0;                 // colour-index context
         u32 pixel_format = 0;       // INIT_FORMAT_VALUES (PP1 bits 13, 10:8) | kFormatSent
-        u32 draw_bits = 1, draw_bits_swapped = 1, draw_words = 0, buffer_count = 0;
+        u32 draw_bits = 1, draw_bits_swapped = 1, buffer_count = 0;
         u32 swapped = 0, banks_known = 0;
-        u32 read_back = 0;
+        u32 read_bits = 0, read_bits_swapped = 0;
         // raster position
         std::array<float, 3> raster{};
         std::array<float, 4> raster_colour{1, 1, 1, 1}, raster_tex{0, 0, 0, 1};
@@ -304,7 +306,7 @@ public:
         // Pixel operations: the GE's pixel pipeline memory (PIXEL_STATE and
         // INIT_PIXEL_STATE_ERAM writes; the program at 0x13B), the pixel
         // zoom's inverse (0x192), the image rectangle (0xDA8: x0, y0, x1,
-        // y1 relative to the raster position, transfer size), the raster
+        // y1, transfer size, 1 = from the raster position), the raster
         // engine's transfer mode and factor and the pixel block as the
         // register lists last gave them, and a SEND_PIXELS header waiting
         // for its rows.
@@ -323,6 +325,7 @@ public:
         u32 pixel_in_window = 0;  // positions count from the window's corner, not from the raster position
         std::array<u32, 8> send_pixels{};
         u32 send_pixels_pending = 0;
+        u32 image_rect53 = 0;  // IRIX 5.3: the rectangle of the image to come is known
         // A kernel TRAM restore (0xD8): the texel words still to come.
         u32 tram_restore_words = 0;
         // GE memory words set by SET_DATA (0xB00-0xBFF)
@@ -333,6 +336,7 @@ public:
         // Selection (glRenderMode): on, the name stack, and the hit since the
         // names last changed.
         u32 select = 0, name_count = 0, hit = 0;
+        u32 feedback = 0;       // glFeedbackBuffer's type while in feedback (0: not)
         float hit_near = 1, hit_far = 0;
         std::array<u32, 64> names{};
         // Evaluators: the curve maps (0) and surface maps (1), each for the
@@ -371,8 +375,8 @@ public:
     bool token(u32 cmd, const u32* d, unsigned n);
     // The word a state readback (0xA1 / 0xA2) returns for GE address `addr`.
     std::optional<u32> state_word(u32 addr);
-    // A word of the selection buffer.
-    u32 select_word(u32 i) const { return i < select_.size() ? select_[i] : 0; }
+    // A word of what selection or feedback gave.
+    u32 result_word(u32 i) const { return i < result_.size() ? result_[i] : 0; }
 
     // Pixel data the GE takes (glBitmap rows): whether it waits for some,
     // and how many words before it can draw.
@@ -381,11 +385,18 @@ public:
     u32 tex_base() const { return s_.tex_base; }
     bool wants_image() const { return s_.send_pixels_pending != 0; }
     unsigned pixel_words_needed() const;
+    // Words a row of the image it waits for.
+    unsigned image_row_words() const { return wants_image() ? s_.send_pixels[0] + s_.send_pixels[1] : 0; }
     void pixel_data(const u32* words, unsigned n);
     // Pixel data for the command before it: a pixel state block, a colour
     // table, or a raster register list ((register, value) pairs, or
     // (register, value, shadow address) triples).
     void pixel_state_block(const u32* d, unsigned n);
+    // The kernel has started its microcode, whose fourth line jumps to
+    // `entry`: that tells whose it is. IRIX 5.3's keeps its state elsewhere
+    // than 6.5's and takes images in another form; patch 1332's keeps most of
+    // its state a word above 5.3's.
+    void microcode(u32 entry);
     void colour_table(const u32* d, unsigned n);
     void rss_list(const u32* d, unsigned n, unsigned group);
     // A context switch away: a pixel operation's registers go back.
@@ -433,6 +444,7 @@ private:
     void colour_material();
     void hit(const GeVertex* w, unsigned n);
     void end_hit();
+    void feedback(u32 token, const GeVertex* w, unsigned n);
     void map_header(unsigned dims, const u32* d);
     void eval_vertex(unsigned dims, float u, float v);
     void curve_mesh(u32 mode, u32 first, u32 count);
@@ -452,7 +464,7 @@ private:
 
     // The draw state for what follows.
     const GeDraw& draw();
-    std::optional<u32> draw_mask() const;
+    u32 draw_mask() const;
     u32 draw_pointers() const;
     u32 pp1_base() const;
     bool rgb12_pair() const;
@@ -475,6 +487,7 @@ private:
     void bitmap_rows(const u32* words, unsigned n);
     void draw_pixels(const u32* words, unsigned n, bool seen);
     void get_pixels(bool pio);
+    void read_block(u32 start, u32 end, bool pio);
     bool pipeline(const std::vector<u8>& bytes, unsigned out_w, unsigned out_h, unsigned sent_rows, unsigned sent_stride,
                   unsigned out_comps, std::vector<std::vector<double>>& rows);
     u32 pix_read(u32 addr) const;
@@ -482,6 +495,7 @@ private:
     bool pix_loaded(u32 addr) const;
 
     ImpactRaster& raster_;
+    const struct ImpactMicrocode* ucode_;
     State s_;
     // vertex()'s and polygon()'s working space, too large to set up anew
     // for every vertex.
@@ -506,9 +520,9 @@ private:
     // Selection's result, a record a hit: its number, how many names, the
     // nearest and farthest depth, the names. The board has two geometry
     // engines, whose results libGLcore merges by number: all is in the first.
-    static constexpr unsigned kSelectWords = 0x800;
-    std::vector<u32> select_;
-    u32 select_engine_ = 0, select_hits_ = 0;
+    static constexpr unsigned kResultWords = 0x800;
+    std::vector<u32> result_;
+    u32 result_engine_ = 0, select_hits_ = 0;
     // The colour tables (glPixelMap, INIT_COLOR_TABLE): the board's, not a
     // context's; libGLcore sends them before each operation using them.
     std::vector<u32> lut_ = std::vector<u32>(0x1000);

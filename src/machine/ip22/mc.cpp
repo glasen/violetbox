@@ -83,6 +83,8 @@ Mc::Mc(Bus& bus, Scheduler& scheduler, u8* ram, u64 ram_size, double cpu_hz, dou
               schedule_dog();
           }
       }) {
+    bus_.map_device(kGioExp0, kGioExp0Size, &empty_slot0_);
+    bus_.map_device(kGioExp1, kGioExp1Size, &empty_slot1_);
     bus_.add_host_region(ram, ram_size);  // however the banks get mapped, it is one memory
     std::fill(cpu_eeprom_.words().begin(), cpu_eeprom_.words().end(), u16{0});
     // Split installed memory into decodable banks, largest first.

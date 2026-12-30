@@ -258,9 +258,9 @@ u32 Gr2Raster::pack(u32 rgb, int x, int y) const {
             u32 v = 0;
             if (reg_[kEnabDith]) {
                 const auto& d = kDithered[kBayer[x & 3][y & 3]];
-                v = u32{d[rgb & 0xFF]} | u32{d[(rgb >> 8) & 0xFF]} << 4 | u32{d[(rgb >> 16) & 0xFF]} << 8;
+                v = u32{d[rgb & 0xFF]} << 4 | u32{d[(rgb >> 8) & 0xFF]} | u32{d[(rgb >> 16) & 0xFF]} << 8;
             } else {
-                v = ((rgb >> 4) & 0xF) | ((rgb >> 8) & 0xF0) | ((rgb >> 12) & 0xF00);
+                v = (rgb & 0xF0) | ((rgb >> 12) & 0xF) | ((rgb >> 12) & 0xF00);
             }
             return v | v << 12;
         }
@@ -287,10 +287,7 @@ std::array<u32, 3> Gr2Raster::rgb332(u32 v) {
 std::array<u32, 3> Gr2Raster::dst_rgb(u32 p) const {
     const u32 planes = reg_[kPixMask];
     switch (format_) {
-        case kRgb12: {
-            const u32 v = planes & 0xFFF ? p : p >> 12;
-            return {(v & 0xF) * 17, ((v >> 4) & 0xF) * 17, ((v >> 8) & 0xF) * 17};
-        }
+        case kRgb12: return rgb444(planes & 0xFFF ? p : p >> 12);
         case kRgb8: return rgb332(planes & 0xFF ? p & 0xFF : (p >> 8) & 0xFF);
         case kRgb4: return rgb121(planes & 0xF ? p & 0xF : (p >> 4) & 0xF);
         default: return {p & 0xFF, (p >> 8) & 0xFF, (p >> 16) & 0xFF};
@@ -432,7 +429,7 @@ void Gr2Raster::plain_span() {
         u32 c;
         if (kDithered) {
             const u8* const t = dither[x & 3];
-            c = u32{t[channel(r)]} | u32{t[channel(g)]} << 4 | u32{t[channel(b)]} << 8;
+            c = u32{t[channel(r)]} << 4 | u32{t[channel(g)]} | u32{t[channel(b)]} << 8;
             c |= c << 12;
         } else {
             c = channel(r) | channel(g) << 8 | channel(b) << 16;

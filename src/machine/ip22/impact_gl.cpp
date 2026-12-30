@@ -937,19 +937,32 @@ void Impact::ge_bracket(bool enter, const GeDraw* d) {
 }
 
 // glReadPixels: a read block (DMA or PIO) over the pixel block in the
-// buffer the GE names; the host's transfer reads it out.
-void Impact::ge_read_pixels(const GeDraw& d, u32 block_start, u32 block_end, u32 xfrmode, bool pio, u32 drb, bool b_half,
+// buffer the GE names (the read field of PP1FILLMODE); the host's transfer
+// reads it out.
+void Impact::ge_read_pixels(const GeDraw& d, u32 block_start, u32 block_end, u32 xfrmode, bool pio, u32 drb, u32 field,
                             unsigned zst) {
     settle_pixels();
     (void)d;
     rss_[kDrbPointers] = drb;
-    rss_[kPp1FillMode] = (rss_[kPp1FillMode] & ~(0x1Fu << 21)) | (b_half ? 1u << 21 : 0);
+    rss_[kPp1FillMode] = (rss_[kPp1FillMode] & ~(0x1Fu << 21)) | field << 21;
     rss_[kXfrMode] = xfrmode;
     rss_[kFillMode] = pio ? 2u << 22 : 4u << 22;
     rss_[kBlockStart] = block_start;
     rss_[kBlockEnd] = block_end;
     gl_read_zst_ = zst;
     block();
+}
+
+std::vector<u32> Impact::ge_read_words() {
+    std::vector<u32> out;
+    xfer_.width = static_cast<unsigned>(std::abs(xfer_.x1 - xfer_.x0) + 1);  // (the host's transfer size is of its own transfers)
+    while (xfer_.armed && xfer_.line < xfer_.lines) {
+        std::vector<u8> l = transfer_line_out();
+        l.resize((l.size() + 3) / 4 * 4);
+        for (std::size_t i = 0; i < l.size(); i += 4) out.push_back(u32{l[i]} << 24 | u32{l[i + 1]} << 16 | u32{l[i + 2]} << 8 | l[i + 3]);
+    }
+    xfer_ = {};
+    return out;
 }
 
 // A texture readback: its rows go to the host's DMA reads.

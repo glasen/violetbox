@@ -17,3 +17,10 @@ disks/
 *.qcow2
 *.nvram
 *.orig
+# The programs built from tests/irix, and Python's leftovers
+/tests/irix/gltest/xtest
+/tests/irix/gltest/gltest
+/tests/irix/gltest/gltest53
+/tests/irix/gltest/igltest
+/tests/irix/gltest/igltest53
+__pycache__/

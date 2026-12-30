@@ -11,18 +11,21 @@
 #include "core/log.h"
 #include "core/worker_pool.h"
 #include "machine/ip22/line_direction.h"
+#include "machine/ip22/plane_order.h"
 
 namespace sg::ip22 {
 
 namespace {
 
-// Window offsets
-constexpr u32 kWindow = 0x100000;
+// Window offsets. The board decodes 1 MB of its slot's 4 and repeats in the
+// rest: IRIX 5.3 maps it for its X server from the second megabyte.
+constexpr u32 kWindowMask = 0xFFFFF;
 constexpr u32 kUcode = 0x40000, kUcodeWords = 6144;
 constexpr u32 kPriv = 0x50000, kPrivSize = 0x10000;
 constexpr u32 kDcb = 0x60000, kDcbTiming = 0x68000, kDcbEnd = 0x70000;
 constexpr u32 kUser = 0x70000, kUserEnd = 0x7C000;
 constexpr u32 kRss = 0x7C000, kRssExec = 0x7D000, kRssEnd = 0x7E000;
+constexpr u32 kCommands = 0x80000;
 
 // HQ3 privileged registers (offsets from 0x50000)
 constexpr u32 kHqFlagSet = 0x08, kHqFlagClear = 0x0C, kHqFlagEnSet = 0x10, kHqFlagEnClear = 0x14;
@@ -231,7 +234,7 @@ bool Impact::read(u32 offset, unsigned size, u64& value) {
         return true;
     }
     value = 0;
-    if (offset >= kWindow) return true;
+    offset &= kWindowMask;
     if (!beside_ges(offset)) fifo_->drain();
     if (offset < 4) {
         value = size == 4 ? kGioId : (kGioId >> (8 * (4 - size - (offset & 3)))) & ((1u << (8 * size)) - 1);
@@ -291,6 +294,7 @@ bool Impact::write(u32 offset, unsigned size, u64 value) {
     // The command port (kUFifo0, kUFifo1, kUFifoGl0, kUFifoGl1) takes nearly
     // all of what a GL program writes.
     take_tail();
+    offset &= kWindowMask;
     if (SG_LIKELY((offset & ~0x4004u) == kUser + kUFifo0)) {
         if (size == 8 && !(offset & 4)) {
             user_word(static_cast<u32>(value >> 32));
@@ -304,15 +308,37 @@ bool Impact::write(u32 offset, unsigned size, u64 value) {
             return true;
         }
     }
+    if (offset >= kCommands && size >= 4) {
+        // The same port, but the address of a command's first store names it
+        // (IRIX 5.3's GL library; 6.5's writes the command words themselves):
+        // its number in 18:12 and 3, the conversion flags in 11:9 (as a
+        // command word's 28:26), 16-bit components in 7, and in 6:4 how many
+        // come: 3, 2 or 1 from 1 and from 5, 4 for 4. A command without any
+        // is stored with a word that says nothing.
+        const FifoPort& p = user_port_;
+        if (!p.in_command && !p.pixel_words && !ctx_words_) {
+            const u32 number = (offset >> 11 & 0xFE) | (offset >> 3 & 1), form = offset >> 4 & 7;
+            const u32 bytes = form ? (4 - (form & 3)) * (offset & 0x80 ? 2 : 4) : 0;
+            const u32 conversion = (offset >> 9 & 7) << 3 | (offset & 0x80 ? 2 : 0);
+            user_word(conversion << 23 | number << 8 | bytes);
+            if (!bytes) {
+                offer_tail();
+                return true;
+            }
+        }
+        if (size == 8) user_word(static_cast<u32>(value >> 32));
+        user_word(static_cast<u32>(value));
+        offer_tail();
+        return true;
+    }
     return write_other(offset, size, value);
 }
 
 const StorePort* Impact::store_port(u32 offset) const {
-    return (offset & ~0x4000u) == kUser ? &port_ : nullptr;
+    return (offset & kWindowMask & ~0x4000u) == kUser ? &port_ : nullptr;
 }
 
 bool Impact::write_other(u32 offset, unsigned size, u64 value) {
-    if (offset >= kWindow) return true;
     if (!beside_ges(offset)) fifo_->drain();
     if (offset >= kDcb && offset < kDcbEnd && !(size == 8 && offset >= kDcbTiming)) {
         dcb_write(offset - kDcb, size, value);
@@ -531,6 +557,7 @@ void Impact::ge_diag_write(unsigned ge, bool address_port, u32 value) {
         // and 0x18, then starts the engine: kept as written.
         g.control[g.addr - kGeExecControl] = value;
         if (g.addr == kGeExecControl && (value & 1)) {
+            gl_.microcode(g.ucode[3][0] & 0xFFFF);
             ge_answer_ = {0, 1};
             flags_ |= kFlagGeData;
         }
@@ -805,8 +832,8 @@ void Impact::ge_command(FifoPort& port, u32 cmd, const u32* data, unsigned words
             return;
         case 0x0A1:  // SPIN_AND_RETURN
         case 0x0A2:  // __MGR_RETURN_MODE: the state word at a GE address (glGet*, glIsEnabled, glFinish)
-            if (words >= 3 && data[1] == 0xFFFFFFFF) {  // __MGR_RETURN_MODE of a word of the selection's result
-                ge_answer_ = {0, gl_.select_word(w0)};
+            if (words >= 3 && data[1] == 0xFFFFFFFF) {  // __MGR_RETURN_MODE of a word of selection's or feedback's result
+                ge_answer_ = {0, gl_.result_word(w0)};
                 flags_ |= kFlagGeData;
                 update_irqs();
                 return;
@@ -1360,7 +1387,8 @@ void Impact::point() {
 }
 
 // Bresenham between the integer end points (the last left out when FILLMODE
-// bit 10 asks), with the 32-bit line stipple when bit 5 is set. Halfway between
+// bit 10 asks), with the line stipple when bit 5 is set: its upper
+// bits, 17 and LSMODE's (19:16) more, repeat. Halfway between
 // two pixels it steps aside in four of the eight directions (as the X server of
 // IRIX 6.5 expects; CONFIG bit 4 would change that, but is never set).
 void Impact::xline() {
@@ -1371,13 +1399,14 @@ void Impact::xline() {
     const int sx = x1 >= x0 ? 1 : -1, sy = y1 >= y0 ? 1 : -1;
     const bool skip_last = fm & (1u << 10), stipple = fm & 0x20, opaque = fm & 0x40;
     const u32 colour = draw_colour(), background = background_colour(), pattern = rss_[kLsPat];
+    const int length = static_cast<int>((rss_[kLsMode] >> 16) & 0xF) + 17;
     const bool flat = adx > ady;
     const int major = std::max(adx, ady), minor = std::min(adx, ady);
     int d = 2 * minor - major - (0xE1 >> line_direction(sx < 0, sy < 0, flat) & 1 ? 0 : 1);
     for (int k = 0;; ++k) {
         const bool last = k == major;
         if (last && skip_last) break;
-        if (!stipple || ((pattern >> (31 - (k & 31))) & 1)) plot(x0, y0, colour);
+        if (!stipple || ((pattern >> (31 - k % length)) & 1)) plot(x0, y0, colour);
         else if (opaque) plot(x0, y0, background);
         if (last) break;
         const bool aside = d >= 0;
@@ -1395,8 +1424,9 @@ void Impact::xline() {
 // engine. XFRMODE gives the host format: component type (3:0), pixel
 // format (7:4: 0 colour index, 7 RGB, 8 RGBA, 3-6 one component), the
 // first pixel's byte offset in its doubleword (10:8), padding after each
-// line (17:14), PIO reads in DMA order (18) and RGBorder (22: RGBA red
-// first rather than ABGR). XFRSIZE's low half is the pixels per line.
+// line (17:14) and RGBorder (22: RGBA red first rather than ABGR). IRIX 6.5's
+// X server sets bit 18 for its reads, 5.3's does not: the bytes are the same.
+// XFRSIZE's low half is the pixels per line.
 
 namespace {
 
@@ -1631,16 +1661,7 @@ u32 Impact::pio_read_hi() {
     if (!x.armed || !x.read || !x.pio) return 0;
     while (x.out.size() - x.out_pos < 8 && x.line < x.lines) {
         const unsigned begin = x.begin;
-        std::vector<u8> line = transfer_line_out();
-        // RGB(A) PIO reads come in the reverse of the DMA component order unless bit 18 asks for DMA order.
-        const u32 mode = rss_[kXfrMode];
-        const unsigned f = (mode >> 4) & 15;
-        if ((f == 7 || f == 8) && !(mode & (1u << 18))) {
-            const unsigned per = static_cast<unsigned>(format_comps(f, mode & (1u << 22)).size()), n = x.bpp / std::max(1u, per);
-            for (std::size_t p = 0; p + x.bpp <= line.size(); p += x.bpp)
-                for (unsigned c = 0; c < per / 2; ++c)
-                    for (unsigned b = 0; b < n; ++b) std::swap(line[p + c * n + b], line[p + (per - 1 - c) * n + b]);
-        }
+        const std::vector<u8> line = transfer_line_out();
         x.out.insert(x.out.end(), begin, 0);
         x.out.insert(x.out.end(), line.begin(), line.end());
         while ((x.out.size() - x.out_pos) % 8) x.out.push_back(0);
@@ -1787,21 +1808,22 @@ void Impact::dma_run(u32 word) {
                 for (std::size_t k = 0; k + 3 < bytes.size(); k += 4) eram_in_->push_back(be_value(&bytes[k], 4));
                 continue;
             }
-            if (te_load_) {  // texels for the texture loader
-                format_bytes(bytes);
-                te_load_bytes(bytes);
-                continue;
-            }
-            if (gl_.wants_pixel_data()) {  // an image for the GE (glDrawPixels by DMA)
+            if (gl_.wants_pixel_data()) {  // an image for the GE (glDrawPixels by DMA), whatever the raster side is set to
                 format_bytes(bytes);
                 // Each line fills whole words: a row of three-byte pixels
-                // may end within one.
-                const std::vector<u32> words = be_words(bytes);
+                // may end within one, and the GE may take more for a row.
+                std::vector<u32> words = be_words(bytes);
+                words.resize(std::max<std::size_t>(words.size(), gl_.image_row_words()));
                 gl_pixels_.insert(gl_pixels_.end(), words.begin(), words.end());
                 if (gl_pixels_.size() >= gl_.pixel_words_needed()) {
                     gl_.pixel_data(gl_pixels_.data(), static_cast<unsigned>(gl_pixels_.size()));
                     gl_pixels_.clear();
                 }
+                continue;
+            }
+            if (te_load_) {  // texels for the texture loader
+                format_bytes(bytes);
+                te_load_bytes(bytes);
                 continue;
             }
             format_bytes(bytes);
@@ -1911,7 +1933,10 @@ void Impact::store_overlay(const PixelTarget& t, int fx, int fy, u32 value) {
 }
 
 Impact::PixelTarget Impact::rss_target() const {
-    return {rss_[kPp1FillMode], rss_[kDrbPointers], rss_[kMaskLsbsA], rss_[kMaskLsbsB], rss_[kMaskMsbs]};
+    const u32 fill = rss_[kPp1FillMode], a = rss_[kMaskLsbsA], b = rss_[kMaskLsbsB];
+    const u32 type = (fill >> 8) & 7, part = type == 0 ? 4 : type == 2 ? 8 : 0;  // RGB of 12 bits, of 24, others
+    auto bits = [part](u32 planes) { return part ? pixel_bits_of_planes(planes, part, part, part) : planes; };
+    return {fill, rss_[kDrbPointers], bits(a), bits(b), rss_[kMaskMsbs]};
 }
 
 void Impact::store_pixel(int fx, int fy, u32 colour) {

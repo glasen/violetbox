@@ -154,6 +154,27 @@ private:
     // A bank that is configured valid but has no SIMMs fitted: the MC still
     // decodes it, so accesses complete (reads see an undriven bus, here zero)
     // instead of raising bus errors. The PROM sizes memory this way.
+    // An expansion slot with no card. In pipelined mode (set per slot in
+    // GIO64_ARB) nothing has to acknowledge an access: a read does not fault
+    // but returns its width in bytes, as in the graphics slot, which is always
+    // pipelined. Otherwise the access times out. Kernels that switch the slots
+    // to pipelined mode may read them early, without expecting a fault.
+    class EmptySlot final : public Device {
+    public:
+        EmptySlot(const Mc& mc, u32 pipelined_bit) : mc_(mc), pipelined_bit_(pipelined_bit) {}
+        const char* name() const override { return "empty-gio-slot"; }
+        bool read(u32, unsigned size, u64& value) override {
+            value = size;
+            return pipelined();
+        }
+        bool write(u32, unsigned, u64) override { return pipelined(); }
+
+    private:
+        bool pipelined() const { return (mc_.regs_.at(kGio64Arb) & pipelined_bit_) != 0; }
+        const Mc& mc_;
+        const u32 pipelined_bit_;
+    };
+
     class EmptyBank final : public Device {
     public:
         const char* name() const override { return "empty-simm-bank"; }
@@ -167,6 +188,7 @@ private:
     Bus& bus_;
     Scheduler& scheduler_;
     EmptyBank empty_bank_;
+    EmptySlot empty_slot0_{*this, 1u << 14}, empty_slot1_{*this, 1u << 15};
     Eeprom93Cxx cpu_eeprom_;
     bool eisa_;
     bool large_banks_;

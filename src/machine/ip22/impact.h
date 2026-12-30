@@ -14,6 +14,7 @@
 //   0x68000-0x6803F   DCB per-device timing registers
 //   0x70000-0x7BFFF   HQ3 user registers: status, flags, command FIFO port
 //   0x7C000-0x7CFFF   raster (RSS) registers; at +0x1000 a write also executes
+//   0x80000-0xFFFFF   the user's command FIFO port again, the address naming the command
 //
 // Drawing arrives as command FIFO words: commands from 0x1000 up write
 // raster registers (0x400 = execute after the write); lower ones go to the
@@ -241,8 +242,9 @@ private:
     u32 ge_host_pixel(const u8* p, u32 xfrmode) const override { return host_to_pixel(p, xfrmode); }
     void ge_bracket(bool enter, const GeDraw* d) override;
     void ge_rss_write(u32 reg, u32 value) override { rss_write(reg, value, false); }
-    void ge_read_pixels(const GeDraw& d, u32 block_start, u32 block_end, u32 xfrmode, bool pio, u32 drb, bool b_half,
+    void ge_read_pixels(const GeDraw& d, u32 block_start, u32 block_end, u32 xfrmode, bool pio, u32 drb, u32 field,
                         unsigned zst) override;
+    std::vector<u32> ge_read_words() override;
     void ge_clear_colour(const GeDraw& d, u32 colour) override;
     void ge_clear_zst(const GeDraw& d, bool depth, u32 value, u32 mask) override;
     void ge_read_data(const u32* words, unsigned n) override;
@@ -526,7 +528,7 @@ private:
     static constexpr u32 kIr = 0x013, kXlineStart = 0x040, kXlineEnd = 0x041, kIrAlias = 0x045;
     static constexpr u32 kBlockStart = 0x046, kBlockEnd = 0x047, kPackedColor = 0x05B, kRed = 0x05C;
     static constexpr u32 kCharH = 0x070, kCharL = 0x071, kFillMode = 0x110, kConfig = 0x112, kXyWin = 0x115;
-    static constexpr u32 kBkgrdRg = 0x140, kBkgrdBa = 0x141, kWinMode = 0x14F, kLsPat = 0x15A, kStatus = 0x15E;
+    static constexpr u32 kBkgrdRg = 0x140, kBkgrdBa = 0x141, kWinMode = 0x14F, kLsPat = 0x15A, kLsMode = 0x15B, kStatus = 0x15E;
     static constexpr u32 kPp1FillMode = 0x161, kMaskMsbs = 0x162, kMaskLsbsA = 0x163, kMaskLsbsB = 0x164;
     static constexpr u32 kScrMask1X = 0x147, kPp1WinMode = 0x17B;
     static constexpr u32 kXfrControl = 0x102, kXfrSize = 0x153, kXfrMode = 0x159;

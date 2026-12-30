@@ -374,7 +374,7 @@ TEST(gr2_curves) {
     CHECK_EQ(t.px(102, 20) | t.px(102, 19), 0u);
 }
 
-// X's drawing, as its server on the Elan (and with command 356 on the Extreme) sends it; y counts from the top.
+// X's drawing, as its server on the Elan (and with commands 355 to 357 on the Extreme) sends it; y counts from the top.
 TEST(gr2_x_lines_dashes_points_and_images) {
     Rig t;
     const auto begin = [&](u32 mode, u32 colour, u32 op) {
@@ -389,6 +389,13 @@ TEST(gr2_x_lines_dashes_points_and_images) {
     CHECK_EQ(at(110, 100), 0xFFu);
     CHECK_EQ(at(100, 106), 0xFFu);
     CHECK_EQ(at(111, 100), 0x202020u);
+    for (const u32 cmd : {301u, 355u}) {  // lines without their last points
+        const u32 y = cmd == 301 ? 114 : 116;
+        t.cmd(cmd, 0u), t.data({130, y, 135, y, 135, y, 140, y, 1280, 1024, 1280, 1024}), t.cmd(490, 0u);
+        CHECK_EQ(at(130, y), 0xFFu);
+        CHECK_EQ(at(139, y), 0xFFu);
+        CHECK_EQ(at(140, y), 0x202020u);
+    }
     t.cmd(303, 0u), t.data({120, 120, 122, 121, 1280, 1024}), t.cmd(490, 0u);
     CHECK_EQ(at(120, 120), 0xFFu);
     CHECK_EQ(at(122, 121), 0xFFu);
