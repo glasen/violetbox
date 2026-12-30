@@ -37,6 +37,10 @@ constexpr std::array<u16, 110> kPcCodes = {
 }  // namespace
 
 void Machine::use_builtin_prom() {
+    // The IO4 board's flash holds no PROM, only a version number, 4.21: IRIX 6.5.22 brings
+    // that one, and its installation then finds the board up to date.
+    config_.io4_flash.assign(0x18, 0xFF);
+    std::ranges::copy(std::array<u8, 4>{0, 0, 421 >> 8, 421 & 0xFF}, config_.io4_flash.begin() + 0x14);
     const bool r10000 = board_ == Board::IP25;
     using Setting = firmware::Arcs::Setting;
     firmware::Arcs::Host h;
