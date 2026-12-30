@@ -221,7 +221,7 @@ struct Board {
         send(0x002, {f(x1), f(y2), f(z)});
         send(0x007, {0});
     }
-    void send(u32 cmd, std::initializer_list<u32> words) {
+    void send(u32 cmd, const std::vector<u32>& words) {
         u32 at = cmd << 5;
         for (const u32 w : words) venice.fifo_write(at, w), at = 0;
         venice.fifo_write(0xFF << 5, 0);
@@ -317,6 +317,48 @@ TEST(ip19_venice_raster_boards) {
     CHECK_EQ(terminated & 15, 15u);
 }
 
+// Loads a video format into the display board as the driver does: three kinds of line (blank, picture, the last of the
+// picture), each with its signals at places five pixels wide, then how many of which kind follow each other.
+static void video_format(Board& b, u32 from, u32 width, u32 height) {
+    const auto reg = [&b](u32 at, u32 v) { b.venice.window_write(0x858800 + 8 * at, 4, v); };
+    for (u32 kind = 0; kind < 3; ++kind)
+        for (u32 place = 0; place < 512; ++place) {
+            reg(0, 1), reg(1, place & 255), reg(0, 0x41), reg(1, kind << 1 | place >> 8);
+            for (const u32 signal : {0x00u, 0x30u, 0x31u}) {
+                const u32 at = signal == 0 ? 0 : signal == 0x30 ? from / 5 : (from + width) / 5;
+                reg(6, signal), reg(7, (kind || !signal) && place == at);
+            }
+        }
+    reg(0, 1);
+    u32 step = 0;
+    const auto lines = [&](u32 kind, u32 n) { reg(1, step++), reg(2, kind), reg(5, n); };
+    lines(0, 40);
+    for (u32 left = height - 1; left; left -= std::min(left, 255u)) lines(1, std::min(left, 255u));
+    lines(2, 1);
+    while (step < 64) lines(0, 0);
+    reg(0, 0x30);
+}
+
+// The monitor shows as much of the raster memory as the format says, from the upper left corner.
+TEST(ip19_venice_video_format) {
+    Board b;
+    b.context(3, 0);
+    b.send(0x19D, {90, 200, 103, 201});
+    const auto shows = [&b](unsigned w, unsigned h) {
+        std::vector<u32> out;
+        unsigned width = 0, height = 0;
+        b.venice.raster().render_full(out, width, height);
+        return width == w && height == h && out.size() == std::size_t{w} * h && out[200 * w + 99] == 0 && out[200 * w + 100] != 0;
+    };
+    CHECK(shows(1280, 1024));
+    video_format(b, 120, 800, 600);
+    CHECK(shows(800, 600));
+    video_format(b, 300, 1280, 1024);
+    CHECK(shows(1280, 1024));
+    video_format(b, 300, 1600, 1200);  // more than there is
+    CHECK(shows(1280, 1024));
+}
+
 // IRIX loads a cursor's shape once and afterwards only names it in the display board's list.
 TEST(ip19_venice_cursor) {
     Board b;
@@ -334,6 +376,7 @@ TEST(ip19_venice_cursor) {
         b.venice.raster().compose(out);
         return Pixels(out.begin() + 5 * 1280 + 300, out.begin() + 5 * 1280 + 304);
     };
+    video_format(b, 300, 1280, 1024);
     reg(0x1138, 0x76), reg(0x1140, 2), reg(0x1148, 5), reg(0x1150, 0);  // 330 + 300, 5
     reg(0x1188, 0x0000FF), reg(0x1190, 0x00FF00), reg(0x1198, 0x800000);
     shape(3, {0x60A00000, 0, 0, 0});  // the background, the foreground, both, nothing
@@ -383,6 +426,15 @@ TEST(ip19_venice_boxes_and_clipping) {
     CHECK(b.row(118, 210, 6) == Pixels({0, 5, 0, 5, 0, 0}));
 }
 
+TEST(ip19_venice_eight_points) {
+    Board b;
+    b.context(3, 0);
+    std::vector<u32> points;
+    for (u32 i = 0; i < 8; ++i) points.push_back((10 + 2 * i) << 16 | 10);  // in the window
+    b.send(0x0A2, points);
+    CHECK(b.row(109, 210, 17) == Pixels({0, 5, 0, 5, 0, 5, 0, 5, 0, 5, 0, 5, 0, 5, 0, 5, 0}));
+}
+
 TEST(ip19_venice_copies_and_images) {
     Board b;
     b.context(3, 0);
@@ -424,7 +476,7 @@ TEST(ip19_venice_text) {
     CHECK(b.row(103, 203, 5) == Pixels({0, 0, 5, 0, 0}));
     CHECK(b.row(103, 204, 5) == Pixels({0, 5, 5, 5, 0}));
     b.send(0x13A, {0x02461111});
-    b.send(0x1A4, {0, 10, 12, 1, 0, 2, 2, 0, 1});  // three cells of 12, two of them in the first word
+    b.send(0x1A4, {0, 10, 12, 1, 2, 3, 2, 1, 0});  // three cells of 12, two of them in the first word
     b.data({0x80080000, 0xC0000000});
     const auto line = b.row(100, 210, 37);
     for (u32 x = 0; x < 36; ++x) CHECK_EQ(line[x], x == 0 || x == 12 || x == 24 || x == 25 ? 5u : 9u);
@@ -632,7 +684,8 @@ TEST(ip19_venice_commands_as_words) {
     CHECK_EQ(at(103, 49), 0u);
 }
 
-// A ROM from a file: filled up to the size it names, with the sum it lacks; the arrow then counts the blank start of a line too.
+// A ROM from a file: filled up to the size it names, with the sum it lacks. With a video format the arrow counts the blank
+// start of a line, too.
 TEST(ip19_venice_rom_file) {
     Board b{false};
     std::vector<u8> rom(0x20);
@@ -646,6 +699,7 @@ TEST(ip19_venice_rom_file) {
     CHECK_EQ(byte(3), 0xEEu);
     CHECK_EQ(byte(10) << 8 | byte(11), 300u);
     CHECK_EQ(byte(0xFF), 0u);
+    video_format(b, 300, 1280, 1024);
     const auto arrow = [&](u32 reg, u32 v) { b.venice.window_write(0x856000 + 8 * reg, 4, v * 0x101); };
     arrow(0, 0), arrow(1, 0), arrow(2, 0x80);
     arrow(0, 0), arrow(1, 0);
@@ -734,6 +788,11 @@ TEST(ip19_venice_gl_light_and_blend) {
     b.send(0x172, {0x302, 1});
     b.quad(-1, -1, 1, 1, 0);
     CHECK_EQ(b.pixel(5, 5), 0x999999u);
+    // An exclusive or as the way of blending (GL_EXT_blend_logic_op).
+    b.send(0x133, {0xBF1});
+    b.send(0x1F6, {0x1506});
+    b.quad(-1, -1, 1, 1, 0);
+    CHECK_EQ(b.pixel(5, 5), 0xFFFFFFu);
 }
 
 // A program's window in the second overlay: its pixels cover the normal ones, and nothing else of the window changes.
@@ -1339,14 +1398,15 @@ TEST(ip19_venice_iris_gl_feedback) {
     CHECK_EQ(value(0), 176.0f);  // the program's own number
     CHECK_EQ(value(1), 1.0f);
     CHECK_EQ(value(2), 5.0f);
-    CHECK_EQ(value(3), 72.0f);  // a polygon, nine values a corner
-    CHECK_EQ(value(4), 36.0f);
+    CHECK_EQ(value(3), 72.0f);  // triangles, eleven values a corner
+    CHECK_EQ(value(4), 33.0f);
     CHECK(std::abs(value(5) - 2.5f) < 0.01f);
     CHECK(std::abs(value(6) - 3.5f) < 0.01f);
     CHECK_EQ(value(8), 255.0f);
     CHECK_EQ(value(9), 0.0f);
     CHECK_EQ(value(11), 255.0f);
-    CHECK(std::abs(value(14) - 10.5f) < 0.01f);
+    CHECK(std::abs(value(16) - 10.5f) < 0.01f);
+    CHECK_EQ(value(38), 72.0f);  // the other half of the box
     CHECK_EQ(b.pixel(5, 5), 0u);
 }
 
@@ -1811,10 +1871,10 @@ void random_scene(Board& b, u32 uses, unsigned shapes) {
         }
         if (uses & kBlending && k % 4 == 0) {
             static constexpr std::array<u32, 15> kFactors{0, 1, 0x300, 0x301, 0x302, 0x303, 0x304, 0x305, 0x306, 0x307, 0x308, 0x8001, 0x8002, 0x8003, 0x8004};
-            static constexpr std::array<u32, 5> kEquations{0x8006, 0x8007, 0x8008, 0x800A, 0x800B};
+            static constexpr std::array<u32, 6> kEquations{0x8006, 0x8007, 0x8008, 0x800A, 0x800B, 0x0BF1};
             enable(next() % 4 != 0, 0x0BE2);
             b.send(0x172, {kFactors[next() % 15], kFactors[next() % 15]});
-            b.send(0x133, {kEquations[next() % 5]});
+            b.send(0x133, {kEquations[next() % 6]});
             b.send(0x15C, {f(unit()), f(unit()), f(unit()), f(unit())});
             b.send(0x17D, {next() % 4 != 0, next() % 4 != 0, 1, next() % 4 != 0});
         }

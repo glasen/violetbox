@@ -127,11 +127,12 @@ public:
     // The host side of the Ethernet port (null: unplugged); it must outlive
     // the machine or be detached first.
     void set_network(net::NetBackend* backend) override { hpc3_.set_network(backend); }
-    // Disk, Ethernet and the memory controller's DMA as fast as the host allows
+    // Disk, Ethernet, graphics and the memory controller's DMA as fast as the host allows
     // (see Hpc3::set_fast_io, Mc::set_fast_dma).
     void set_fast_io(bool fast) override {
         hpc3_.set_fast_io(fast);
         mc_.set_fast_dma(fast);
+        if (gfx_) gfx_->set_real_speed(!fast);
     }
     Ioc2& ioc() { return ioc_; }
     // Absent SCSI targets answer within a millisecond (see
@@ -179,6 +180,8 @@ private:
     Hpc3 hpc3_;
     Mc mc_;
     std::unique_ptr<GfxBoard> gfx_;  // in the graphics slot, if fitted
+    u64 stalled_until_ = 0;  // the processor waits for the graphics board
+    Timer stall_timer_;      // makes it stop there
     Timer serial_timer_;
     std::unique_ptr<ScsiDisk> disk_;
     std::unique_ptr<TestDevice> test_device_;

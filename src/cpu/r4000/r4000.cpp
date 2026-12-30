@@ -1041,6 +1041,16 @@ void R4000::wait_for_interrupt(u64 limit_cycle) {
     if (cause_ & status_ & sr::IM_MASK) waiting_ = false;
 }
 
+void R4000::stall_until(u64 cycle) {
+    if (interrupt_pending()) return;
+    const u64 target = std::min(cycle << kCycleFracBits, timer_event_fp_);
+    if (target > time_fp_) {
+        idle_skipped_fp_ += target - time_fp_;
+        time_fp_ = target;
+    }
+    if (time_fp_ >= timer_event_fp_) timer_fire();
+}
+
 void R4000::set_int_line(unsigned line, bool asserted) {
     if (line > 4) return;
     const u32 bit = 1u << (10 + line);

@@ -61,7 +61,7 @@ bool VeniceGl::card_state(VeniceGpu& gpu) {
     gpu::State o{};
     const auto on = [&](bool set, u32 flag) { if (set) o.flags |= flag; };
     on(s_.fog, gpu::kFog), on(s_.alpha_test, gpu::kAlphaTest), on(s_.depth_test, gpu::kDepthTest), on(s_.depth_write, gpu::kDepthWrite);
-    on(s_.stencil_test, gpu::kStencil), on(s_.blend, gpu::kBlend), on(s_.logic, gpu::kLogic), on(indexed(), gpu::kIndex);
+    on(s_.stencil_test, gpu::kStencil), on(blends(), gpu::kBlend), on(combines(), gpu::kLogic), on(indexed(), gpu::kIndex);
     on(s_.stipple_polygons, gpu::kStipple);
     o.window = window_id_ & 0xFF, o.targets = targets;
     o.ox = window_x_, o.oy = VenicePlanes::kHeight - 1 - window_y_;

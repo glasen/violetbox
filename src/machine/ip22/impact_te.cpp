@@ -14,7 +14,7 @@ namespace {
 
 // TEXMODE2
 constexpr u32 kMagLinear = 1u << 7, kMinLinear = 1u << 8, kMipmap = 1u << 5, kMipLinear = 1u << 6;
-constexpr u32 kClampS = 1u << 11, kClampT = 1u << 12;
+constexpr u32 kClampS = 1u << 11, kClampT = 1u << 12, kClampR = 1u << 13;
 // GL_CLAMP clamps the coordinates to [0, 1] as well (linear filtering at an
 // edge is then half border); without it, clamp to border.
 constexpr u32 kGlClamp = 1u << 14;
@@ -44,6 +44,12 @@ unsigned ImpactTram::comp_offset(unsigned sel, unsigned nc, unsigned c, unsigned
 std::size_t ImpactTram::level_base(u32 page, unsigned w, unsigned h, unsigned cell) const {
     const std::size_t side = std::max(w, h), off = side * side * cell;
     return (page * page_nibbles_ + (2 * off <= page_nibbles_ / 2 ? off : 0)) % kNibbles;
+}
+
+// The pages a w x h image takes: one holds 4096 texels of 8-bit components.
+u32 ImpactTram::pages(unsigned w, unsigned h, unsigned cell) {
+    const unsigned across = cell > 8 ? 64 : 128, down = cell > 4 ? 32 : 64;
+    return std::max(1u, w / across) * std::max(1u, h / down);
 }
 
 // Its texels: the bottom row and the top row (w + 2 each), then the columns.
@@ -94,19 +100,22 @@ void ImpactTram::load_line(const GeTexLoad& l, unsigned line, const u8* texels, 
     }
 }
 
-std::array<float, 4> ImpactTram::texel(const GeTexture& t, unsigned level, long i, long j) const {
-    const unsigned ls = t.size & 0xF, lt = (t.size >> 4) & 0xF;
+std::array<float, 4> ImpactTram::texel(const GeTexture& t, unsigned level, long i, long j, long k) const {
+    const unsigned ls = t.log_w(), lt = t.log_h(), lr = t.log_d();
     const unsigned w = 1u << (ls > level ? ls - level : 0), h = 1u << (lt > level ? lt - level : 0);
     auto axis = [](long v, unsigned n, bool clamp) {
         const long m = n;
         return clamp ? std::clamp(v, -1L, m) : ((v % m) + m) % m;
     };
-    const long s = axis(i, w, t.mode2 & kClampS), tt = axis(j, h, t.mode2 & kClampT);
+    const unsigned depth = 1u << (lr > level ? lr - level : 0);
+    const long s = axis(i, w, t.mode2 & kClampS), tt = t.line() ? -1 : axis(j, h, t.mode2 & kClampT);
+    const long slice = axis(k, depth, t.mode2 & kClampR);
     const unsigned m1 = t.mode1, nc = ((m1 >> 3) & 3) + 1, sel = (m1 >> 7) & 3, d = depth_nibbles(t.mode2 >> 2);
     const unsigned tn = cell_nibbles(d, nc);
     std::size_t a;
-    if (s < 0 || tt < 0 || s >= static_cast<long>(w) || tt >= static_cast<long>(h)) {
-        if (t.mode2 & kNoBorder) {
+    const bool beside = s < 0 || s >= static_cast<long>(w) || slice < 0 || slice >= static_cast<long>(depth);
+    if (beside || tt < 0 || tt >= static_cast<long>(h)) {
+        if ((t.mode2 & kNoBorder) && (beside || !t.line())) {
             const float r = field12(t.bcolour_rg), g = field12(t.bcolour_rg >> 12), b = field12(t.bcolour_ba),
                         al = field12(t.bcolour_ba >> 12);
             switch ((m1 >> 9) & 7) {
@@ -118,21 +127,25 @@ std::array<float, 4> ImpactTram::texel(const GeTexture& t, unsigned level, long 
         }
         a = border_base(t.border_pages[level & 15], w, h, tn) + border_index(w, h, s, tt) * tn;
     } else {
-        a = level_base(t.pages[level & 15], w, h, tn) + (static_cast<std::size_t>(tt) * w + static_cast<std::size_t>(s)) * tn;
+        const std::size_t stored_w = t.volume() ? 2 * w : w, pair = static_cast<std::size_t>(slice) / 2;
+        const u32 page = t.pages[level & 15] + (t.volume() ? static_cast<u32>(pair) * pages(2 * w, h, tn) : 0);
+        a = level_base(page, static_cast<unsigned>(stored_w), h, tn) +
+            (static_cast<std::size_t>(tt) * stored_w + static_cast<std::size_t>(s) + (slice & 1) * std::size_t{w}) * tn;
     }
     std::array<float, 4> c{};
     const float full = static_cast<float>((1u << (4 * d)) - 1);
-    for (unsigned k = 0; k < nc; ++k) {
-        const std::size_t at = a + comp_offset(sel, nc, k, d);
+    for (unsigned n = 0; n < nc; ++n) {
+        const std::size_t at = a + comp_offset(sel, nc, n, d);
         u32 v = 0;
-        for (unsigned n = 0; n < d; ++n) v |= nibble((at + n) % kNibbles) << (4 * n);
-        c[k] = static_cast<float>(v) / full;
+        for (unsigned b = 0; b < d; ++b) v |= nibble((at + b) % kNibbles) << (4 * b);
+        c[n] = static_cast<float>(v) / full;
     }
     return c;
 }
 
-std::array<float, 4> ImpactTram::level(const GeTexture& t, unsigned lv, float s, float tc, bool linear) const {
-    const unsigned ls = t.size & 0xF, lt = (t.size >> 4) & 0xF;
+// One slice of a level.
+std::array<float, 4> ImpactTram::slice(const GeTexture& t, unsigned lv, float s, float tc, bool linear, long k) const {
+    const unsigned ls = t.log_w(), lt = t.log_h();
     const unsigned lw = ls > lv ? ls - lv : 0, lh = lt > lv ? lt - lv : 0;
     const float w = static_cast<float>(1u << lw), h = static_cast<float>(1u << lh);
     const bool gl_clamp = t.mode2 & kGlClamp, cs = t.mode2 & kClampS, ct = t.mode2 & kClampT;
@@ -145,34 +158,89 @@ std::array<float, 4> ImpactTram::level(const GeTexture& t, unsigned lv, float s,
         long i = static_cast<long>(std::floor(u)), j = static_cast<long>(std::floor(v));
         if (gl_clamp && cs) i = std::min(i, static_cast<long>(w) - 1);
         if (gl_clamp && ct) j = std::min(j, static_cast<long>(h) - 1);
-        return texel(t, lv, i, j);
+        return texel(t, lv, i, j, k);
     }
     const float uu = u - 0.5f, vv = v - 0.5f;
     const float fi = std::floor(uu), fj = std::floor(vv), a = uu - fi, b = vv - fj;
     const long i = static_cast<long>(fi), j = static_cast<long>(fj);
-    const auto t00 = texel(t, lv, i, j), t10 = texel(t, lv, i + 1, j), t01 = texel(t, lv, i, j + 1), t11 = texel(t, lv, i + 1, j + 1);
+    const auto t00 = texel(t, lv, i, j, k), t10 = texel(t, lv, i + 1, j, k), t01 = texel(t, lv, i, j + 1, k), t11 = texel(t, lv, i + 1, j + 1, k);
     std::array<float, 4> c{};
-    for (unsigned k = 0; k < 4; ++k)
-        c[k] = t00[k] * (1 - a) * (1 - b) + t10[k] * a * (1 - b) + t01[k] * (1 - a) * b + t11[k] * a * b;
+    for (unsigned n = 0; n < 4; ++n)
+        c[n] = t00[n] * (1 - a) * (1 - b) + t10[n] * a * (1 - b) + t01[n] * (1 - a) * b + t11[n] * a * b;
     return c;
 }
 
-std::array<float, 4> ImpactTram::sample(const GeTexture& t, float s, float tc, float lambda) const {
+std::array<float, 4> ImpactTram::level(const GeTexture& t, unsigned lv, float s, float tc, bool linear, float r) const {
+    if (!t.volume()) return slice(t, lv, s, tc, linear, 0);
+    const unsigned lr = t.log_d(), last = (1u << (lr > lv ? lr - lv : 0)) - 1;
+    const bool gl_clamp = (t.mode2 & kGlClamp) && (t.mode2 & kClampR);
+    if (gl_clamp) r = std::clamp(r, 0.0f, 1.0f);
+    const float w = std::clamp(r * static_cast<float>(last + 1), -1.0e6f, 1.0e6f);
+    if (!linear) {
+        const long k = static_cast<long>(std::floor(w));
+        return slice(t, lv, s, tc, false, gl_clamp ? std::min(k, static_cast<long>(last)) : k);
+    }
+    const float low = std::floor(w - 0.5f), f = w - 0.5f - low;
+    const auto a = slice(t, lv, s, tc, true, static_cast<long>(low)), b = slice(t, lv, s, tc, true, static_cast<long>(low) + 1);
+    std::array<float, 4> c{};
+    for (unsigned k = 0; k < 4; ++k) c[k] = a[k] + (b[k] - a[k]) * f;
+    return c;
+}
+
+// A filtered texel through the colour tables. TEXMODE1 bits 15:13 say which
+// of red, green and blue have a table of their own (red's alone: one of
+// luminance, for all three), bit 12 that alpha has one.
+std::array<float, 4> ImpactTram::looked_up(const GeTexture& t, const std::array<float, 4>& x) const {
+    const u32 on = t.mode1 >> 12 & 0xF, cls = (t.mode1 >> 9) & 7, nc = ((t.mode1 >> 3) & 3) + 1;
+    const bool rgb = nc >= 3;
+    const float alpha = cls == 1 || cls == 3 ? x[0] : rgb ? (nc == 4 ? x[3] : 1) : nc == 2 ? x[1] : 1;
+    const std::array<float, 3> in{x[0], rgb ? x[1] : x[0], rgb ? x[2] : x[0]};
+    auto look = [this](unsigned table, float v) {
+        return static_cast<float>(table_[256 * table + static_cast<unsigned>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255))]) / 255;
+    };
+    std::array<float, 4> c{in[0], in[1], in[2], alpha};
+    for (unsigned k = 0; k < 3 && (on & 8); ++k) c[k] = look(on & 6 ? k : 0, in[k]);
+    if (on & 1) c[3] = look(2, alpha);
+    return c;
+}
+
+std::array<float, 4> ImpactTram::sample(const GeTexture& t, float s, float tc, float lambda, float r) const {
+    auto x = filtered(t, s, tc, lambda, r);
+    if (t.detail()) add_detail(t, x.data(), s, tc, std::exp2(lambda));
+    return t.table() ? looked_up(t, x) : x;
+}
+
+void ImpactTram::add_detail(const GeTexture& t, float* c, float s, float tc, float rho) const {
+    if (!(rho > 0 && rho < 1)) return;
+    const float weight = t.detail_weight(static_cast<unsigned>(rho * 32));
+    if (weight == 0) return;
+    if (!std::isfinite(s) || !std::isfinite(tc)) s = tc = 0;
+    GeTexture detail = t;
+    const float finer = static_cast<float>(1u << t.log_detail()) / kDetailSize;
+    s *= finer * static_cast<float>(1u << t.log_w()), tc *= finer * static_cast<float>(1u << t.log_h());
+    detail.mode2 &= ~(kClampS | kClampT);
+    detail.size = 0x89, detail.pages[0] = t.detail_page;
+    const auto d = slice(detail, 0, s / 2, tc, true, 0);  // (either half does)
+    for (unsigned k = 0; k < 4; ++k) c[k] = std::clamp(c[k] + weight * (2 * d[k] - 1), 0.0f, 1.0f);
+}
+
+std::array<float, 4> ImpactTram::filtered(const GeTexture& t, float s, float tc, float lambda, float r) const {
     const u32 m = t.mode2;
     if (!std::isfinite(s) || !std::isfinite(tc)) s = tc = 0;
-    if (!(lambda > 0)) return level(t, 0, s, tc, m & kMagLinear);
+    if (!std::isfinite(r)) r = 0;
+    if (!(lambda > 0)) return level(t, 0, s, tc, m & kMagLinear, r);
     const bool linear = m & kMinLinear;
     const bool mipmaps = (m & kMmEnable) && (m & kMipmap);
     const int top = mipmaps ? static_cast<int>(std::min(t.lod & 0xF, 15u)) : 0;
-    if (!top) return level(t, 0, s, tc, linear);
+    if (!top) return level(t, 0, s, tc, linear, r);
     lambda = std::min(lambda, 32.0f);
     if (!(m & kMipLinear)) {
         const int l = std::clamp(static_cast<int>(std::ceil(lambda + 0.5f)) - 1, 0, top);
-        return level(t, static_cast<unsigned>(l), s, tc, linear);
+        return level(t, static_cast<unsigned>(l), s, tc, linear, r);
     }
     const int l0 = std::clamp(static_cast<int>(std::floor(lambda)), 0, top), l1 = std::min(l0 + 1, top);
     const float f = std::clamp(lambda - static_cast<float>(l0), 0.0f, 1.0f);
-    const auto a = level(t, static_cast<unsigned>(l0), s, tc, linear), b = level(t, static_cast<unsigned>(l1), s, tc, linear);
+    const auto a = level(t, static_cast<unsigned>(l0), s, tc, linear, r), b = level(t, static_cast<unsigned>(l1), s, tc, linear, r);
     std::array<float, 4> c{};
     for (unsigned k = 0; k < 4; ++k) c[k] = a[k] + (b[k] - a[k]) * f;
     return c;
@@ -196,6 +264,10 @@ std::array<float, 4> ImpactTram::environment(const GeTexture& t, const std::arra
             if (nc >= 3) ct = {tex[0], tex[1], tex[2]}, has_a = nc == 4, at = tex[3];
             else has_a = nc == 2, at = tex[1];
             break;
+    }
+    if (t.table()) {  // four components, as looked_up() leaves them
+        has_c = has_c || (m1 >> 12 & 0xE), has_a = has_a || (m1 >> 12 & 1);
+        ct = {tex[0], tex[1], tex[2]}, at = tex[3];
     }
     const std::array<float, 3> cc{field12(t.env_rg), field12(t.env_rg >> 12), field12(t.env_b)};
     const float ac = field12(t.env_b >> 12);
@@ -246,7 +318,7 @@ ImpactSampler::ImpactSampler(const ImpactTram& tram, const GeTexture& t) : from_
     gl_clamp_s_ = clamp_s_ && (m2 & kGlClamp), gl_clamp_t_ = clamp_t_ && (m2 & kGlClamp);
     mag_linear_ = m2 & kMagLinear, min_linear_ = m2 & kMinLinear, mip_linear_ = m2 & kMipLinear;
     top_ = (m2 & kMmEnable) && (m2 & kMipmap) ? static_cast<int>(t.lod & 0xF) : 0;
-    needs_footprint_ = top_ || mag_linear_ != min_linear_;
+    needs_footprint_ = top_ || mag_linear_ != min_linear_ || t.detail();
     const unsigned ls = t.size & 0xF, lt = (t.size >> 4) & 0xF;
     for (unsigned lv = 0; lv <= static_cast<unsigned>(top_); ++lv) {
         Level& l = levels_[lv];

@@ -384,6 +384,21 @@ TEST(cpu_wait_stops_until_an_interrupt_is_requested) {
     CHECK_EQ(r.exc_code(), static_cast<unsigned>(Exc::RI));
 }
 
+TEST(cpu_stall_passes_time_until_an_interrupt) {
+    Rig t(model(Core::R4000), sr::IE | (1u << 15));
+    t.cpu.cp0_write(cop0::Count, 0);
+    t.cpu.cp0_write(cop0::Compare, 5000);
+    t.load({BEQ(zero, zero, -1), NOP});
+    t.cpu.stall_until(3000);
+    CHECK_EQ(t.cpu.cycles(), 3000ull);
+    CHECK_EQ(t.cpu.instructions(), 0ull);
+    t.cpu.stall_until(50000);  // the timer ends it: Count runs at half the pipeline clock
+    CHECK(t.cpu.cycles() >= 9990 && t.cpu.cycles() <= 10010);
+    const u64 at = t.cpu.cycles();
+    t.cpu.stall_until(50000);  // the interrupt is taken first
+    CHECK_EQ(t.cpu.cycles(), at);
+}
+
 TEST(cpu_two_way_primary_cache_tags) {
     for (Core core : {Core::R4600, Core::R5000}) {
         Rig t(model(core));

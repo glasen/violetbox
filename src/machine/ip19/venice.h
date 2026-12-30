@@ -4,6 +4,7 @@
 #pragma once
 
 #include <array>
+#include <bitset>
 #include <deque>
 #include <functional>
 #include <map>
@@ -19,6 +20,21 @@
 #include "mem/bus.h"
 
 namespace sg::ip19 {
+
+// The display board's sequencer, into which the driver loads a video format: kinds of line, with the places where signals
+// begin and end (in units of five pixels), and how many lines of which kind make a picture.
+class VideoFormat {
+public:
+    // Eight registers. True when the sequencer starts with a format: the numbers below are its.
+    bool write(unsigned reg, u8 v);
+    int first_pixel = 0, width = 0, height = 0;  // of a line, as the cursor counts; the size of the picture
+
+private:
+    static constexpr u8 kPictureBegins = 0x30, kPictureEnds = 0x31;
+    std::array<std::bitset<512>, 128> begins_, ends_;  // by kind of line
+    std::array<u8, 256> kind_{}, lines_{};
+    u8 control_ = 0, low_ = 0, high_ = 0, signal_ = 0;  // (low_ is also the number of the step in the picture)
+};
 
 class Venice {
 public:
@@ -57,6 +73,7 @@ public:
 
 private:
     std::vector<u8> rom_;
+    VideoFormat video_;
     void trace(const char* what, u32 off, unsigned size, u64 v);
     void retrace();
     void command(u32 cmd, const std::vector<u32>& words);

@@ -1141,11 +1141,11 @@ bool VeniceGl::tested(float z, float& depth, Stencil& stencil) const {
 u32 VeniceGl::mixed(const Vec& color, u32 pixel) const {
     if (indexed()) {
         u32 out = static_cast<u32>(static_cast<s32>(color[0])) & 0xFFF;
-        if (s_.logic) out = logic(s_.logic_op, out, pixel) & 0xFFF;
+        if (combines()) out = logic(s_.logic_op, out, pixel) & 0xFFF;
         return (pixel & ~s_.index_mask) | (out & s_.index_mask);
     }
     u32 out;
-    if (s_.blend) {
+    if (blends()) {
         Vec c = color;
         for (float& v : c) v = std::clamp(v, 0.0f, 1.0f);
         const Vec d = unpack(pixel);
@@ -1162,7 +1162,7 @@ u32 VeniceGl::mixed(const Vec& color, u32 pixel) const {
         out = pack(r.data());
     } else {
         out = pack(color.data());
-        if (s_.logic) out = logic(s_.logic_op, out, pixel);
+        if (combines()) out = logic(s_.logic_op, out, pixel);
     }
     return (pixel & ~s_.color_mask) | (out & s_.color_mask);
 }

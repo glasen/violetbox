@@ -17,7 +17,6 @@ constexpr u32 kSequence = 0x8010, kSwitchControl = 0x8A00, kOdmaCount = 0x9000, 
               kMailTaken = 0x9900, kScanControl = 0xA800, kScanData = 0xA808, kScanMode = 0xA810, kScanStatus = 0xA818;
 constexpr u32 kRom = 0xC00000;    // in the large window: the board's ROM, a byte per doubleword; 0x8000 says so
 constexpr u32 kVideo = 0x800000;  // in the large window: the video board's 16-bit registers, one per doubleword
-constexpr int kFirstPixel = 330;  // of a line, as the cursor counts (1280x1024 at 60 Hz)
 constexpr u32 kContextMark = 0x53474354;  // what a saved context begins with
 constexpr u32 kSwitchMark = 0x30A;  // the driver's first word when it takes a context off the board
 constexpr u32 kLoaderWords = 14;  // of the geometry engines
@@ -67,7 +66,36 @@ void Venice::set_rom(std::vector<u8> rom) {
     rom.resize(size);
     seal(rom);
     rom_ = std::move(rom);
-    raster_.arrow_first_pixel = kFirstPixel;  // (its video format has the blank start of a line, the plain one has not)
+}
+
+bool VideoFormat::write(unsigned reg, u8 v) {
+    const u32 at = (high_ & 1u) << 8 | low_, kind = high_ >> 1;
+    switch (reg) {
+        case 0: control_ = v; break;
+        case 1: (control_ & 0x40 ? high_ : low_) = v; break;
+        case 2: kind_[low_] = v & 127; break;
+        case 5: lines_[low_] = v; break;
+        case 6: signal_ = v; break;
+        case 7:
+            if (signal_ == kPictureBegins) begins_[kind][at] = v & 1;
+            if (signal_ == kPictureEnds) ends_[kind][at] = v & 1;
+            break;
+        default: break;  // how long the lines are
+    }
+    if (reg != 0 || (v & 1)) return false;  // (1: it stands still, for loading)
+    const auto place = [](const std::bitset<512>& set) { int i = 0; while (i < 512 && !set[static_cast<u32>(i)]) ++i; return i; };
+    int from = 0, to = 0, lines = 0;
+    for (u32 step = 0; step < 256; ++step) {
+        if (!lines_[step] || begins_[kind_[step]].none()) continue;
+        from = place(begins_[kind_[step]]);
+        to = place(ends_[kind_[step]]);
+        lines += lines_[step];
+    }
+    if (!lines || to <= from) return false;
+    first_pixel = from * 5 + 30;  // (it goes through a pipeline)
+    width = (to - from) * 5;
+    height = lines;
+    return true;
 }
 
 // The number of words of each command; 0 where it is not known, or stands in the first word (1C0).
@@ -109,14 +137,14 @@ static u32 words_wanted(u32 cmd) {
         case 0x19D: return 4;
         case 0x11F: return 6;
         case 0x1E0: case 0x320: return 7;
-        case 0x022: case 0x163: return 8;
+        case 0x022: case 0x0A2: case 0x163: return 8;
         case 0x164: return 9;
         case 0x166: return 12;
         case 0x169: return 16;
         case 0x12D: return 27;
         case 0x06F: case 0x3AF: return 32;
         // Rarer ones, from the libraries
-        case 0x049: case 0x0A2: case 0x10C: case 0x124: case 0x13A: case 0x14B: case 0x14F: case 0x17F: case 0x187: case 0x189: case 0x191: case 0x1CC:
+        case 0x049: case 0x10C: case 0x124: case 0x13A: case 0x14B: case 0x14F: case 0x17F: case 0x187: case 0x189: case 0x191: case 0x1CC:
         case 0x1F3: return 1;
         case 0x054: case 0x0D6: case 0x117: case 0x132: case 0x174: case 0x196: case 0x197: return 2;
         case 0x15B: case 0x17E: case 0x1DB: case 0x1F4: return 3;
@@ -525,7 +553,11 @@ bool Venice::window_write(u32 off, unsigned size, u64 v) {
     if (off >= kVideo + 0x1188 && off <= kVideo + 0x1198) raster_.cursor_color((off - kVideo - 0x1188) / 8, static_cast<u32>(v));
     if (off >= kVideo + 0x1138 && off <= kVideo + 0x1150) {  // the cursor: x low, x high, y low, y high, each byte twice
         const auto at = [&](u32 reg) { return static_cast<int>(static_cast<s16>((regs_[kVideo + reg + 8] & 0xFF) << 8 | (regs_[kVideo + reg] & 0xFF))); };
-        raster_.move_cursor(at(0x1138) - kFirstPixel, at(0x1148));
+        raster_.move_cursor(at(0x1138) - video_.first_pixel, at(0x1148));
+    }
+    if (off >= kVideo + 0x58800 && off < kVideo + 0x58840 && video_.write((off & 0x38) >> 3, static_cast<u8>(v))) {
+        SG_LOG(Info, "venice", "video format: %d x %d", video_.width, video_.height);
+        raster_.show(video_.first_pixel, video_.width, video_.height);
     }
     return true;
 }

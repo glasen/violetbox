@@ -29,10 +29,11 @@ public:
     u64 starts() const { return starts_; }  // how often they have
     // The IO4 PROM's cursor is in a chip of its own (like a Bt431): address low, high, shape, registers.
     void arrow_register(unsigned which, u8 value);
-    int arrow_first_pixel = 0;
     bool text_screen_command(u32 cmd, std::span<const u32> words);
     // Data for the last command that wants some: through command 1C0, or by DMA.
     void data(std::span<const u32> words);
+    // What the monitor shows of the raster memory, from its upper left corner; `first_pixel`: of a line, as the arrow counts.
+    void show(int first_pixel, int width, int height);
     // The cursor's position on the screen (of its hot spot's glyph origin).
     void move_cursor(int x, int y) { cursor_x_ = x; cursor_y_ = y; ++changes_; }
     // The display board's list for the cursor, a word at a time: which of the loaded shapes it shows.
@@ -48,15 +49,15 @@ public:
     // The popup planes (X's menus), above the second overlay, and the underlay, where the normal planes are 0
     VenicePlanes popup_gl{planes_gl}, underlay_gl{planes_gl};
     VenicePlanes& planes_of(u32 window) { return (window & 0x3C) == kOverlayWindow ? overlay_gl : planes_gl; }
-    // The picture as a monitor would show it, 0xRRGGBB.
+    // The picture as a monitor would show it, 0xRRGGBB, width_ x height_.
     void compose(std::vector<u32>& out) const;
 
     u64 display_version() const override { return changes(); }
     bool render(std::vector<u32>& argb, unsigned& width, unsigned& height) override { return render_full(argb, width, height); }
     bool render_full(std::vector<u32>& argb, unsigned& width, unsigned& height) const override {
         compose(argb);
-        width = kWidth;
-        height = kHeight;
+        width = static_cast<unsigned>(width_);
+        height = static_cast<unsigned>(height_);
         return true;
     }
     bool cursor_position(int& x, int& y) const override;  // the X server's cursor, else the PROM's arrow
@@ -106,7 +107,7 @@ private:
     std::vector<Context> contexts_;
     std::vector<std::array<u32, 32>> stipples_;
     Context ctx_;
-    int arrow_x() const { return (arrow_registers_[2] << 8 | arrow_registers_[1]) - arrow_first_pixel; }
+    int arrow_x() const { return (arrow_registers_[2] << 8 | arrow_registers_[1]) - first_pixel_; }
     int arrow_y() const { return arrow_registers_[4] << 8 | arrow_registers_[3]; }
     bool arrow_shown() const { return arrow_registers_[0] & 0x40; }
 
@@ -132,6 +133,7 @@ private:
     int pen_x_ = 0, pen_y_ = 0;  // y from the bottom
     u32 arc_size_ = 0, arc_filled_ = 0;
 
+    int first_pixel_ = 0, width_ = kWidth, height_ = kHeight;
     u64 changes_ = 0, starts_ = 0;
     int cursor_x_ = -64, cursor_y_ = -64;
     static constexpr u32 kNoGlyph = 32;

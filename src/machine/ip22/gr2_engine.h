@@ -66,6 +66,7 @@ struct Gr2Lighting {
     struct Material {
         std::array<float, 3> emission{}, ambient{}, specular{};
         std::array<float, 4> diffuse{};
+        std::array<float, 3> index{};    // ambient; from there to diffuse and to specular
         float table_scale = 0, table_start = 0;
         std::array<float, 128> table{};  // specular power
     };
@@ -95,7 +96,7 @@ struct Gr2Lighting {
 
     void init();
     void track_colour(const std::array<float, 4>& c);
-    std::array<float, 4> shade(const std::array<float, 4>& eye, const std::array<float, 3>& normal, bool back) const;
+    std::array<float, 4> shade(const std::array<float, 4>& eye, const std::array<float, 3>& normal, bool back, bool by_index) const;
     float fog(const std::array<float, 4>& eye) const;  // 1: none
 };
 
@@ -135,7 +136,7 @@ private:
     struct State2d {
         u32 mode = 0, aux_mask = 0, fg = 0, on = 0, off = 0, planes = 0, op = 0, flag = 0;
         u32 cid = 0;                          // window ID writes
-        u32 image_format = 0, image_skip = 0;  // 2: 8-bit pixels, 1: 16, 0: 32; the first one's place in its word
+        u32 image_format = 0, image_skip = 0;  // 2: 8-bit pixels, 1: 16, 0: 32; the first one's place in its word, in bytes
     };
     void init_drawing();
     void full_screen();
@@ -155,13 +156,14 @@ private:
     void image_word(u32 value);
     void image_row(int x, int y, u32 w, u32 format, u32 skip, u32 words);
     void line2d(int x0, int y0, int x1, int y1, bool last);
+    void line_run(int x, int y, int error, int dx, int dy, int length, u32 pattern);
     void stippled_span(int x, int y, int w, u32 pattern);
     void stipple_rect(int ox, int oy, int x1, int y1, int x2, int y2);
     void tile_rect(int ox, int oy, int x1, int y1, int x2, int y2);
     u32 read_value2d(u32 pixel) const;
 
     // ---- screen to host ----
-    enum class Decode { Planes2d, Rgb24, Rgb12, Ci12, Ci8, Rgb8, Rgb4, Depth };
+    enum class Decode { Planes2d, Overlay, Popup, Rgb24, Rgb12, Ci12, Ci8, Rgb8, Rgb4, Depth };
     struct Read {
         int x = 0, top = 0;  // the top row, counted from the bottom of the screen
         u32 w = 0, rows = 0, words = 0;  // words a row
@@ -205,6 +207,13 @@ private:
     };
     using Rects = List<Rect, 32>;
     using Runs = List<Run, 4>;
+
+    static constexpr u32 kCurveOrder = 8;
+    struct Curve {
+        u32 order = 0;
+        float offset = 0, scale = 0;
+        std::array<V4, kCurveOrder> point{};
+    };
 
     // The GL state of a context. The kernel saves and restores it as an
     // image in its own memory, so it is plain data.
@@ -254,6 +263,9 @@ private:
         u32 packing = 0;
         u32 aux_draw = 0, aux_mask = 0;
         u32 edge_flag = 0;
+        std::array<Curve, 2> curve{};  // places, colours
+        u32 curve_colour = 0;          // which one the points are for
+        u32 line_width = 1, line_smooth = 0, dashes = 0xFFFF, dash_repeat = 1, dash_at = 0;
         std::array<double, 6> software_span{};
     };
     static constexpr u32 kImageWords = 2 + (sizeof(GlState) + 3) / 4;
@@ -265,6 +277,7 @@ private:
     void gl_port(u32 index, u32 value);
     bool gl_execute(u32 cmd);
     void gl_light_port(u32 token, const u32* d);
+    void curve_at(float u);
     void gl_light_param(int address, float value);
     void switch_context(u32 id, u32 state);
     std::vector<u32> context_image() const;

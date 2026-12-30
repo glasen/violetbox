@@ -66,6 +66,7 @@ public:
     // (screenshots; render() is checked against it).
     bool render_full(std::vector<u32>& argb, unsigned& width, unsigned& height) const override;
     u64 frames() const override { return frames_; }
+    void set_real_speed(bool on) override;
     // Where the system has put the hardware cursor (the VC2 shows it there
     // from the next vertical retrace): the top left of its glyph in screen
     // coordinates. False while the cursor is off.
@@ -97,6 +98,10 @@ private:
     u32 rex3_read(u32 reg);
     void rex3_write(u32 reg, u32 value);
     void execute();
+    void draw();
+    void queue_work();
+    u32 busy_status() const;
+    double pixel_time() const;
     void do_setup();
     void draw_span_block(bool block);
     void line_setup(bool fractional);
@@ -105,7 +110,7 @@ private:
     void draw_aline();
     void scr2scr();
     void pixel_read();
-    void write_x_start(u32 v) { xstart_ = v & 0x07FFFF80u; }
+    void write_x_start(u32 v) { xstart_ = v & 0x07FFFF80u, fetched_ = false; }
     void write_y_start(u32 v) { ystart_ = v & 0x07FFFF80u; }
     void write_x_end(u32 v) { xend_ = v & 0x07FFFF80u; }
     void write_y_end(u32 v) { yend_ = v & 0x07FFFF80u; }
@@ -118,6 +123,7 @@ private:
     u32 host_color(u32* alpha = nullptr);
     u32 blend(u32 src, int px, int py) const;
     u32 default_color(u32 colour) const;
+    u32 clear_color() const;
     u32 shaded_color(int x, int y) const;
     u32 reduce_rgb(u32 c, int x, int y) const;  // 8-8-8 to the stored depth
     u32 background_colour(int x, int y) const;  // COLORBACK for opaque patterns
@@ -244,10 +250,18 @@ private:
     u32 slopered_ = 0, slopealpha_ = 0, slopegrn_ = 0, slopeblue_ = 0;
     u32 wrmask_ = 0, colori_ = 0, colorx_ = 0;
     u64 hostrw_ = 0;
+    bool fetched_ = false;  // HOSTRW has the pixels before the start position
     bool zfail_next_ = false, zfail_ = false;  // STEPZ: the next GO's first pixel fails the Z test
     bool fastclear_ = false;                   // the primitive running writes COLORVRAM (fast clear)
     u64 last_retrace_ = 0;                     // when the last vertical interrupt came
     int host_shift_ = 0;
+    // At the real speed: when the chip will have done each of the last writes
+    // (its queue holds 32), and all of them.
+    bool real_speed_ = false;
+    double work_ = 0;  // the time the write being carried out takes, ns
+    std::array<u64, 32> done_at_{};
+    unsigned written_ = 0;
+    u64 busy_until_ = 0;
     u32 dcbmode_ = 0;
     unsigned dcb_crs_ = 0;  // the DCB's register select, stepped by ENCRSINC until DCBMODE is written
     u32 topscan_ = 0, xywin_ = 0, clipmode_ = 0, config_ = 0;

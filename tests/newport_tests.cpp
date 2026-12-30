@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Andy Taylor
 // Newport graphics tests, driven through the REX3 register window.
+#include <cmath>
 #include <vector>
 
 #include "core/scheduler.h"
@@ -406,6 +407,18 @@ TEST(newport_rgb24_fast_clear_takes_an_rgb_colour) {
     t.w(kDrawMode0 | kGo, 2u | (1u << 2) | (1u << 5) | (1u << 8) | (1u << 9));  // DRAW BLOCK
     CHECK_EQ(read24(t, 20, 20), 0xC06030u);
     CHECK_EQ(read24(t, 23, 21), 0xC06030u);
+    // At the smaller depths the upper bits of each colour are what is stored
+    // (glClear without dithering on the 8-bit board: 4 bits a pixel).
+    const u32 want[3] = {0xA, 0xD9, 0xC63};  // 1-2-1, 2-3-3 and 4-4-4 bits of B-G-R
+    for (u32 depth = 0; depth < 3; ++depth) {
+        t.w(kDrawMode1, (kRgb24 & ~(3u << 3)) | (depth << 3) | (1u << 17));
+        t.w(0x01C, 0xC06030);
+        t.w(kXYStartI, (20u << 16) | 20u);
+        t.w(kXYEndI, (23u << 16) | 21u);
+        t.w(kDrawMode0 | kGo, 2u | (1u << 2) | (1u << 5) | (1u << 8) | (1u << 9));
+        const u32 mask = depth == 0 ? 0xF : depth == 1 ? 0xFF : 0xFFF;
+        CHECK_EQ(read24(t, 20, 20) & mask, want[depth]);
+    }
 }
 
 TEST(newport_blend_source_alpha_over_frame_buffer_and_colorback) {
@@ -650,12 +663,12 @@ TEST(newport_fractional_line_ends) {
     }
 }
 
-// The line stipple repeats each bit LSREPEAT times and wraps after LSLENGTH
-// bits (17 here), most significant first.
+// The line stipple shows each bit LSREPEAT + 1 times (SGI's OpenGL writes a
+// factor less one) and wraps after LSLENGTH bits (17 here), most significant first.
 TEST(newport_line_stipple_repeat_and_length) {
     Rig t;
     line_mode(t, 9);
-    t.w(0x008, (0u << 24) | (2u << 8) | 2u);  // LSMODE: length 17, repeat 2, count 2
+    t.w(0x008, (0u << 24) | (1u << 8) | 1u);  // LSMODE: length 17, each bit twice
     t.w(0x00C, 0xA0000000u);                  // LSPATTERN: 1 0 1 0 0 ...
     t.w(kXYStartI, (0u << 16) | 4u);
     t.w(kXYEndI, (39u << 16) | 4u);
@@ -1015,4 +1028,71 @@ TEST(newport_thread_changes_nothing_the_processor_sees) {
     CHECK(with.np.aux_planes() == without.np.aux_planes());
     both([](Rig& t) { t.fill(0, 0, 900, 900, 3), t.np.reset(); });
     CHECK(with.np.pixel_planes() == without.np.pixel_planes());
+}
+
+// At the real speed: how long the drawing takes, by the chip's own table,
+// and when the processor has to wait for it.
+TEST(newport_real_speed_takes_the_chips_time) {
+    Rig r;
+    u64 stalled = 0;
+    r.np.set_stall_callback([&](u64 until) { stalled = until; });
+    r.np.set_real_speed(true);
+    const auto busy = [&](u64 at) { r.now = at; return r.r(kUStatus) & 0x8; };
+    // Cycles until the chip is idle, for one drawing command after the set-up.
+    const auto took = [&](u32 mode0, u32 mode1, u32 from, u32 to) {
+        r.now += 100'000'000;
+        r.w(kDrawMode1, mode1);
+        r.w(kWrMask, 0xFFFFFF);
+        r.w(kDrawMode0, mode0);
+        r.w(kXYStartI, from);
+        const u64 start = r.now;
+        r.w(kXYEndI | kGo, to);
+        u64 low = 0, high = 50'000'000;
+        while (low < high) {
+            const u64 middle = (low + high) / 2;
+            if (busy(start + middle)) low = middle + 1;
+            else high = middle;
+        }
+        r.now = start + low;
+        return static_cast<double>(low) / 0.15;  // ns at 150 MHz
+    };
+    constexpr u32 kBlock = 0x326, kRgb24 = 0x3000F319;  // DRAW, block, set-up, stop at the ends
+    const auto near = [](double ns, double want) { return std::abs(ns - want) < want * 0.01 + 7; };
+    CHECK(near(took(kBlock, kRgb24, 0, 99 << 16 | 99), 10000 * 10));                    // flat: 100 million a second
+    CHECK(near(took(kBlock | 1u << 18, kRgb24, 0, 99 << 16 | 99), 10000 * 20));         // shaded: 50
+    CHECK(near(took(kBlock, kRgb24 | 1u << 17, 0, 99 << 16 | 99), 10000 * 2.5));        // fast clear: 400
+    CHECK(near(took(kBlock | 1, kRgb24, 0, 99 << 16 | 99), 10000 * 25));                // copy: 40
+    CHECK(near(took(kBlock, kRgb24, 5 << 16 | 5, 5 << 16 | 5), 167));                   // a point: 6
+    CHECK(near(took(0xB2A, kRgb24, 0, 10 << 16 | 3), 150 + 10 * 50));                   // ten pixels, the last left out
+
+    // The queue takes 16 writes; the next one waits until the first is done.
+    r.now += 100'000'000;
+    r.w(kDrawMode0, kBlock);
+    r.now += 1000;
+    stalled = 0;
+    const u64 start = r.now;
+    const u64 one = 15000;  // 100 us
+    for (int i = 0; i < 8; ++i) {
+        r.w(kXYStartI, 0);
+        r.w(kXYEndI | kGo, 99 << 16 | 99);
+    }
+    CHECK_EQ((r.r(kUStatus) >> 7) & 0x3F, 15u);  // the first had nothing before it
+    CHECK_EQ(stalled, 0u);
+    r.w(kXYStartI, 0);
+    CHECK_EQ(stalled, start + one);
+    // Reading what the drawing leaves behind waits for all of it.
+    r.r(kDrawMode0);
+    CHECK_EQ(stalled, start + 8 * one);
+    r.now = stalled;
+    CHECK_EQ(r.r(kUStatus) & 0x1FF8, 0u);
+
+    // Back to as fast as possible: never busy, nothing to wait for.
+    r.np.set_real_speed(false);
+    stalled = 0;
+    for (int i = 0; i < 100; ++i) r.w(kXYStartI, 0), r.w(kXYEndI | kGo, 99 << 16 | 99);
+    CHECK_EQ(r.r(kUStatus) & 0x1FF8, 0u);
+    CHECK_EQ(stalled, 0u);
+    r.np.set_real_speed(true);  // and nothing of that is made up for
+    r.w(kXYStartI, 0);
+    CHECK_EQ(r.r(kUStatus) & 0x1FF8, 0u);
 }

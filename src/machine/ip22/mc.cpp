@@ -4,6 +4,7 @@
 // and arch/mips/sgi-ip22/ip22-mc.c; NetBSD sys/arch/sgimips/dev/imc.c.
 #include "machine/ip22/mc.h"
 
+#include <bit>
 #include <algorithm>
 #include <array>
 
@@ -89,8 +90,8 @@ Mc::Mc(Bus& bus, Scheduler& scheduler, u8* ram, u64 ram_size, double cpu_hz, dou
     const u64 largest = u64{large_banks ? 512u : 128u} << 20, smallest = u64{large_banks ? 64u : 4u} << 20;
     for (u64 size = largest; size >= smallest && banks_.size() < 4;) {
         if (remaining >= size) {
-            const bool double_sided = size == (u64{512} << 20) || size == (u64{256} << 20) || size == (u64{128} << 20) ||
-                                      size == (u64{32} << 20) || size == (u64{8} << 20);
+            // Every second size of SIMM has chips on both sides: 2, 8, 32 and 128 MiB, four to a bank.
+            const bool double_sided = std::countr_zero(size) % 2 != 0;
             Bank b;
             b.offset = offset;
             b.subbanks = double_sided ? 2 : 1;

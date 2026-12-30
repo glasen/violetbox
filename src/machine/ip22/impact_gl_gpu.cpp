@@ -29,7 +29,7 @@ void set_texture(gpu::State& o, const GeTexture& t, const ImpactTram& tram) {
     on(true, kTex), on(t.fog, kFog);
     on(clamp_s, kClampS), on(clamp_t, kClampT), on(clamp_s && gl_clamp, kGlClampS), on(clamp_t && gl_clamp, kGlClampT);
     on(mag, kMagLinear), on(min, kMinLinear), on(m2 & 1u << 6, kMipLinear), on(m2 & 1u << 16, kNoBorder);
-    on(o.top || mag != min, kFootprint);
+    on(o.top || mag != min || t.detail(), kFootprint);
 
     // Where the components are.
     const u32 nc = ((m1 >> 3) & 3) + 1, sel = (m1 >> 7) & 3, size = (m2 >> 2) & 3;
@@ -42,6 +42,12 @@ void set_texture(gpu::State& o, const GeTexture& t, const ImpactTram& tram) {
         const u32 w = 1u << (o.log_w > lv ? o.log_w - lv : 0), h = 1u << (o.log_h > lv ? o.log_h - lv : 0);
         o.base[lv] = static_cast<u32>(tram.level_base(t.pages[lv], w, h, o.cell));
         o.border[lv] = static_cast<u32>(tram.border_base(t.border_pages[lv], w, h, o.cell));
+    }
+
+    if (t.detail()) {
+        on(true, kDetail);
+        o.detail_base = static_cast<u32>(tram.detail_base(t, o.cell)), o.log_detail = t.log_detail();
+        for (unsigned k = 0; k < 32; ++k) o.detail_weight[k] = t.detail_weight(k);
     }
 
     // The environment, by texel class.
@@ -112,7 +118,7 @@ bool Impact::gpu_add(const GeDraw& d, gpu::Item& item, int xa, int xb, int ya, i
     if (!s.known || !(d.serial && s.d.serial ? d.serial == s.d.serial : d == s.d)) {
         s.d = d, s.plan = store_plan(gl_target(d)), s.known = true, s.batch = 0;
         const StorePlan& p = s.plan;
-        s.usable = p.puts == 1 && !p.overlay && !p.unhandled;
+        s.usable = p.puts == 1 && !p.overlay && !p.unhandled && (!d.tex.on || d.tex.plain());
         if (s.usable) {
             State& o = s.state = State{};
             auto on = [&](bool set, u32 flag) {
@@ -217,7 +223,7 @@ bool Impact::gpu_point(const GeDraw& d, const GeVertex& v, float size) {
     if (!(std::abs(v.x) < 1e5f) || !(std::abs(v.y) < 1e5f) || !(size < 1e4f)) return false;
     gpu::Item t{};
     std::array<float, 4> c = v.c;
-    if (d.tex.on) gl_shade(d, c.data(), v.t[0], v.t[1], v.t[3], 0, v.fog);
+    if (d.tex.on) gl_shade(d, c.data(), v.t[0], v.t[1], v.t[3], 0, v.fog, v.t[2]);
     std::copy(c.begin(), c.end(), t.c);
     t.z[0] = v.z;
     int xa, xb, ya, yb;

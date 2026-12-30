@@ -45,6 +45,9 @@ public:
     void drain() {
         if (head() != finished_) settle();
     }
+    // Whether the thread carries them out, if there is to be one at all, or
+    // add() itself does.
+    void set_threaded(bool threaded);
     // For adding commands without a call (see StorePort). Without a thread
     // there is never room.
     QueueTail* tail() { return &tail_; }
@@ -67,7 +70,8 @@ private:
     void wait_for(u64 position);  // until the thread has got so far
 
     Sink sink_;
-    const bool threaded_;
+    const bool has_thread_;
+    bool threaded_;
     std::unique_ptr<u32[]> ring_;
     std::array<Batch, kBatches> batches_;
     // The machine's thread: how far commands were added, given to the other

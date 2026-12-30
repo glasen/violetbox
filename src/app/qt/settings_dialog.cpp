@@ -384,7 +384,7 @@ QWidget* SettingsDialog::performance_page() {
     timing_ = new QComboBox;
     timing_->addItem("Real time: the machine's clocks follow this computer's", static_cast<int>(Pacer::Mode::Realtime));
     timing_->addItem("Cycle: one cycle per instruction, reproducible", static_cast<int>(Pacer::Mode::Cycle));
-    timing_->addItem("Maximum: as real time, with fast disk and network", static_cast<int>(Pacer::Mode::Max));
+    timing_->addItem("Maximum: as real time, with fast disk, network and graphics", static_cast<int>(Pacer::Mode::Max));
     if (edit_.timing == Pacer::Mode::Free) timing_->addItem("Free: no waiting, clocks run ahead", static_cast<int>(Pacer::Mode::Free));
     select(timing_, static_cast<int>(edit_.timing));
     form->addRow("Timing", timing_);

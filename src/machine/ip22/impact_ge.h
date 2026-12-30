@@ -21,6 +21,7 @@
 // through state_word() at the GE addresses libGLcore reads.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <optional>
 #include <vector>
@@ -49,8 +50,27 @@ struct GeTexture {
     u32 mode1 = 0, mode2 = 0, size = 0, lod = 0;
     u32 env_rg = 0, env_b = 0, bcolour_rg = 0, bcolour_ba = 0;
     std::array<u32, 16> pages{}, border_pages{};
+    // A detail texture (GL_SGIS_detail_texture), added to a magnified one: its
+    // page, and its weight (31: 1) for each 32nd of a texel a pixel covers.
+    // Bits 18:16 of TXSIZE say how much finer it is.
+    u32 detail_page = 0;
+    std::array<u8, 32> detail_weights{};
+    bool detail() const { return mode2 & 1u << 9; }
+    unsigned log_detail() const { return 6 - std::min((size >> 16) & 7, 6u); }  // its texels to one, as a power of two
+    float detail_weight(unsigned n) const { return static_cast<float>(detail_weights[n]) / 31; }
     bool fog = false;
     std::array<float, 3> fog_colour{};
+    // One- and three-dimensional textures, and texels looked up in the
+    // colour tables (TEXMODE1 bits 15:12) before the environment.
+    bool line() const { return mode2 & 1u << 24; }
+    bool volume() const { return mode2 & 1u << 23; }
+    bool table() const { return mode1 & 0xF000; }
+    bool plain() const { return !line() && !volume() && !table(); }
+    // Width, height and number of slices of level 0, as powers of two. (A
+    // volume's stored width, bits 3:0, is that of two slices side by side.)
+    unsigned log_w() const { return (volume() ? size >> 8 : size) & 0xF; }
+    unsigned log_h() const { return (volume() ? size >> 12 : size >> 4) & 0xF; }
+    unsigned log_d() const { return volume() ? (size >> 19) & 0xF : 0; }
     bool operator==(const GeTexture&) const = default;
 };
 
@@ -136,6 +156,12 @@ public:
     // One row of a texture load (row `line` of the sub-image), 4 bytes a
     // texel: its components in order, unused ones ignored.
     virtual void ge_tex_load(const GeTexLoad& l, unsigned line, const u8* texels, unsigned n) = 0;
+    // Words of the GE's memory for the host's DMA read.
+    virtual void ge_read_data(const u32* words, unsigned n) = 0;
+    virtual unsigned ge_count() const = 0;  // geometry engines
+    // The texture colour tables: 256 entries each of red (or luminance),
+    // green and blue (or alpha), one after the other.
+    virtual void ge_tex_table(unsigned entry, u8 value) = 0;
     // A texture readback: `rows` rows of `w` texels of the texture `t`
     // describes (raw: TRAM pages as saved), for the host's DMA reads.
     virtual void ge_tex_read(const GeTexture& t, u32 xfrmode, bool raw, unsigned rows, unsigned w) = 0;
@@ -254,8 +280,8 @@ public:
         // Texturing: on (TEX_ON / TEX_OFF); the GE's shadow of the
         // context's TE registers (kTeRegs order), TXADDR and the per-level
         // tables it indexes (TXMIPMAP, TXBORDER, DETAILSCALE); the texture
-        // loader's destination (ERAM 0xDB1: level width, ?, level, page |
-        // bank << 8, border page, ?) and the host format's scale (0xD0A).
+        // loader's destination (ERAM 0xDB1: level width, slice, level, page |
+        // bank << 8, border page, pages a pair of slices) and the host format's scale (0xD0A).
         // Coordinate generation per S T R Q: on bits, mode (0 object
         // linear, 1 eye linear, 2 sphere map), the planes (eye planes in
         // eye space), and which plane the next plane data is for
@@ -294,6 +320,7 @@ public:
         u32 xfrmode = 0, xfr_factor = 0;
         std::array<u32, 2> pixel_block{};
         u32 pixel_op = 0, pixel_planes = 0;
+        u32 pixel_in_window = 0;  // positions count from the window's corner, not from the raster position
         std::array<u32, 8> send_pixels{};
         u32 send_pixels_pending = 0;
         // A kernel TRAM restore (0xD8): the texel words still to come.
@@ -303,6 +330,32 @@ public:
         std::array<u32, 8> set_data_valid{};
         // query scratch (GET_LIGHTFV / GET_MATERIALFV)
         std::array<u32, 4> scratch{};
+        // Selection (glRenderMode): on, the name stack, and the hit since the
+        // names last changed.
+        u32 select = 0, name_count = 0, hit = 0;
+        float hit_near = 1, hit_far = 0;
+        std::array<u32, 64> names{};
+        // Evaluators: the curve maps (0) and surface maps (1), each for the
+        // vertex, colour, normal and texture coordinates: order in u and v,
+        // components (0: map off), where the range begins and one over its
+        // length, control points (component by component, u fastest). Which
+        // one the vertices to come go through (0 none, 1 curve, 2 surface),
+        // and the grids: steps, begin, end, step length.
+        struct Map {
+            u32 u_order = 0, v_order = 1, comps = 0;
+            float u1 = 0, u_scale = 1, v1 = 0, v_scale = 1;
+        };
+        std::array<std::array<Map, 4>, 2> maps{};
+        std::array<std::array<float, 8 * 4>, 4> curve_points{};
+        std::array<std::array<float, 8 * 8 * 4>, 4> surface_points{};
+        u32 map_dims = 0, map_target = 0, map_words = 0;  // control points under way
+        u32 eval_coord = 0, auto_normal = 0;
+        struct Grid {
+            u32 n = 1;
+            float from = 0, to = 1, step = 1;
+        };
+        Grid curve_grid;
+        std::array<Grid, 2> surface_grid{};
         // primitive assembly
         u32 prim = 0xFF, nv = 0, tflip = 0;
         std::array<PVertex, kMaxPoly> vb{};
@@ -318,10 +371,12 @@ public:
     bool token(u32 cmd, const u32* d, unsigned n);
     // The word a state readback (0xA1 / 0xA2) returns for GE address `addr`.
     std::optional<u32> state_word(u32 addr);
+    // A word of the selection buffer.
+    u32 select_word(u32 i) const { return i < select_.size() ? select_[i] : 0; }
 
     // Pixel data the GE takes (glBitmap rows): whether it waits for some,
     // and how many words before it can draw.
-    bool wants_pixel_data() const { return s_.bitmap_pending || s_.send_pixels_pending || s_.tram_restore_words; }
+    bool wants_pixel_data() const { return s_.bitmap_pending || s_.send_pixels_pending || s_.tram_restore_words || s_.map_words; }
     // The current context's first TRAM page (TEX_BASE).
     u32 tex_base() const { return s_.tex_base; }
     bool wants_image() const { return s_.send_pixels_pending != 0; }
@@ -375,6 +430,13 @@ private:
     GeVertex project(const PVertex& v) const;
     void vertex(const std::array<float, 4>& obj);
     void end_primitive();
+    void colour_material();
+    void hit(const GeVertex* w, unsigned n);
+    void end_hit();
+    void map_header(unsigned dims, const u32* d);
+    void eval_vertex(unsigned dims, float u, float v);
+    void curve_mesh(u32 mode, u32 first, u32 count);
+    void surface_mesh(const u32* d);
     void polygon(PVertex* v, unsigned n, const PVertex& provoking);
     void offset_depth(GeVertex* w, unsigned n) const;
     unsigned xzoom_rep() const;
@@ -403,16 +465,18 @@ private:
     const Mat4& mv_inverse() const;
     bool te_write(u32 reg, u32 v);
     u32 te_reg(u32 reg) const;
+    unsigned table_entry_ = 0;  // of the texture colour tables, the next written
     bool texturing() const;
     GeTexture tex_state() const;
     std::array<float, 4> texgen(const std::array<float, 4>& obj, const std::array<float, 4>& eye) const;
     void tex_load(const u32* words, unsigned n);
+    void tex_load_slice(const u32* words, unsigned n, unsigned slice);
 
     void bitmap_rows(const u32* words, unsigned n);
-    void draw_pixels(const u32* words, unsigned n);
+    void draw_pixels(const u32* words, unsigned n, bool seen);
     void get_pixels(bool pio);
-    bool pipeline(const std::vector<u8>& bytes, unsigned w, unsigned h, unsigned stride, unsigned out_comps,
-                  std::vector<std::vector<double>>& rows) const;
+    bool pipeline(const std::vector<u8>& bytes, unsigned out_w, unsigned out_h, unsigned sent_rows, unsigned sent_stride,
+                  unsigned out_comps, std::vector<std::vector<double>>& rows);
     u32 pix_read(u32 addr) const;
     void pix_write(u32 addr, u32 v);
     bool pix_loaded(u32 addr) const;
@@ -439,9 +503,20 @@ private:
     };
     const FarLight& far_light(unsigned i) const;
     mutable std::array<FarLight, kLights> far_{};
+    // Selection's result, a record a hit: its number, how many names, the
+    // nearest and farthest depth, the names. The board has two geometry
+    // engines, whose results libGLcore merges by number: all is in the first.
+    static constexpr unsigned kSelectWords = 0x800;
+    std::vector<u32> select_;
+    u32 select_engine_ = 0, select_hits_ = 0;
     // The colour tables (glPixelMap, INIT_COLOR_TABLE): the board's, not a
     // context's; libGLcore sends them before each operation using them.
     std::vector<u32> lut_ = std::vector<u32>(0x1000);
+    // Likewise a filter's coefficients, and the histogram: red's
+    // bins, green's, blue's, alpha's.
+    std::vector<float> filter_;
+    std::array<u32, 4096> histogram_{};
+    bool histogram_read_ = false;  // by the host, the first engine's
 };
 
 }  // namespace sg::ip22
