@@ -393,9 +393,12 @@ void Mc::rebase_rpss() {
 
 void Mc::map_banks_as_post() {
     if (regs_[kMemCfg0] || regs_[kMemCfg1]) return;
-    u32 halves[4] = {}, base = kLowWindow;
+    // The R10000's boards have all of it in the high window, with the alias.
+    u32 halves[4] = {}, base = large_banks_ ? kHighWindow : kLowWindow;
+    if (large_banks_) regs_[kCpuMemAcc] |= kCpuMemAccAliasBig;
     for (std::size_t i = 0; i < banks_.size(); ++i) {
         const u64 size = banks_[i].subbank_size * banks_[i].subbanks;
+        if (base < kHighWindow && base + size > kLowWindowEnd) base = kHighWindow;
         halves[i] = kBankValid | (banks_[i].subbanks == 2 ? kBankSubbanks : 0) |
                     static_cast<u32>(((size >> bank_shift_) - 1) << 8) | (base >> bank_shift_);
         base += static_cast<u32>(size);

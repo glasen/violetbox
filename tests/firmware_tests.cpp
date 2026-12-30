@@ -122,6 +122,82 @@ Bytes loader() {
     return f;
 }
 
+// A loader for 64-bit machines as sash64 is one: an ELF file that is not
+// linked yet, with the relocations that has. It writes "hello", 15 characters
+// of its first argument, the last digit of the first free page of memory in
+// the PROM's list, and what it reads in the middle of a file.
+Bytes loader64(const std::string& file) {
+    constexpr std::size_t kText = 64, kTextSize = 0x400, kData = kText + kTextSize, kDataSize = 0x100, kSymbols = kData + kDataSize;
+    struct Relocation { u32 at, symbol, type; u64 addend; };
+    std::vector<Relocation> in_text;
+    std::vector<u32> c{as::DADDIU(as::sp, as::sp, -96), as::SD(as::ra, 80, as::sp), as::SD(as::a1, 72, as::sp)};
+    const auto address = [&](unsigned reg, u32 at) {  // of data, in four parts; as compilers do it, with at for the upper half
+        const u32 here = static_cast<u32>(c.size()) * 4;
+        in_text.insert(in_text.end(), {{here, 2, 29, at}, {here + 4, 2, 28, at}, {here + 12, 2, 5, at}, {here + 20, 2, 6, at}});
+        c.insert(c.end(), {as::LUI(reg, 0), as::DADDIU(reg, reg, 0), as::DSLL32(reg, reg, 0), as::LUI(as::t0, 0), as::DADDU(reg, reg, as::t0), as::DADDIU(reg, reg, 0)});
+    };
+    const auto call64 = [&](unsigned number) {
+        c.insert(c.end(), {as::LUI(as::t9, 0xA000), as::LD(as::t9, 0x1000 + 64, as::t9), as::LD(as::t9, static_cast<s32>(number * 8), as::t9), JALR(as::t9), as::NOP});
+    };
+    const auto number = [&](unsigned reg, s32 v) { c.push_back(as::ADDIU(reg, 0, v)); };
+    const auto copy_register = [&](unsigned to, unsigned from) { c.push_back(as::DADDU(to, from, 0)); };
+    const auto write_from = [&](unsigned reg, unsigned length) {
+        copy_register(as::a1, reg), number(as::a0, 1), number(as::a2, static_cast<s32>(length)), copy_register(as::a3, as::sp);
+        call64(kWriteCall);
+    };
+    const u32 jump = static_cast<u32>(c.size()) * 4;  // to the function at the end, by its own symbol
+    in_text.push_back({jump, 3, 4, 0});
+    c.insert(c.end(), {0x0C000000u, as::NOP});
+    c.push_back(as::LD(as::t0, 72, as::sp)), c.push_back(as::LD(as::t0, 0, as::t0));  // argv[0]
+    write_from(as::t0, 15);
+    // The third descriptor: free memory from the third page on.
+    number(as::a0, 0), call64(18);
+    copy_register(as::a0, as::v0), call64(18);
+    copy_register(as::a0, as::v0), call64(18);
+    c.push_back(as::LD(as::t0, 8, as::v0));
+    c.insert(c.end(), {as::ADDIU(as::t0, as::t0, '0'), as::SD(as::t0, 24, as::sp), as::DADDIU(as::t0, as::sp, 31)});
+    write_from(as::t0, 1);
+    // Open, Seek (by a pair of longs), Read
+    address(as::a0, 0x20), number(as::a1, 0), c.push_back(as::DADDIU(as::a2, as::sp, 32)), call64(23);
+    c.insert(c.end(), {as::SD(0, 40, as::sp), as::ADDIU(as::t0, 0, 0x80 + 0x200), as::SD(as::t0, 48, as::sp)});
+    c.push_back(as::LD(as::a0, 32, as::sp)), c.push_back(as::DADDIU(as::a1, as::sp, 40)), number(as::a2, 0), call64(28);
+    c.push_back(as::LD(as::a0, 32, as::sp)), c.push_back(as::DADDIU(as::a1, as::sp, 56)), number(as::a2, 7), copy_register(as::a3, as::sp), call64(kReadCall);
+    c.push_back(as::DADDIU(as::t0, as::sp, 56));
+    write_from(as::t0, 7);
+    // Return to the PROM.
+    c.insert(c.end(), {as::LD(as::ra, 80, as::sp), as::JR(as::ra), as::DADDIU(as::sp, as::sp, 96)});
+    const u32 function = static_cast<u32>(c.size()) * 4;
+    c.insert(c.end(), {as::DADDIU(as::sp, as::sp, -32), as::SD(as::ra, 16, as::sp)});
+    address(as::t1, 0x80);  // where a pointer to the text is
+    c.push_back(as::LD(as::t1, 0, as::t1));
+    write_from(as::t1, 6);
+    c.insert(c.end(), {as::LD(as::ra, 16, as::sp), as::JR(as::ra), as::DADDIU(as::sp, as::sp, 32)});
+    CHECK(c.size() * 4 <= kTextSize);
+
+    const std::size_t with = kSymbols + 4 * 24, without = with + in_text.size() * 24, headers = without + 16;
+    Bytes f(headers + 6 * 64);
+    chars(f, 0, "\x7F" "ELF");
+    f[4] = 2, f[5] = 2;
+    be16(f, 16, 1), be16(f, 18, 8), be64(f, 40, headers), be16(f, 60, 6);
+    for (std::size_t i = 0; i < c.size(); ++i) be32(f, kText + i * 4, c[i]);
+    chars(f, kData + 0x10, "hello\n"), chars(f, kData + 0x20, file);
+    be64(f, kData + 0x80, 0x10);  // the addend is in place
+    const auto symbol = [&](unsigned n, u32 section, u64 value) { be16(f, kSymbols + n * 24 + 6, section), be64(f, kSymbols + n * 24 + 8, value); };
+    symbol(1, 1, 0), symbol(2, 2, 0), symbol(3, 1, function);
+    for (std::size_t i = 0; i < in_text.size(); ++i) {
+        const auto& r = in_text[i];
+        be64(f, with + i * 24, r.at), be32(f, with + i * 24 + 8, r.symbol), be32(f, with + i * 24 + 12, r.type), be64(f, with + i * 24 + 16, r.addend);
+    }
+    be64(f, without, 0x80), be32(f, without + 8, 2), be32(f, without + 12, 18);
+    const auto section = [&](unsigned n, u32 type, u64 flags, u64 offset, u64 size, u32 link, u32 info, u64 align) {
+        const std::size_t at = headers + n * 64;
+        be32(f, at + 4, type), be64(f, at + 8, flags), be64(f, at + 24, offset), be64(f, at + 32, size), be32(f, at + 40, link), be32(f, at + 44, info), be64(f, at + 48, align);
+    };
+    section(1, 1, 6, kText, kTextSize, 0, 0, 4), section(2, 1, 3, kData, kDataSize, 0, 0, 0x8000);  // (so far that the parts carry)
+    section(3, 2, 0, kSymbols, 4 * 24, 0, 0, 8), section(4, 4, 0, with, in_text.size() * 24, 3, 1, 8), section(5, 9, 0, without, 16, 3, 2, 8);
+    return f;
+}
+
 void efs_directory(Bytes& b, std::size_t at, const std::vector<std::pair<std::string, u32>>& entries) {
     be16(b, at, 0xBEEF), b[at + 3] = static_cast<u8>(entries.size());
     std::size_t end = kBlock;
@@ -216,9 +292,9 @@ ReadAt over(const Bytes& b) {
 }
 
 // A disk with the loader "prog" in its volume header, EFS on partition 0 and XFS on 1.
-Bytes disk() {
+Bytes disk(const Bytes& program = loader()) {
     constexpr unsigned kEfsAt = 256, kXfsAt = 1024;
-    const Bytes program = loader(), root = efs(kernel()), second = xfs(false);
+    const Bytes root = efs(kernel()), second = xfs(false);
     Bytes b(4u << 20);
     be32(b, 0, 0x0BE5A941);
     chars(b, 72, "prog"), be32(b, 80, 10), be32(b, 84, static_cast<u32>(program.size()));
@@ -237,14 +313,17 @@ struct TestIndy {
     std::string path = (std::filesystem::temp_directory_path() / ("sg_firmware_test" + std::to_string(std::random_device{}()) + ".img")).string();
     std::unique_ptr<ip22::Indy> indy;
     std::string out;
-    explicit TestIndy(unsigned ram_mb = 32, bool graphics = false, const Bytes& image = disk(), const Bytes& cd = {}, u64 size = 0, const std::string& folder = "") {
+    explicit TestIndy(unsigned ram_mb = 32, bool graphics = false, const Bytes& image = disk(), const Bytes& cd = {}, u64 size = 0, const std::string& folder = "",
+                      ip22::Board board = ip22::Board::Indy) {
         if (!cd.empty()) std::ofstream(path + ".cd", std::ios::binary).write(reinterpret_cast<const char*>(cd.data()), static_cast<std::streamsize>(cd.size()));
         std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(image.data()), static_cast<std::streamsize>(image.size()));
         if (size) std::filesystem::resize_file(path, size);
         ip22::IndyConfig c;
         c.graphics = graphics, c.ram_mb = ram_mb, c.cpu_hz = 100e6, c.disk_image = path, c.console = graphics ? 'g' : 'd';
         if (!cd.empty()) c.cdrom_images = {path + ".cd"};
-        c.cpu_name = "R4400SC", c.graphics_name = "XL24";
+        c.board = board, c.cpu_name = "R4400SC", c.graphics_name = "XL24";
+        if (board != ip22::Board::Indy) c.machine_name = "SGI Indigo2";
+        if (board == ip22::Board::Indigo2R10000) c.cpu_core = mips::Core::R10000, c.prid = 0x0926, c.cpu_config = mips::R4000::kR10000Config, c.cpu_name = "R10000";
         indy = std::make_unique<ip22::Indy>(c);
         indy->use_builtin_prom(folder);
         indy->rtc().power_on();
@@ -391,6 +470,31 @@ TEST(firmware_moves_a_relocatable_program) {
     for (const Bytes& good : {loader(), elf})
         for (std::size_t size = 0; size < good.size(); size += 7) read_program(Bytes(good.begin(), good.begin() + static_cast<std::ptrdiff_t>(size)), 0x89000000, p, moved, error);
     CHECK(!read_program(Bytes(100), 0x89000000, p, moved, error));
+}
+
+TEST(firmware_links_a_64_bit_program) {
+    Program p;
+    bool moved = false;
+    std::string error;
+    const Bytes good = loader64("x");
+    const u64 top = 0xA800000029000000;
+    CHECK(read_program(good, top, p, moved, error) && moved && p.segments.size() == 1);
+    if (p.segments.size() != 1) return;
+    const auto& s = p.segments[0];
+    const u64 text = u64{get32(s.data, 0x8080)} << 32 | get32(s.data, 0x8084);
+    CHECK(s.address + s.data.size() <= top && p.entry == s.address && text == s.address + 0x8010);
+    for (std::size_t size = 0; size < good.size(); size += 7) read_program(Bytes(good.begin(), good.begin() + static_cast<std::ptrdiff_t>(size)), top, p, moved, error);
+    for (unsigned seed = 1; seed < 3000; ++seed) {  // damaged ones are refused, or not, but nothing is written elsewhere
+        Bytes bad = good;
+        u32 r = seed * 2654435761u;
+        for (unsigned i = 0; i < 4; ++i) {
+            r = r * 1664525u + 1013904223u;
+            bad[0x500 + (r >> 8) % (bad.size() - 0x500)] = static_cast<u8>(r >> 24);
+        }
+        read_program(bad, top, p, moved, error);
+    }
+    CHECK(physical_address(0xA800000020001000) == 0x20001000u && physical_address(0xFFFFFFFF9FC00000) == 0x1FC00000u);
+    CHECK(physical_address(0x88002000) == 0x08002000u && !physical_address(0xFFFFFFFFC0000000) && !physical_address(0x1000));
 }
 
 TEST(firmware_starts_programs) {
@@ -697,4 +801,39 @@ TEST(firmware_installs_from_the_network) {
 TEST(firmware_shows_the_configuration) {
     TestIndy m;
     CHECK(m.until("SGI Indy: R4400SC, 100 MHz  |  No graphics  |  32 MB RAM\r\n"));
+}
+
+// More memory than KSEG0 reaches, a second SCSI bus, and the settings in an EEPROM.
+TEST(firmware_starts_an_indigo2) {
+    TestIndy m(384, false, disk(), {}, 0, "", ip22::Board::Indigo2);
+    CHECK(m.until("SGI Indigo2: R4400SC, 100 MHz  |  No graphics  |  384 MB RAM\r\n"));
+    CHECK(m.until(">> "));
+    const auto& bus = m.indy->bus();
+    CHECK(bus.host_read_ptr(0x17FFF000) && !bus.host_read_ptr(0x18000000) && bus.host_read_ptr(0x20000000) && bus.host_read_ptr(0x27FFF000));
+    m.type("setenv volume 33\r");
+    CHECK(m.until(">> "));
+    const std::vector<u8> settings = m.indy->nvram_image();
+    CHECK(settings[232] == '3' && settings[233] == '3');
+    m.type("init\r");
+    CHECK(m.until(">> ", 6));
+    m.type("printenv volume\r");
+    CHECK(m.until("volume=33"));
+}
+
+// Its interface has 64-bit numbers and addresses.
+TEST(firmware_starts_64_bit_programs) {
+    for (unsigned ram_mb : {64u, 512u}) {
+        TestIndy m(ram_mb, false, disk(loader64("dksc(0,1,0)/unix")), {}, 0, "", ip22::Board::Indigo2R10000);
+        CHECK(m.until("SGI Indigo2: R10000, 100 MHz  |  No graphics  |  " + std::to_string(ram_mb) + " MB RAM\r\n"));
+        const u8* const block = m.indy->bus().host_read_ptr(0x20001000);
+        CHECK(block && block == m.indy->bus().host_read_ptr(0x1000) && std::memcmp(block + 4, "SCRA", 4) == 0);
+        m.type("\x1B");
+        CHECK(m.until(">> "));
+        m.type("boot -f dksc(0,1,8)prog\r");
+        CHECK(m.until("hello\r\ndksc(0,1,8)prog2netaddr"));
+        CHECK(m.until(">> "));
+        m.type("hinv\r");
+        CHECK(m.until("R10000"));
+        CHECK(m.until(">> "));
+    }
 }

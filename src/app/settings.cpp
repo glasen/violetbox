@@ -256,6 +256,7 @@ std::vector<std::string> configuration_notes(const Settings& s) {
 ip22::IndyConfig Settings::indy_config() const {
     ip22::IndyConfig c;
     c.board = platform_of(*this).board.value_or(ip22::Board::Indy);
+    c.machine_name = std::string("SGI ") + platform_of(*this).name;
     c.ram_mb = ram_mb;
     c.cpu_hz = cpu_mhz * 1.0e6;
     if (const CpuModel* m = find_cpu_model(cpu)) {

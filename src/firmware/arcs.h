@@ -6,6 +6,9 @@
 // is then done here, on the registers and the memory, and the processor goes
 // on at the caller's return address.
 //
+// For a processor that runs IRIX's 64-bit kernels (the R10000) the interface has
+// 64-bit numbers and addresses; `wide` tells.
+//
 // It talks over the serial console, or with a graphics board over the screen
 // (see screen.h), the keyboard and the mouse. It needs no memory of its
 // own but the system parameter block (physical page 1): tables, settings and
@@ -50,11 +53,15 @@ public:
     };
     // What it needs from the machine around it.
     struct Host {
+        bool wide = false;
         u32 rom_base = 0x1FC00000;  // physical
         u32 ram_base = 0, ram_bytes = 0;
+        u32 ram_end = 0;  // of the memory from ram_base on without a gap, which programs get
         double cpu_hz = 0;
         u32 scache_bytes = 0;
+        unsigned scsi_adapters = 1;  // the drives are on the first
         std::string system;    // "SGI-IP22"
+        std::string serial = "IP22 tty";  // what the serial ports are called
         std::string graphics;  // the board's name; empty: none
         std::string machine, cpu, board;  // the names people know, to show
         std::vector<Setting> settings;
@@ -120,22 +127,29 @@ private:
     };
     struct Running {
         std::array<u64, 32> registers{};  // of the program that started this one
-        u32 low = 0, high = 0;
+        u64 low = 0, high = 0;
         bool called = false;  // started by a program, not by the PROM
     };
     struct Component {
         u32 parent = 0, child = 0, peer = 0;  // indices, 0 for none
+        u32 type = 0, key = 0;
+        std::string name;
     };
 
-    // Guest memory (KSEG0 and KSEG1 addresses)
-    u8* memory(u32 address) const;
-    bool get(u32 address, u8* out, std::size_t size) const;
-    bool put(u32 address, const u8* data, std::size_t size);
-    bool put32(u32 address, u32 value);
-    std::string text(u32 address) const;
+    // Guest memory, by addresses that are not mapped
+    u8* memory(u64 address) const;
+    bool get(u64 address, u8* out, std::size_t size) const;
+    bool put(u64 address, const u8* data, std::size_t size);
+    bool put32(u64 address, u32 value);
+    bool put_long(u64 address, u64 value);  // of the interface's size
+    u64 ram_address(u32 physical) const { return (host_.wide ? 0xA800000000000000u : 0xFFFFFFFF80000000u) + physical; }
+    u32 long_size() const { return host_.wide ? 8 : 4; }
+    std::string text(u64 address) const;
     // The ROM's contents
     void rom32(u32 offset, u32 value);
-    u32 rom_address(u32 offset) const { return 0xA0000000u | (host_.rom_base + offset); }
+    void rom_long(u32 offset, u64 value);
+    u64 rom_address(u32 offset) const { return 0xFFFFFFFFA0000000u | (host_.rom_base + offset); }
+    u32 rom_offset(u64 address) const;  // ~0: it is not in the ROM
     void gate(u32 offset, u32 number);
     void write_tables();
     void write_components();
@@ -148,17 +162,17 @@ private:
     const std::string* environment(const std::string& name) const;
     void define(const std::string& name, const std::string& value);  // empty: removes it
     u32 set_environment(const std::string& name, const std::string& value);
-    u32 environment_text(const std::string& name, const std::string& value);
+    u64 environment_text(const std::string& name, const std::string& value);
 
     // The calls; what they return goes to v0
     bool call(unsigned number);  // false: not finished
-    u32 open(const std::string& path, u32 mode, u32 result);
-    u32 read(u32 fd, u32 buffer, u32 count, u32 result, bool& finished);
-    u32 write(u32 fd, u32 buffer, u32 count, u32 result);
-    u32 seek(u32 fd, u32 offset, u32 how);
-    u32 directory_entries(u32 fd, u32 buffer, u32 count, u32 result);
-    u32 file_information(u32 fd, u32 buffer);
-    u32 control(u32 fd, u32 command, u32 argument);
+    u32 open(const std::string& path, u32 mode, u64 result);
+    u32 read(u32 fd, u64 buffer, u32 count, u64 result, bool& finished);
+    u32 write(u32 fd, u64 buffer, u32 count, u64 result);
+    u32 seek(u32 fd, u64 offset, u32 how);
+    u32 directory_entries(u32 fd, u64 buffer, u32 count, u64 result);
+    u32 file_information(u32 fd, u64 buffer);
+    u32 control(u32 fd, u32 command, u64 argument);
     Open* opened(u32 fd);
 
     static bool parse(const std::string& path, std::vector<std::pair<std::string, unsigned>>& parts, std::string& rest);
@@ -168,9 +182,9 @@ private:
     static ReadAt reader(ScsiDisk& disk, u64 base, u64 size);
 
     // Programs
-    u32 load(const std::string& path, u32 top, u32& entry, u32& low, u32& high);
-    u32 room() const;  // what lies below this address is free
-    void start(u32 entry, u32 stack, u32 argc, u32 argv, u32 envp, u32 low, u32 high, bool called);
+    u32 load(const std::string& path, u64 top, u64& entry, u64& low, u64& high);
+    u64 room() const;  // what lies below this address is free
+    void start(u64 entry, u64 stack, u64 argc, u64 argv, u64 envp, u64 low, u64 high, bool called);
     u32 run(std::vector<std::string> arguments);  // from the PROM itself
     void program_returned();
 
@@ -194,6 +208,7 @@ private:
     void choose(std::size_t item);
     void autoboot();
     std::vector<Source> sources() const;
+    const char* installer() const { return host_.wide ? "sash64" : "sashARCS"; }  // the loader on IRIX's CDs
     std::string install(const Source& source);  // returns what is wrong, if it cannot start
     void enter_monitor();
     void monitor_key(u8 c);

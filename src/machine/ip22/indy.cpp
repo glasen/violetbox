@@ -306,20 +306,33 @@ void Indy::load_prom_image(const u8* data, std::size_t size) {
 }
 
 void Indy::use_builtin_prom(const std::string& install_folder) {
-    if (config_.board != Board::Indy) throw std::invalid_argument("the built-in PROM is for the Indy only");
+    const bool indigo2 = full_house(config_.board), r10000 = config_.board == Board::Indigo2R10000;
     using Setting = firmware::Arcs::Setting;
     firmware::Arcs::Host h;
     h.rom_base = kProm;
-    h.ram_base = kRamBase, h.ram_bytes = config_.ram_mb << 20;
+    h.wide = r10000;
+    h.ram_base = r10000 ? kRamBaseR10000 : kRamBase, h.ram_bytes = config_.ram_mb << 20;
+    h.ram_end = h.ram_base + (r10000 ? h.ram_bytes : std::min(h.ram_bytes, 256u << 20));  // the rest is beyond KSEG0
     h.cpu_hz = config_.cpu_hz;
     h.scache_bytes = config_.scache_bytes;
-    h.system = "SGI-IP22", h.machine = "SGI Indy";
+    h.system = r10000 ? "SGI-IP28" : "SGI-IP22", h.machine = config_.machine_name;
+    if (r10000) h.serial = "IP28 tty";
     h.cpu = config_.cpu_name, h.board = gfx_ ? config_.graphics_name : "No graphics";
     if (gfx_) {
         using G = IndyConfig::GraphicsBoard;
-        h.graphics = config_.graphics_board == G::Xl24 ? "SGI-Indy 24-bit" : config_.graphics_board == G::Xl8 ? "SGI-Indy 8-bit" : "SGI-GR3-Elan";
+        switch (config_.graphics_board) {
+            case G::Xl8: h.graphics = "SGI-Indy 8-bit"; break;
+            case G::Xl24: h.graphics = indigo2 ? "SGI-XL" : "SGI-Indy 24-bit"; break;
+            case G::Xz: h.graphics = indigo2 ? "SGI-GR3-XZ" : "SGI-GR3-Elan"; break;
+            case G::Elan: h.graphics = "SGI-GR3-Elan"; break;
+            case G::Extreme: h.graphics = "SGI-GU1-Extreme"; break;
+            case G::SolidImpact: h.graphics = "SGI-Solid Impact"; break;
+            case G::HighImpact1: case G::HighImpact4: h.graphics = "SGI-High Impact"; break;
+            case G::HighImpactAa: h.graphics = "SGI-High-AA Impact"; break;
+            case G::MaxImpact1: case G::MaxImpact4: h.graphics = "SGI-Maximum Impact"; break;
+        }
     }
-    // (The layout IRIX knows as revision 8.)
+    // (The layout IRIX knows as revision 8; the R10000's revision 9 only adds a setting.)
     h.settings = {
         {"OSLoadOptions", 98, 12}, {"SystemPartition", 4, 48}, {"OSLoadPartition", 130, 48}, {"OSLoader", 52, 18}, {"OSLoadFilename", 70, 28},
         {"AutoLoad", 178, 1, Setting::Form::YesNo}, {"rbaud", 238, 1}, {"TimeZone", 122, 8}, {"console", 2, 2}, {"diagmode", 179, 2},
@@ -328,11 +341,12 @@ void Indy::use_builtin_prom(const std::string& install_folder) {
         {"nogui", 237, 1}, {"netaddr", 181, 4, Setting::Form::NetAddress}, {"eaddr", kNvramEaddr, 6, Setting::Form::EthernetAddress},
         {"passwd_key", 197, 17}, {"netpasswd_key", 214, 17},
     };
+    h.scsi_adapters = indigo2 ? 2 : 1;
     if (disk_) h.drives.push_back({1, false, disk_.get()});
     if (cdrom()) h.drives.push_back({4, true, cdrom()});
     h.read_nvram = [this](unsigned at) { return nvram_byte(at); };
-    h.write_nvram = [this](unsigned at, u8 v) { rtc().write(kNvramBase + at, v); };
-    h.finish_nvram = [this] { rtc().write(kNvramBase + kNvramChecksum, nvram_checksum()); };
+    h.write_nvram = [this](unsigned at, u8 v) { set_nvram_byte(at, v); };
+    h.finish_nvram = [this] { set_nvram_byte(kNvramChecksum, nvram_checksum()); };
     h.time = [this] {
         const auto digits = [this](unsigned at, u8 mask) {
             const u8 v = rtc().read(at) & mask;
@@ -352,12 +366,12 @@ void Indy::use_builtin_prom(const std::string& install_folder) {
         if (!(status & kFull)) return std::nullopt;
         return std::pair{ioc_.kbc().read_data(), (status & kFromMouse) != 0};
     };
-    h.power_on = [this] {
+    h.power_on = [this, indigo2] {
         mc_.map_banks_as_post();
         Kbc8042& kbc = ioc_.kbc();
-        // Out of reset: the parallel port, keyboard and mouse, and ISDN; the light is green.
+        // Out of reset: the parallel port, keyboard and mouse, and ISDN or EISA; the light is green.
         constexpr unsigned kIocReset = 0x1C;
-        ioc_.write(kIocReset, 0x1B);
+        ioc_.write(kIocReset, indigo2 ? 0x17 : 0x1B);
         kbc.reset();
         kbc.write_command(0xD4), kbc.write_data(0xF4);  // the mouse reports
         while (kbc.read_status() & 1) kbc.read_data();

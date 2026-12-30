@@ -35,8 +35,8 @@ enum Call : unsigned {
 
 // The ROM's layout
 constexpr u32 kGatesAt = 0x1000, kGateSize = 16;
-constexpr u32 kArcsTable = 0x2000, kSgiTable = 0x2100, kSystemId = 0x2200, kTime = 0x2220;
-constexpr u32 kComponents = 0x3000, kComponentSize = 64, kIdentifiers = 0x4000;  // (36 bytes of each are used)
+constexpr u32 kArcsTable = 0x2000, kSgiTable = 0x2200, kSystemId = 0x2300, kTime = 0x2320;
+constexpr u32 kComponents = 0x3000, kComponentSize = 64, kIdentifiers = 0x4000;  // (36 or 56 bytes of each are used)
 constexpr u32 kMemoryList = 0x5000;
 constexpr u32 kText = 0x10000, kTextEnd = 0x60000;
 constexpr u32 kDoorbell = 0x7F000;
@@ -45,7 +45,6 @@ constexpr u32 kParameterBlock = 0x1000;
 constexpr u32 kRestartBlock = 0x1100, kSaveArea = 512;  // in the same page; programs note the state of the boot in it
 constexpr u32 kPage = 4096, kStack = 0x10000;
 constexpr u32 kSector = 512;
-constexpr const char* kInstaller = "sashARCS";
 constexpr const char* kServer = "10.0.2.2";
 constexpr const char* kNoSource = "There is no CD with IRIX's installation tools in the drive, and no folder with them on the network.";
 
@@ -69,8 +68,10 @@ u32 be32(const u8* p) { return u32{p[0]} << 24 | u32{p[1]} << 16 | u32{p[2]} << 
 void put_be32(u8* p, u32 v) {
     for (unsigned i = 0; i < 4; ++i) p[i] = static_cast<u8>(v >> (24 - 8 * i));
 }
+void put_be64(u8* p, u64 v) { put_be32(p, static_cast<u32>(v >> 32)), put_be32(p + 4, static_cast<u32>(v)); }
 void put_be16(u8* p, u32 v) { p[0] = static_cast<u8>(v >> 8), p[1] = static_cast<u8>(v); }
 u64 extended(u32 v) { return static_cast<u64>(static_cast<s64>(static_cast<s32>(v))); }
+u32 physical(u64 address) { return static_cast<u32>(physical_address(address).value_or(~0u)); }
 
 template <typename... A>
 std::string format(const char* f, A... a) {
@@ -173,32 +174,41 @@ void Arcs::service() {
 
 // ---- Guest memory and the ROM ---------------------------------------------
 
-u8* Arcs::memory(u32 address) const {
-    return address >= 0x80000000u && address < 0xC0000000u ? bus_.host_read_ptr(address & 0x1FFFFFFFu) : nullptr;
+u8* Arcs::memory(u64 address) const {
+    const auto at = physical_address(address);
+    return at ? bus_.host_read_ptr(*at) : nullptr;
 }
 
-bool Arcs::get(u32 address, u8* out, std::size_t size) const {
+bool Arcs::get(u64 address, u8* out, std::size_t size) const {
     while (size) {
         const std::size_t part = std::min<std::size_t>(size, kPage - address % kPage);
         const u8* const p = memory(address);
         if (!p) return false;
         std::memcpy(out, p, part);
-        address += static_cast<u32>(part), out += part, size -= part;
+        address += part, out += part, size -= part;
     }
     return true;
 }
 
-bool Arcs::put(u32 address, const u8* data, std::size_t size) {
-    return address >= 0x80000000u && address < 0xC0000000u && bus_.write_block(address & 0x1FFFFFFFu, data, size);
+bool Arcs::put(u64 address, const u8* data, std::size_t size) {
+    const auto at = physical_address(address);
+    return at && bus_.write_block(*at, data, size);
 }
 
-bool Arcs::put32(u32 address, u32 value) {
+bool Arcs::put32(u64 address, u32 value) {
     u8 b[4];
     put_be32(b, value);
     return put(address, b, sizeof b);
 }
 
-std::string Arcs::text(u32 address) const {
+bool Arcs::put_long(u64 address, u64 value) {
+    if (!host_.wide) return put32(address, static_cast<u32>(value));
+    u8 b[8];
+    put_be64(b, value);
+    return put(address, b, sizeof b);
+}
+
+std::string Arcs::text(u64 address) const {
     std::string s;
     for (u8 c = 0; s.size() < 4096 && get(address, &c, 1) && c; ++address) s.push_back(static_cast<char>(c));
     return s;
@@ -206,8 +216,15 @@ std::string Arcs::text(u32 address) const {
 
 void Arcs::rom32(u32 offset, u32 value) { put_be32(&rom_[offset], value); }
 
+void Arcs::rom_long(u32 offset, u64 value) { host_.wide ? put_be64(&rom_[offset], value) : put_be32(&rom_[offset], static_cast<u32>(value)); }
+
+u32 Arcs::rom_offset(u64 address) const {
+    const auto at = physical_address(address);
+    return at && *at >= host_.rom_base && *at < host_.rom_base + rom_.size() ? static_cast<u32>(*at) - host_.rom_base : ~0u;
+}
+
 void Arcs::gate(u32 offset, u32 number) {
-    const u32 bell = rom_address(kDoorbell + number * 4);
+    const u32 bell = static_cast<u32>(rom_address(kDoorbell + number * 4));
     rom32(offset, 0x3C030000u | ((bell + 0x8000) >> 16));      // lui   v1, ...
     rom32(offset + 4, 0xAC630000u | (bell & 0xFFFFu));         // sw    v1, ...(v1)
     rom32(offset + 8, 0x1000FFFFu);                            // b     .
@@ -220,8 +237,8 @@ void Arcs::write_tables() {
     for (u32 vector : {0x200u, 0x280u, 0x300u, 0x380u}) gate(vector, kException);
     const auto at = [this](unsigned n) { return rom_address(kGatesAt + n * kGateSize); };
     for (unsigned n = 0; n < kGates; ++n) gate(kGatesAt + n * kGateSize, n);
-    for (unsigned n = 0; n < kArcsCalls; ++n) rom32(kArcsTable + n * 4, n == kReserved1 || n == kReserved2 ? 0 : at(n));
-    for (unsigned n = kArcsCalls; n < kLastCall; ++n) rom32(kSgiTable + (n - kArcsCalls) * 4, at(n));
+    for (unsigned n = 0; n < kArcsCalls; ++n) rom_long(kArcsTable + n * long_size(), n == kReserved1 || n == kReserved2 ? 0 : at(n));
+    for (unsigned n = kArcsCalls; n < kLastCall; ++n) rom_long(kSgiTable + (n - kArcsCalls) * long_size(), at(n));
     std::memcpy(&rom_[kSystemId], "SGI", 3);
 }
 
@@ -231,7 +248,7 @@ void Arcs::write_components() {
     u32 identifiers = kIdentifiers;
     const auto add = [&](u32 parent, Class c, Type t, u32 flags, u32 key, const std::string& name) {
         const u32 n = static_cast<u32>(components_.size());
-        components_.push_back({parent, 0, 0});
+        components_.push_back({parent, 0, 0, t, key, name});
         if (parent) {
             u32* link = &components_[parent].child;
             while (*link) link = &components_[*link].peer;
@@ -240,9 +257,10 @@ void Arcs::write_components() {
         const u32 p = kComponents + n * kComponentSize;
         rom32(p, c), rom32(p + 4, t), rom32(p + 8, flags);
         put_be16(&rom_[p + 12], 1), put_be16(&rom_[p + 14], 10);  // version, revision
-        rom32(p + 16, key), rom32(p + 20, 1);                     // key, affinity
+        const u32 at = p + 16, size = long_size();                // key, affinity, configuration data, name
+        rom_long(at, key), rom_long(at + size, 1);
         if (!name.empty()) {
-            rom32(p + 28, static_cast<u32>(name.size() + 1)), rom32(p + 32, rom_address(identifiers));
+            rom_long(at + 3 * size, name.size() + 1), rom_long(at + 4 * size, rom_address(identifiers));
             std::memcpy(&rom_[identifiers], name.c_str(), name.size() + 1);
             identifiers += (static_cast<u32>(name.size()) + 4) & ~3u;
         }
@@ -256,17 +274,23 @@ void Arcs::write_components() {
     };
     const u32 config = static_cast<u32>(cpu_.cp0_read(16));
     const u32 implementation = static_cast<u32>(cpu_.cp0_read(15)) >> 8 & 0xFF;
-    const bool r4000 = cpu_.core() == mips::Core::R4000;
-    const std::string name = implementation == 0x20 ? "R4600" : implementation == 0x23 ? "R5000"
+    const bool r4000 = cpu_.core() == mips::Core::R4000, r10000 = cpu_.core() == mips::Core::R10000;
+    const std::string name = r10000 ? "R10000" : implementation == 0x20 ? "R4600" : implementation == 0x23 ? "R5000"
                              : (cpu_.cp0_read(15) & 0xF0) >= 0x40 ? "R4400" : "R4000";
     const u32 ways = r4000 ? 1 : 2;
     const u32 root = add(0, kSystemClass, kArc, 0, 0, host_.system);
     const u32 cpu = add(root, kProcessorClass, kCpu, 0, 0, "MIPS-" + name);
     const u32 fpu = add(cpu, kProcessorClass, kFpu, 0, 0, "MIPS-" + name + "FPC");
     (void)fpu;
-    add(cpu, kCacheClass, kPrimaryICache, 0, cache(ways, config & 0x20 ? 32 : 16, 0x1000u << (config >> 9 & 7)), "");
-    add(cpu, kCacheClass, kPrimaryDCache, 0, cache(ways, config & 0x10 ? 32 : 16, 0x1000u << (config >> 6 & 7)), "");
-    if (host_.scache_bytes) add(cpu, kCacheClass, kSecondaryCache, 0, cache(1, r4000 ? 16u << (config >> 22 & 3) : 32, host_.scache_bytes), "");
+    if (r10000) {
+        add(cpu, kCacheClass, kPrimaryICache, 0, cache(2, 64, 0x1000u << (config >> 29 & 7)), "");
+        add(cpu, kCacheClass, kPrimaryDCache, 0, cache(2, 32, 0x1000u << (config >> 26 & 7)), "");
+        add(cpu, kCacheClass, kSecondaryCache, 0, cache(2, config & 0x2000 ? 128 : 64, host_.scache_bytes), "");
+    } else {
+        add(cpu, kCacheClass, kPrimaryICache, 0, cache(ways, config & 0x20 ? 32 : 16, 0x1000u << (config >> 9 & 7)), "");
+        add(cpu, kCacheClass, kPrimaryDCache, 0, cache(ways, config & 0x10 ? 32 : 16, 0x1000u << (config >> 6 & 7)), "");
+        if (host_.scache_bytes) add(cpu, kCacheClass, kSecondaryCache, 0, cache(1, r4000 ? 16u << (config >> 22 & 3) : 32, host_.scache_bytes), "");
+    }
     add(cpu, kMemoryClass, kMemory, 0, host_.ram_bytes / kPage, "main");
     if (!host_.graphics.empty()) {
         const u32 screen = kOutput | (graphical_ ? u32{kConsoleOut} : 0);
@@ -282,9 +306,10 @@ void Arcs::write_components() {
                               d.cdrom ? "TOSHIBA CD-ROM XM-3401TA" : "SGI SEAGATE ST31200N");
         add(drive, kPeripheralClass, kDiskPeripheral, flags, 0, "");
     }
+    for (u32 n = 1; n < host_.scsi_adapters; ++n) add(root, kAdapterClass, kScsiAdapter, 0, n, "WD33C93A");
     for (u32 port = 0; port < 2; ++port) {
         const u32 flags = kInput | kOutput | (port || graphical_ ? 0 : kConsoleIn | kConsoleOut);
-        const u32 serial = add(root, kControllerClass, kSerialController, flags, port, "IP22 tty");
+        const u32 serial = add(root, kControllerClass, kSerialController, flags, port, host_.serial);
         add(serial, kPeripheralClass, kLinePeripheral, flags, 0, "");
     }
     add(root, kControllerClass, kAudioController, kOutput, 0x4010, "HAL2");
@@ -301,15 +326,17 @@ void Arcs::write_memory_list() {
     u32 at = kMemoryList;
     const auto add = [&](u32 type, u32 page, u32 count) {
         if (!count) return;
-        rom32(at, type), rom32(at + 4, page), rom32(at + 8, count);
-        at += 12;
+        const u32 size = long_size();
+        rom32(at, type), rom_long(at + size, page), rom_long(at + 2 * size, count);
+        at += 3 * size;
     };
-    const u32 first = host_.ram_base / kPage, end = first + host_.ram_bytes / kPage;
+    const u32 first = host_.ram_base / kPage, end = host_.ram_end / kPage;
     add(kExceptionBlock, first, 1);
     add(kParameterPage, first + 1, 1);
     std::vector<std::pair<u32, u32>> taken;
     for (const Running& r : running_) {
-        const u32 low = (r.low & 0x1FFFFFFFu) / kPage, high = ((r.high & 0x1FFFFFFFu) + kPage - 1) / kPage;
+        if (r.high <= r.low) continue;
+        const u32 low = physical(r.low) / kPage, high = physical(r.high - 1) / kPage + 1;
         if (low >= first + 2 && high <= end) taken.emplace_back(low, high);
     }
     std::sort(taken.begin(), taken.end());
@@ -320,7 +347,7 @@ void Arcs::write_memory_list() {
         page = std::max(page, high);
     }
     add(kFreeMemory, page, end - page);
-    rom32(at, ~0u), rom32(at + 8, 0);  // the end
+    rom32(at, ~0u), rom_long(at + 2 * long_size(), 0);  // the end
 }
 
 // ---- Settings -------------------------------------------------------------
@@ -427,13 +454,13 @@ u32 Arcs::set_environment(const std::string& name, const std::string& value) {
 
 // Puts "NAME=value" into the ROM; returns the value's address. Older texts
 // stay, as programs keep pointers to them, until the space is used up.
-u32 Arcs::environment_text(const std::string& name, const std::string& value) {
+u64 Arcs::environment_text(const std::string& name, const std::string& value) {
     const std::string line = name + "=" + value;
     const u32 size = static_cast<u32>(line.size()) + 1;
     if (size > kTextEnd - kText) return 0;
     if (text_end_ + size > kTextEnd) text_end_ = kText;
     std::memcpy(&rom_[text_end_], line.c_str(), size);
-    const u32 at = rom_address(text_end_ + static_cast<u32>(name.size()) + 1);
+    const u64 at = rom_address(text_end_ + static_cast<u32>(name.size()) + 1);
     text_end_ += size;
     return at;
 }
@@ -605,10 +632,10 @@ u32 Arcs::open_file(const std::string& path, bool directory, Open& out) const {
 
 Arcs::Open* Arcs::opened(u32 fd) { return fd < files_.size() && files_[fd] ? &*files_[fd] : nullptr; }
 
-u32 Arcs::open(const std::string& path, u32 mode, u32 result) {
+u32 Arcs::open(const std::string& path, u32 mode, u64 result) {
     constexpr std::size_t kMostFiles = 20;
     enum { kReadOnlyMode, kWriteOnlyMode, kReadWriteMode, kOpenDirectory = 7 };
-    put32(result, ~0u);
+    put_long(result, ~u64{0});
     if (mode > kReadWriteMode && mode != kOpenDirectory) return kReadOnly;  // nothing is created here
     Open o;
     if (const u32 error = open_file(path, mode == kOpenDirectory, o)) return error;
@@ -621,10 +648,10 @@ u32 Arcs::open(const std::string& path, u32 mode, u32 result) {
     if (fd >= kMostFiles) return kTooManyFiles;
     if (fd == files_.size()) files_.emplace_back();
     files_[fd] = std::move(o);
-    return put32(result, static_cast<u32>(fd)) ? kOk : kFault;
+    return put_long(result, fd) ? kOk : kFault;
 }
 
-u32 Arcs::read(u32 fd, u32 buffer, u32 count, u32 result, bool& finished) {
+u32 Arcs::read(u32 fd, u64 buffer, u32 count, u64 result, bool& finished) {
     Open* const f = opened(fd);
     if (!f || !f->readable) return kBadFile;
     if (f->kind == Open::Kind::Directory) return kIsDirectory;
@@ -637,11 +664,11 @@ u32 Arcs::read(u32 fd, u32 buffer, u32 count, u32 result, bool& finished) {
             }
             if (!put(buffer + read_done_++, &*c, 1)) break;
         }
-        put32(result, read_done_);
+        put_long(result, read_done_);
         read_done_ = 0;
         return kOk;
     }
-    put32(result, 0);
+    put_long(result, 0);
     const u64 size = f->kind == Open::Kind::Disk ? f->size : f->file.size();
     if (f->kind == Open::Kind::Disk && (f->position > size || count > size - f->position)) return kIoError;
     u32 done = 0;
@@ -655,43 +682,44 @@ u32 Arcs::read(u32 fd, u32 buffer, u32 count, u32 result, bool& finished) {
         if (!put(buffer + done, piece.data(), got)) return kFault;
         done += static_cast<u32>(got), f->position += got;
     }
-    return put32(result, done) ? kOk : kFault;
+    return put_long(result, done) ? kOk : kFault;
 }
 
-u32 Arcs::write(u32 fd, u32 buffer, u32 count, u32 result) {
+u32 Arcs::write(u32 fd, u64 buffer, u32 count, u64 result) {
     Open* const f = opened(fd);
     if (!f || !f->writable) return kBadFile;
     if (f->kind == Open::Kind::Console) {
         std::string s(std::min(count, 1u << 16), '\0');
         if (!get(buffer, reinterpret_cast<u8*>(s.data()), s.size())) return kFault;
         say(s);
-        put32(result, static_cast<u32>(s.size()));
+        put_long(result, s.size());
         return kOk;
     }
-    put32(result, 0);
+    put_long(result, 0);
     if (f->position % kSector || f->position > f->size || count > f->size - f->position) return kIoError;
     std::vector<u8> data(count);
     if (!get(buffer, data.data(), count)) return kFault;
     if (!f->disk->host_write(f->base + f->position, data.data(), count)) return kIoError;
     f->position += count;
-    return put32(result, count) ? kOk : kFault;
+    return put_long(result, count) ? kOk : kFault;
 }
 
-u32 Arcs::seek(u32 fd, u32 offset, u32 how) {
+u32 Arcs::seek(u32 fd, u64 offset, u32 how) {
     Open* const f = opened(fd);
-    u8 b[8];
+    u8 b[16];  // the upper and the lower half, each a long
     if (!f) return kBadFile;
     if (how > 1) return kInvalid;
-    if (!get(offset, b, sizeof b)) return kFault;
-    const s64 by = static_cast<s64>(u64{be32(b)} << 32 | be32(b + 4));
+    const u32 size = long_size();
+    if (!get(offset, b, 2 * size)) return kFault;
+    const s64 by = static_cast<s64>(u64{be32(b + size - 4)} << 32 | be32(b + 2 * size - 4));
     const s64 to = how ? static_cast<s64>(f->position + static_cast<u64>(by)) : by;
     if (to >= 0) f->position = static_cast<u64>(to);
-    put_be32(b, static_cast<u32>(f->position >> 32)), put_be32(b + 4, static_cast<u32>(f->position));
-    return put(offset, b, sizeof b) ? kOk : kFault;
+    return put_long(offset, f->position >> 32) && put_long(offset + size, f->position & 0xFFFFFFFFu) ? kOk : kFault;
 }
 
-u32 Arcs::directory_entries(u32 fd, u32 buffer, u32 count, u32 result) {
-    constexpr u32 kEntry = 40, kLongest = 32;
+u32 Arcs::directory_entries(u32 fd, u64 buffer, u32 count, u64 result) {
+    constexpr u32 kLongest = 32;
+    const u32 size = long_size(), entry = kLongest + 2 * size;
     Open* const f = opened(fd);
     if (!f) return kBadFile;
     if (f->kind != Open::Kind::Directory) return kNotDirectory;
@@ -699,32 +727,34 @@ u32 Arcs::directory_entries(u32 fd, u32 buffer, u32 count, u32 result) {
     for (; done < count && f->position < f->names.size(); ++done, ++f->position) {
         const std::string& name = f->names[f->position];
         const u32 length = std::min<u32>(static_cast<u32>(name.size()), kLongest - 1);
-        std::array<u8, kEntry> e{};
-        put_be32(e.data(), length);
-        std::memcpy(&e[5], name.data(), length);
-        if (!put(buffer + done * kEntry, e.data(), e.size())) return kFault;
+        std::vector<u8> e(entry);
+        put_be32(&e[size - 4], length);
+        std::memcpy(&e[size + 1], name.data(), length);
+        if (!put(buffer + u64{done} * entry, e.data(), e.size())) return kFault;
     }
-    return put32(result, done) ? kOk : kFault;
+    return put_long(result, done) ? kOk : kFault;
 }
 
-u32 Arcs::file_information(u32 fd, u32 buffer) {
+u32 Arcs::file_information(u32 fd, u64 buffer) {
     const Open* const f = opened(fd);
     if (!f) return kBadFile;
-    std::array<u8, 68> b{};
-    const auto large = [&](unsigned at, u64 v) { put_be32(&b[at], static_cast<u32>(v >> 32)), put_be32(&b[at + 4], static_cast<u32>(v)); };
+    // Three pairs of longs, the type, the name's length, a byte of attributes and the name.
+    const u32 size = long_size(), rest = 6 * size;
+    std::vector<u8> b(rest + 3 * size + 32);
+    const auto large = [&](u32 n, u64 v) { put_be32(&b[2 * n * size + size - 4], static_cast<u32>(v >> 32)), put_be32(&b[2 * (n + 1) * size - 4], static_cast<u32>(v)); };
     const u64 start = f->kind == Open::Kind::Disk ? f->base : 0;
     large(0, start);
-    large(8, start + (f->kind == Open::Kind::File ? f->file.size() : f->size));
-    large(16, f->position);
-    put_be32(&b[24], f->type);
+    large(1, start + (f->kind == Open::Kind::File ? f->file.size() : f->size));
+    large(2, f->position);
+    put_be32(&b[rest], f->type);
     const u32 length = std::min<u32>(static_cast<u32>(f->name.size()), 31);
-    put_be32(&b[28], length);
-    b[32] = (f->writable ? 0 : 1) | (f->kind == Open::Kind::Directory ? 16 : 0);
-    std::memcpy(&b[33], f->name.data(), length);
+    put_be32(&b[rest + 2 * size - 4], length);
+    b[rest + 2 * size] = (f->writable ? 0 : 1) | (f->kind == Open::Kind::Directory ? 16 : 0);
+    std::memcpy(&b[rest + 2 * size + 1], f->name.data(), length);
     return put(buffer, b.data(), b.size()) ? kOk : kFault;
 }
 
-u32 Arcs::control(u32 fd, u32 command, u32 argument) {
+u32 Arcs::control(u32 fd, u32 command, u64 argument) {
     constexpr u32 kDisk = 'd' << 8, kTerminal = 't' << 8;
     const Open* const f = opened(fd);
     if (!f) return kBadFile;
@@ -748,14 +778,14 @@ u32 Arcs::control(u32 fd, u32 command, u32 argument) {
 
 // ---- Programs -------------------------------------------------------------
 
-u32 Arcs::room() const {
-    u32 top = 0x80000000u + host_.ram_base + host_.ram_bytes - kStack;
+u64 Arcs::room() const {
+    u32 top = host_.ram_end - kStack;
     for (const Running& r : running_)
-        if (r.low > 0x80000000u + host_.ram_base + (1u << 20)) top = std::min(top, r.low);
-    return top;
+        if (r.high > r.low && physical(r.low) > host_.ram_base + (1u << 20)) top = std::min(top, physical(r.low));
+    return ram_address(top);
 }
 
-u32 Arcs::load(const std::string& path, u32 top, u32& entry, u32& low, u32& high) {
+u32 Arcs::load(const std::string& path, u64 top, u64& entry, u64& low, u64& high) {
     Open o;
     if (const u32 error = open_file(path, false, o)) return error;
     if (o.kind != Open::Kind::File) return kInvalid;
@@ -765,39 +795,39 @@ u32 Arcs::load(const std::string& path, u32 top, u32& entry, u32& low, u32& high
     Program p;
     bool relocated = false;
     std::string why;
-    if (!read_program(file, top ? top | 0x80000000u : room(), p, relocated, why)) {
+    if (!read_program(file, top ? ram_address(static_cast<u32>(physical_address(top).value_or(top))) : room(), p, relocated, why)) {
         SG_LOG(Warn, "arcs", "%s: %s", path.c_str(), why.c_str());
         return kNotExecutable;
     }
-    const auto physical = [](u32 a) { return a & 0x1FFFFFFFu; };
-    const u32 ram_end = host_.ram_base + host_.ram_bytes;
     for (const auto& s : p.segments) {
         const u32 from = physical(s.address), to = from + static_cast<u32>(s.data.size());
-        if (from < host_.ram_base + 2 * kPage || to > ram_end) return kNoMemory;
+        if (from < host_.ram_base + 2 * kPage || to > host_.ram_end) return kNoMemory;
         for (const Running& r : running_)
-            if (from < physical(r.high) && physical(r.low) < to) return kNoMemory;
+            if (r.high > r.low && from <= physical(r.high - 1) && physical(r.low) < to) return kNoMemory;
     }
     for (const auto& s : p.segments)
         if (!put(s.address, s.data.data(), s.data.size())) return kNoMemory;
     entry = p.entry, low = p.low, high = p.high;
-    SG_LOG(Info, "arcs", "%s: %08x to %08x%s, starts at %08x", path.c_str(), low, high, relocated ? " (moved there)" : "", entry);
+    SG_LOG(Info, "arcs", "%s: %08llx to %08llx%s, starts at %08llx", path.c_str(), static_cast<unsigned long long>(low), static_cast<unsigned long long>(high),
+           relocated ? " (moved there)" : "", static_cast<unsigned long long>(entry));
     return kOk;
 }
 
-void Arcs::start(u32 entry, u32 stack, u32 argc, u32 argv, u32 envp, u32 low, u32 high, bool called) {
+void Arcs::start(u64 entry, u64 stack, u64 argc, u64 argv, u64 envp, u64 low, u64 high, bool called) {
+    const auto native = [this](u64 v) { return host_.wide ? v : extended(static_cast<u32>(v)); };
     Running r;
     r.registers = cpu_.gpr;
     r.low = low, r.high = high, r.called = called;
     running_.push_back(r);
-    cpu_.gpr[4] = extended(argc), cpu_.gpr[5] = extended(argv), cpu_.gpr[6] = extended(envp), cpu_.gpr[7] = 0;
-    cpu_.gpr[29] = extended(stack & ~15u);
-    cpu_.gpr[31] = extended(rom_address(kGatesAt + kReturned * kGateSize));
+    cpu_.gpr[4] = native(argc), cpu_.gpr[5] = native(argv), cpu_.gpr[6] = native(envp), cpu_.gpr[7] = 0;
+    cpu_.gpr[29] = native(stack & ~u64{15});
+    cpu_.gpr[31] = rom_address(kGatesAt + kReturned * kGateSize);
     task_ = Task::None;
-    cpu_.set_pc(extended(entry));
+    cpu_.set_pc(native(entry));
 }
 
 u32 Arcs::run(std::vector<std::string> arguments) {
-    u32 entry = 0, low = 0, high = 0;
+    u64 entry = 0, low = 0, high = 0;
     if (const u32 error = load(arguments.at(0), 0, entry, low, high)) return error;
     define("kernname", arguments[0]);
     // The standard settings are arguments too: by them sash knows that an installation is finished.
@@ -807,30 +837,32 @@ u32 Arcs::run(std::vector<std::string> arguments) {
         if (value && std::none_of(arguments.begin(), arguments.end(), [&](const auto& a) { return a.starts_with(start); })) arguments.push_back(start + *value);
     }
     // The arguments and the settings lie at the top of memory, below them the stack.
-    const u32 top = 0x80000000u + host_.ram_base + host_.ram_bytes;
+    const u64 top = ram_address(host_.ram_end);
     std::vector<std::string> settings;
     for (const auto& [n, v] : environment_) settings.push_back(n + "=" + v);
-    std::vector<u32> pointers;
+    std::vector<u64> pointers;
     std::vector<u8> bytes;
     std::size_t length = 0;
     for (const auto* list : {&arguments, &settings})
         for (const auto& s : *list) length += s.size() + 1;
     if (length > kStack / 2) return kNoMemory;
-    const u32 base = (top - static_cast<u32>(length)) & ~15u;
+    const u64 base = (top - length) & ~u64{15};
     for (const auto* list : {&arguments, &settings}) {
         for (const auto& s : *list) {
-            pointers.push_back(base + static_cast<u32>(bytes.size()));
+            pointers.push_back(base + bytes.size());
             bytes.insert(bytes.end(), s.begin(), s.end());
             bytes.push_back(0);
         }
         pointers.push_back(0);
     }
-    const u32 table = (base - static_cast<u32>(pointers.size()) * 4) & ~15u;
+    const u32 size = long_size();
+    const u64 table = (base - pointers.size() * size) & ~u64{15};
     if (!put(base, bytes.data(), bytes.size())) return kFault;
-    for (std::size_t i = 0; i < pointers.size(); ++i) put32(table + static_cast<u32>(i) * 4, pointers[i]);
-    // Exceptions go to the ROM until a kernel has its own; coprocessors 0 and 1 are usable.
-    cpu_.cp0_write(12, 0x30400000);
-    start(entry, table - 64, static_cast<u32>(arguments.size()), table, table + static_cast<u32>(arguments.size() + 1) * 4, low, high, false);
+    for (std::size_t i = 0; i < pointers.size(); ++i) put_long(table + i * size, pointers[i]);
+    // Exceptions go to the ROM until a kernel has its own; coprocessors 0 and 1 are usable, on a wide
+    // machine with 64-bit addresses and all the floating-point registers.
+    cpu_.cp0_write(12, host_.wide ? 0x344000E0 : 0x30400000);
+    start(entry, table - 64, arguments.size(), table, table + (arguments.size() + 1) * size, low, high, false);
     return kOk;
 }
 
@@ -848,32 +880,36 @@ void Arcs::program_returned() {
 // ---- The calls ------------------------------------------------------------
 
 bool Arcs::call(unsigned number) {
-    const auto a = [this](unsigned i) { return static_cast<u32>(cpu_.gpr[4 + i]); };
-    const auto component = [this](u32 address) {  // its index
-        const u32 at = address - rom_address(kComponents);
+    const auto a = [this](unsigned i) { return static_cast<u32>(cpu_.gpr[4 + i]); };  // a number
+    const auto pointer = [this](unsigned i) { return cpu_.gpr[4 + i]; };
+    const auto component = [this](u64 address) {  // its index
+        const u32 at = rom_offset(address) - kComponents;
         return address && at % kComponentSize == 0 && at / kComponentSize < components_.size() ? at / kComponentSize : 0;
     };
     const auto component_address = [this](u32 index) { return index ? rom_address(kComponents + index * kComponentSize) : 0; };
-    u32 result = kOk;
+    u64 result = kOk;
     switch (number) {
         case kPowerOn: {
             host_.power_on();
             cpu_.cp0_write(16, (cpu_.cp0_read(16) & ~u64{7}) | 3);
             // The system parameter block
-            const u32 block = 0xA0000000u + kParameterBlock;
+            const u64 block = 0xFFFFFFFFA0000000u + kParameterBlock;
+            const u32 size = long_size();
             std::array<u8, 0x1000> empty{};
             put(block, empty.data(), empty.size());
-            put32(block, 0x53435241);
-            put32(block + 4, 64);
-            put32(block + 8, 1 << 16 | 10);  // version 1.10
-            const u32 restart = 0xA0000000u + kRestartBlock;
-            put32(block + 12, restart);
-            put32(block + 28, kArcsCalls * 4), put32(block + 32, rom_address(kArcsTable));
-            put32(block + 36, (kLastCall - kArcsCalls) * 4), put32(block + 40, rom_address(kSgiTable));
-            const u32 fields[] = {0x42545352, 40 + kSaveArea, 1 << 16 | 10};
-            u32 sum = 0;
-            for (u32 i = 0; i < 3; ++i) put32(restart + i * 4, fields[i]), sum += fields[i];
-            put32(restart + 32, 0u - sum - kSaveArea), put32(restart + 36, kSaveArea);
+            // Both blocks start with a signature, their length and the version (1.10).
+            const auto begin = [&](u64 at, u32 signature, u32 length) {
+                put_long(at, signature), put_long(at + size, length), put32(at + 2 * size, 1 << 16 | 10);
+            };
+            const auto longs = [&](u64 at, std::initializer_list<u64> values) {
+                for (u64 v : values) put_long(at, v), at += size;
+            };
+            const u64 restart = 0xFFFFFFFFA0000000u + kRestartBlock;
+            begin(block, 0x53435241, 16 * size);
+            longs(block + 3 * size, {restart, 0, 0, 0, kArcsCalls * size, rom_address(kArcsTable), (kLastCall - kArcsCalls) * size, rom_address(kSgiTable)});
+            const u32 length = 10 * size + kSaveArea;
+            begin(restart, 0x42545352, length);
+            longs(restart + 8 * size, {0u - (0x42545352 + length + (1 << 16 | 10) + kSaveArea), kSaveArea});
             if (!graphical_) say("\nVioletbox built-in PROM\n" + host_.machine + ": " + configuration() + "\n");
             const std::string* const automatic = environment("AutoLoad");
             if (std::exchange(stay_, false) || !automatic || (*automatic)[0] != 'Y') {
@@ -893,33 +929,35 @@ bool Arcs::call(unsigned number) {
         }
         case kReturned: program_returned(); return true;
         case kException:
-            say(format("\nException %u at %08x, address %08x\n", static_cast<unsigned>(cpu_.cp0_read(13) >> 2 & 31),
-                       static_cast<u32>(cpu_.cp0_read(14)), static_cast<u32>(cpu_.cp0_read(8))));
+            say(format("\nException %u at %llx, address %llx\n", static_cast<unsigned>(cpu_.cp0_read(13) >> 2 & 31),
+                       static_cast<unsigned long long>(cpu_.cp0_read(14)), static_cast<unsigned long long>(cpu_.cp0_read(8))));
             enter_monitor();
             return true;
 
         case kLoad: case kLoadAbs: {
-            u32 entry = 0, low = 0, high = 0;
-            result = load(text(a(0)), number == kLoad ? a(1) : 0, entry, low, high);
+            u64 entry = 0, low = 0, high = 0;
+            result = load(text(pointer(0)), number == kLoad ? pointer(1) : 0, entry, low, high);
             if (result) break;
-            if (!put32(a(number == kLoad ? 2 : 1), entry) || (number == kLoad && !put32(a(3), low))) result = kFault;
+            if (!put_long(pointer(number == kLoad ? 2 : 1), entry) || (number == kLoad && !put_long(pointer(3), low))) result = kFault;
             break;
         }
         case kInvoke: case kInvokeAbs: {
-            u32 envp = 0;  // the fifth argument is on the stack
-            u8 b[4];
-            if (!get(static_cast<u32>(cpu_.gpr[29]) + 16, b, sizeof b)) return cpu_.gpr[2] = kFault, true;
-            envp = be32(b);
-            start(a(0), a(1) ? a(1) : static_cast<u32>(cpu_.gpr[29]) - 64, a(2), a(3), envp, 0, 0, true);
+            u64 envp = pointer(4);
+            u8 b[4];  // the fifth argument is on the stack of 32-bit programs
+            if (!host_.wide) {
+                if (!get(cpu_.gpr[29] + 16, b, sizeof b)) return cpu_.gpr[2] = kFault, true;
+                envp = be32(b);
+            }
+            start(pointer(0), pointer(1) ? pointer(1) : cpu_.gpr[29] - 64, a(2), pointer(3), envp, 0, 0, true);
             return true;
         }
         case kExecute: case kExecuteAbs: {
-            u32 entry = 0, low = 0, high = 0;
-            const std::string path = text(a(0));
+            u64 entry = 0, low = 0, high = 0;
+            const std::string path = text(pointer(0));
             result = load(path, 0, entry, low, high);
             if (result) break;
             define("kernname", path);
-            start(entry, static_cast<u32>(cpu_.gpr[29]) - 64, a(1), a(2), a(3), low, high, true);
+            start(entry, cpu_.gpr[29] - 64, a(1), pointer(2), pointer(3), low, high, true);
             return true;
         }
         case kHalt: case kRestart: case kInteractive:
@@ -939,9 +977,9 @@ bool Arcs::call(unsigned number) {
             return true;
         case kPowerDown: host_.power_off(); return true;
 
-        case kGetPeer: result = component_address(components_[component(a(0))].peer); break;
-        case kGetChild: result = a(0) ? component_address(components_[component(a(0))].child) : component_address(1); break;
-        case kGetParent: result = component_address(components_[component(a(0))].parent); break;
+        case kGetPeer: result = component_address(components_[component(pointer(0))].peer); break;
+        case kGetChild: result = pointer(0) ? component_address(components_[component(pointer(0))].child) : component_address(1); break;
+        case kGetParent: result = component_address(components_[component(pointer(0))].parent); break;
         case kGetConfigData: case kDeleteComponent: case kSaveConfiguration: result = kInvalid; break;
         case kAddChild: result = 0; break;
         case kGetComponent: {
@@ -954,15 +992,12 @@ bool Arcs::call(unsigned number) {
             std::vector<std::pair<std::string, unsigned>> parts;
             std::string rest;
             u32 at = 1;
-            if (parse(text(a(0)), parts, rest))
+            if (parse(text(pointer(0)), parts, rest))
                 for (const auto& [name, key] : parts) {
                     const auto n = std::find_if(std::begin(kNames), std::end(kNames), [&, wanted = &name](const auto& k) { return *wanted == k.name; });
                     if (n == std::end(kNames)) break;
                     u32 c = components_[at].child;
-                    const auto fits = [&, wanted = key](u32 i) {
-                        const u8* const p = &rom_[kComponents + i * kComponentSize];
-                        return be32(p + 4) == n->type && be32(p + 16) == wanted;
-                    };
+                    const auto fits = [&, wanted = key](u32 i) { return components_[i].type == n->type && components_[i].key == wanted; };
                     while (c && !fits(c)) c = components_[c].peer;
                     if (!c) break;
                     at = c;
@@ -972,9 +1007,9 @@ bool Arcs::call(unsigned number) {
         }
         case kGetSystemId: result = rom_address(kSystemId); break;
         case kGetMemoryDescriptor: {
-            if (!a(0)) write_memory_list();
-            const u32 at = a(0) ? a(0) - rom_address(0) + 12 : kMemoryList;
-            const bool valid = at >= kMemoryList && at < kMemoryList + 0x1000 && be32(&rom_[at + 8]) != 0;
+            if (!pointer(0)) write_memory_list();
+            const u32 size = long_size(), at = pointer(0) ? rom_offset(pointer(0)) + 3 * size : kMemoryList;
+            const bool valid = at >= kMemoryList && at < kMemoryList + 0x1000 && be32(&rom_[at + 3 * size - 4]) != 0;
             result = valid ? rom_address(at) : 0;
             break;
         }
@@ -987,14 +1022,14 @@ bool Arcs::call(unsigned number) {
         }
         case kGetRelativeTime: result = static_cast<u32>(static_cast<double>(cpu_.cycles()) / host_.cpu_hz); break;
 
-        case kOpen: result = open(text(a(0)), a(1), a(2)); break;
+        case kOpen: result = open(text(pointer(0)), a(1), pointer(2)); break;
         case kClose:
             if (!opened(a(0))) result = kBadFile;
             else if (a(0) > 1) files_[a(0)].reset();
             break;
         case kRead: {
             bool finished = true;
-            result = read(a(0), a(1), a(2), a(3), finished);
+            result = read(a(0), pointer(1), a(2), pointer(3), finished);
             if (!finished) return false;
             break;
         }
@@ -1006,34 +1041,34 @@ bool Arcs::call(unsigned number) {
             else result = f->position < (f->kind == Open::Kind::Disk ? f->size : f->file.size()) ? kOk : kTryAgain;
             break;
         }
-        case kWrite: result = write(a(0), a(1), a(2), a(3)); break;
-        case kSeek: result = seek(a(0), a(1), a(2)); break;
+        case kWrite: result = write(a(0), pointer(1), a(2), pointer(3)); break;
+        case kSeek: result = seek(a(0), pointer(1), a(2)); break;
         case kMount: break;
-        case kGetDirectoryEntry: result = directory_entries(a(0), a(1), a(2), a(3)); break;
-        case kGetFileInformation: result = file_information(a(0), a(1)); break;
+        case kGetDirectoryEntry: result = directory_entries(a(0), pointer(1), a(2), pointer(3)); break;
+        case kGetFileInformation: result = file_information(a(0), pointer(1)); break;
         case kSetFileInformation: result = kInvalid; break;
         case kGetEnvironment: {
-            const std::string name = text(a(0));
+            const std::string name = text(pointer(0));
             const std::string* const v = environment(name);
             result = v ? environment_text(name, *v) : 0;
             break;
         }
-        case kSetEnvironment: result = set_environment(text(a(0)), a(1) ? text(a(1)) : ""); break;
+        case kSetEnvironment: result = set_environment(text(pointer(0)), pointer(1) ? text(pointer(1)) : ""); break;
         case kFlushAllCaches: break;  // nothing stays in them
 
-        case kIoctl: result = control(a(0), a(1), a(2)); break;
+        case kIoctl: result = control(a(0), a(1), pointer(2)); break;
         case kGetNvramTable: {
             // Of each setting its name (32 bytes), value, offset and length; returns how much did not fit.
-            constexpr u32 kEntry = 44;
-            std::vector<u8> table((host_.settings.size() + 1) * kEntry);
+            const u32 entry = 40 + long_size();
+            std::vector<u8> table((host_.settings.size() + 1) * entry);
             for (std::size_t i = 0; i < host_.settings.size(); ++i) {
-                u8* const e = &table[i * kEntry];
+                u8* const e = &table[i * entry];
                 std::strncpy(reinterpret_cast<char*>(e), host_.settings[i].name, 31);
-                put_be32(e + 36, host_.settings[i].offset), put_be32(e + 40, host_.settings[i].length);
+                put_be32(e + entry - 8, host_.settings[i].offset), put_be32(e + entry - 4, host_.settings[i].length);
             }
             const std::size_t size = std::min<std::size_t>(table.size(), a(1));
-            put(a(0), table.data(), size);
-            result = static_cast<u32>(table.size() - size);
+            put(pointer(0), table.data(), size);
+            result = table.size() - size;
             break;
         }
         // File systems are read here, so the drivers that programs bring along are not needed.
@@ -1043,8 +1078,9 @@ bool Arcs::call(unsigned number) {
         case kCpuFrequency: result = static_cast<u32>(host_.cpu_hz / 1e6 + 0.5); break;
         default: result = kInvalid; break;
     }
-    SG_LOG(Debug, "arcs", "call %u (%08x %08x %08x %08x) = %08x", number, a(0), a(1), a(2), a(3), result);
-    cpu_.gpr[2] = extended(result);
+    SG_LOG(Debug, "arcs", "call %u (%llx %llx %llx %llx) = %llx", number, static_cast<unsigned long long>(pointer(0)), static_cast<unsigned long long>(pointer(1)),
+           static_cast<unsigned long long>(pointer(2)), static_cast<unsigned long long>(pointer(3)), static_cast<unsigned long long>(result));
+    cpu_.gpr[2] = host_.wide ? result : extended(static_cast<u32>(result));
     return true;
 }
 
@@ -1235,11 +1271,11 @@ std::vector<Arcs::Source> Arcs::sources() const {
         if (open_file(loader, false, o) == kOk) all.push_back({name, tools, loader});
     };
     for (const Drive& d : host_.drives)
-        if (const std::string cd = format("scsi(0)cdrom(%u)rdisk(0)partition(8)", d.id); d.cdrom) add("CD-ROM", cd, cd + kInstaller);
+        if (const std::string cd = format("scsi(0)cdrom(%u)rdisk(0)partition(8)", d.id); d.cdrom) add("CD-ROM", cd, cd + installer());
     if (host_.distributions)
         for (const std::string& path : host_.distributions()) {
             const std::string archive = std::string("network(0)bootp()") + kServer + ":" + path + "/sa";
-            add(path.empty() ? "Network" : path, archive, archive + "(" + kInstaller + ")");
+            add(path.empty() ? "Network" : path, archive, archive + "(" + installer() + ")");
         }
     return all;
 }
@@ -1290,9 +1326,7 @@ void Arcs::monitor_key(u8 c) {
 
 void Arcs::show_hardware() {
     for (std::size_t i = 1; i < components_.size(); ++i) {
-        const u8* const p = &rom_[kComponents + i * kComponentSize];
-        const u32 type = be32(p + 4), key = be32(p + 16), name = be32(p + 32);
-        const std::string s = name ? text(name) : "";
+        const auto& [parent, child, peer, type, key, s] = components_[i];
         const u32 kilobytes = (key & 0xFFFF) * 4;
         switch (type) {
             case kCpu: say(format("  Processor        %s, %u MHz\n", s.c_str(), static_cast<unsigned>(host_.cpu_hz / 1e6 + 0.5))); break;

@@ -47,7 +47,7 @@ struct IndyConfig {
     u32 cpu_config = mips::R4000::kDefaultConfig;  // Config register at reset (cache geometry)
     u32 scache_bytes = 1u << 20;                    // secondary cache; 0 for a PC module
     bool graphics = true;       // a board in the GFX slot
-    std::string cpu_name, graphics_name;  // as the user chose them, for the built-in PROM to show
+    std::string machine_name = "SGI Indy", cpu_name, graphics_name;  // as the user chose them, for the built-in PROM to show
     // (Newport, 8 or 24 planes; Express, of which the Indy's Xz is an Elan;
     // the IMPACT boards by their texture memory in MB)
     enum class GraphicsBoard { Xl8, Xl24, Xz, Elan, Extreme, SolidImpact, HighImpact1, HighImpact4, HighImpactAa, MaxImpact1, MaxImpact4 };

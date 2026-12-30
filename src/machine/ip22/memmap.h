@@ -11,6 +11,7 @@ namespace sg::ip22 {
 constexpr u32 kLowMemAlias = 0x00000000;      // first 512 KiB of bank 0 aliased here
 constexpr u32 kLowMemAliasSize = 0x00080000;
 constexpr u32 kRamBase = 0x08000000;          // low system memory window (256 MiB)
+constexpr u32 kRamBaseR10000 = 0x20000000;    // the R10000 Indigo2 has its memory in the high window
 constexpr u32 kRamWindowSize = 0x10000000;
 constexpr u32 kRamHighBase = 0x20000000;      // high system memory window (256 MiB)
 

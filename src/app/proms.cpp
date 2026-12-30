@@ -227,13 +227,12 @@ std::string prom_folder(const Settings& s) {
 bool select_prom(const Settings& s, PromImage& out, std::string& error) {
     std::string why;
     if (s.builtin_prom()) {
-        const auto board = platform_of(s).board;
-        if (!board || *board != ip22::Board::Indy) {
-            error = "the built-in PROM is for the Indy only";
+        if (!platform_of(s).board) {
+            error = "the built-in PROM is for the Indy and the Indigo2";
             return false;
         }
         out = {};
-        out.system = "ip24", out.version = "built-in";
+        out.system = prom_system(s), out.version = "built-in";
         return true;
     }
     const std::string folder = prom_folder(s);
