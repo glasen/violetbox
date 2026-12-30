@@ -52,7 +52,6 @@ constexpr const char* kNoSource = "There is no CD with IRIX's installation tools
 // Keys that are no characters
 enum Key : u8 { kUp = 0x80, kDown };
 constexpr Screen::Box kStopButton{140, 420, 440, 60};
-constexpr const char* kMainMenu[] = {"Start System", "Install System", "Command Monitor", "Restart", "Switch Off"};
 constexpr std::size_t kMostSources = 7;  // in the menu, whose last item leads back
 constexpr Screen::Box menu_button(std::size_t n, bool wide) { return {140, 280 + static_cast<int>(n) * 84, wide ? 900 : 440, 60}; }
 
@@ -875,15 +874,15 @@ bool Arcs::call(unsigned number) {
             u32 sum = 0;
             for (u32 i = 0; i < 3; ++i) put32(restart + i * 4, fields[i]), sum += fields[i];
             put32(restart + 32, 0u - sum - kSaveArea), put32(restart + 36, kSaveArea);
-            if (!graphical_) say("\nVioletbox built-in PROM, " + host_.system + "\n");
+            if (!graphical_) say("\nVioletbox built-in PROM\n" + host_.machine + ": " + configuration() + "\n");
             const std::string* const automatic = environment("AutoLoad");
             if (std::exchange(stay_, false) || !automatic || (*automatic)[0] != 'Y') {
                 wait_for_user();
             } else {
                 if (graphical_) {
                     take_screen();
-                    screen_.text(140, 300, "Starting up the system...", 2, 0xFFFFFFFF);
-                    screen_.button(kStopButton, "Menu (Esc)", false);
+                    screen_.text(139, 330, "Starting up the system...", 32);
+                    screen_.button(kStopButton, Screen::Icon::Menu, "Menu (Esc)", false);
                 } else {
                     say("Starting up the system... (press Esc for the command monitor)\n");
                 }
@@ -1133,10 +1132,17 @@ bool Arcs::character_waiting() {
 
 Display* Arcs::picture() { return graphical_ && host_.board_version() == board_version_ ? &screen_ : nullptr; }
 
+std::string Arcs::configuration() const {
+    std::string all = host_.cpu + (host_.cpu.empty() ? "" : ", ") + format("%u MHz", static_cast<unsigned>(host_.cpu_hz / 1e6 + 0.5));
+    if (!host_.board.empty()) all += "  |  " + host_.board;
+    return all + format("  |  %u MB RAM", host_.ram_bytes >> 20);
+}
+
 void Arcs::take_screen() {
     board_version_ = host_.board_version();
     window_ = false;
-    screen_.clear("Violetbox", format("Built-in PROM    %s, %u MHz, %u MB", host_.system.c_str(), static_cast<unsigned>(host_.cpu_hz / 1e6 + 0.5), host_.ram_bytes >> 20));
+    screen_.clear();
+    screen_.heading(host_.machine, configuration());
     screen_.show_pointer(true);
 }
 
@@ -1151,7 +1157,8 @@ void Arcs::wait_for_user() { graphical_ ? enter_menu() : enter_monitor(); }
 
 void Arcs::enter_menu() {
     sources_.clear();
-    show_menu({std::begin(kMainMenu), std::end(kMainMenu)});
+    using Icon = Screen::Icon;
+    show_menu({{"Start System", Icon::Start}, {"Install System", Icon::Install}, {"Command Monitor", Icon::Monitor}, {"Restart", Icon::Restart}, {"Switch Off", Icon::Off}});
 }
 
 void Arcs::choose_source(std::vector<Source> sources) {
@@ -1159,27 +1166,27 @@ void Arcs::choose_source(std::vector<Source> sources) {
         sources.resize(kMostSources);
         notice_ = "There are more: \"install\" in the command monitor lists them.";
     }
-    std::vector<std::string> names;
-    for (const Source& s : sources) names.push_back(s.name.size() > 38 ? s.name.substr(0, 35) + "..." : s.name);
-    names.push_back("Back");
+    std::vector<Item> items;
+    for (const Source& s : sources) items.push_back({s.name, s.name[0] == '/' ? Screen::Icon::Folder : Screen::Icon::Cd});
+    items.push_back({"Back", Screen::Icon::Back});
     sources_ = std::move(sources);
-    show_menu(std::move(names));
+    show_menu(std::move(items));
 }
 
-void Arcs::show_menu(std::vector<std::string> items) {
+void Arcs::show_menu(std::vector<Item> items) {
     task_ = Task::Menu;
     items_ = std::move(items);
     chosen_ = 0;
     clicked_ = false;
     take_screen();
-    if (!sources_.empty()) screen_.text(140, 240, "Install IRIX from:", 1, 0xFFFFFFFF);
-    screen_.text(140, 280 + static_cast<int>(items_.size()) * 84 + 20, std::exchange(notice_, {}), 1, 0xFFFFFFFF);
+    if (!sources_.empty()) screen_.text(139, 256, "Install IRIX from:", 22);
+    screen_.text(139, 310 + static_cast<int>(items_.size()) * 84, std::exchange(notice_, {}), 20);
     draw_menu();
 }
 
 void Arcs::draw_menu() {
     for (std::size_t n = 0; n < items_.size(); ++n)
-        screen_.button(menu_button(n, !sources_.empty()), format("%u  %s", static_cast<unsigned>(n + 1), items_[n].c_str()), n == chosen_);
+        screen_.button(menu_button(n, !sources_.empty()), items_[n].icon, format("%u  %s", static_cast<unsigned>(n + 1), items_[n].name.c_str()), n == chosen_);
 }
 
 void Arcs::choose(std::size_t item) {

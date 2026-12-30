@@ -11,6 +11,7 @@
 #include "firmware/program.h"
 #include "firmware/volume.h"
 #include "firmware/screen.h"
+#include "firmware/shape.h"
 #include "machine/ip22/indy.h"
 #include "mips_asm.h"
 #include "test.h"
@@ -243,6 +244,7 @@ struct TestIndy {
         ip22::IndyConfig c;
         c.graphics = graphics, c.ram_mb = ram_mb, c.cpu_hz = 100e6, c.disk_image = path, c.console = graphics ? 'g' : 'd';
         if (!cd.empty()) c.cdrom_images = {path + ".cd"};
+        c.cpu_name = "R4400SC", c.graphics_name = "XL24";
         indy = std::make_unique<ip22::Indy>(c);
         indy->use_builtin_prom(folder);
         indy->rtc().power_on();
@@ -437,6 +439,30 @@ TEST(firmware_monitor) {
     m.type("off\r");
     m.indy->run(10000000);
     CHECK(m.indy->powered_off());
+}
+
+TEST(firmware_shapes_have_smooth_edges) {
+    constexpr int kSize = 40;
+    // The area in pixels, by how light it makes a black picture.
+    const auto area = [](const Shape& s) {
+        std::vector<u32> picture(kSize * kSize, 0xFF000000u);
+        s.draw(picture, kSize, kSize, 0xFFFFFFFFu);
+        double sum = 0;
+        for (u32 p : picture) sum += (p & 0xFF) / 255.0;
+        return sum;
+    };
+    const auto near = [](double a, double b) { return std::abs(a - b) < 0.02 * b; };
+    CHECK(near(area(Shape().box(3.25f, 4.5f, 10.5f, 7)), 73.5));
+    CHECK(near(area(Shape().disc(20, 20, 15)), 706.0) && near(area(Shape().ring(20, 20, 15, 5)), 392.2));
+    CHECK(near(area(Shape().arc(20, 20, 15, 5, 0, 90)), 98.2));
+    CHECK(near(area(Shape().box(-10, -10, 20, 20).box(35, 35, 90, 90)), 125.0));  // beyond the edges
+    // An "o" has a hole, an "l" is a bar; the width adds up, unknown characters count nothing.
+    std::vector<u32> picture(kSize * kSize, 0xFF000000u);
+    Shape().text(4, 32, "o", 40).draw(picture, kSize, kSize, 0xFFFFFFFFu);
+    const int middle = 4 + static_cast<int>(Shape::text_width("o", 40) / 2);
+    CHECK(picture[static_cast<std::size_t>(21 * kSize + middle)] == 0xFF000000u && picture[static_cast<std::size_t>(30 * kSize + middle)] == 0xFFFFFFFFu);
+    CHECK(area(Shape().text(4, 32, "l", 40)) > 90 && area(Shape().text(4, 32, " \n\xFF", 40)) == 0);
+    CHECK(near(Shape::text_width("ab\x01", 40), Shape::text_width("a", 40) + Shape::text_width("b", 40)));
 }
 
 TEST(firmware_screen_is_a_terminal) {
@@ -666,4 +692,9 @@ TEST(firmware_installs_from_the_network) {
     }
     std::error_code ec;
     fs::remove_all(top, ec);
+}
+
+TEST(firmware_shows_the_configuration) {
+    TestIndy m;
+    CHECK(m.until("SGI Indy: R4400SC, 100 MHz  |  No graphics  |  32 MB RAM\r\n"));
 }

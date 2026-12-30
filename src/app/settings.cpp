@@ -263,9 +263,10 @@ ip22::IndyConfig Settings::indy_config() const {
         c.prid = m->prid;
         c.cpu_config = m->config;
         c.scache_bytes = m->scache_bytes;
+        c.cpu_name = m->label;
     }
     c.graphics = graphics;
-    if (const GraphicsModel* g = find_graphics_model(graphics_board)) c.graphics_board = g->board.value_or(c.graphics_board);
+    if (const GraphicsModel* g = find_graphics_model(graphics_board)) c.graphics_board = g->board.value_or(c.graphics_board), c.graphics_name = g->label;
     c.graphics_revision = graphics_rev;
     c.graphics_gpu = graphics_gpu;
     c.test_device = test_device;

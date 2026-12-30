@@ -313,7 +313,8 @@ void Indy::use_builtin_prom(const std::string& install_folder) {
     h.ram_base = kRamBase, h.ram_bytes = config_.ram_mb << 20;
     h.cpu_hz = config_.cpu_hz;
     h.scache_bytes = config_.scache_bytes;
-    h.system = "SGI-IP22";
+    h.system = "SGI-IP22", h.machine = "SGI Indy";
+    h.cpu = config_.cpu_name, h.board = gfx_ ? config_.graphics_name : "No graphics";
     if (gfx_) {
         using G = IndyConfig::GraphicsBoard;
         h.graphics = config_.graphics_board == G::Xl24 ? "SGI-Indy 24-bit" : config_.graphics_board == G::Xl8 ? "SGI-Indy 8-bit" : "SGI-GR3-Elan";

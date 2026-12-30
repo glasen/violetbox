@@ -56,6 +56,7 @@ public:
         u32 scache_bytes = 0;
         std::string system;    // "SGI-IP22"
         std::string graphics;  // the board's name; empty: none
+        std::string machine, cpu, board;  // the names people know, to show
         std::vector<Setting> settings;
         std::vector<Drive> drives;
         // The server on the network, 10.0.2.2: a path's file on the host (empty: there is none), and
@@ -112,6 +113,10 @@ private:
     struct Source {
         std::string name, tools;  // the CD's volume header, or the archive on the network
         std::string loader;
+    };
+    struct Item {  // of the menu
+        std::string name;
+        Screen::Icon icon;
     };
     struct Running {
         std::array<u64, 32> registers{};  // of the program that started this one
@@ -178,12 +183,13 @@ private:
     std::optional<u8> next_character();
     bool character_waiting();
     void take_screen();
+    std::string configuration() const;  // the machine's, in a line
     void open_window();
     // After power-on, with the settings that ask for it: the menu, or the monitor on the serial console.
     void wait_for_user();
     void enter_menu();
     void choose_source(std::vector<Source> sources);
-    void show_menu(std::vector<std::string> items);
+    void show_menu(std::vector<Item> items);
     void draw_menu();
     void choose(std::size_t item);
     void autoboot();
@@ -210,7 +216,7 @@ private:
     bool shift_ = false, control_ = false, caps_ = false, extended_ = false;
     std::vector<u8> packet_;   // from the mouse
     bool button_ = false, clicked_ = false;
-    std::vector<std::string> items_;  // of the menu
+    std::vector<Item> items_;  // of the menu
     std::vector<Source> sources_;     // which it lets choose from, if there are any
     std::size_t chosen_ = 0;
     u64 autoboot_at_ = 0;

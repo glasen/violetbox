@@ -24,11 +24,14 @@ public:
 
     Screen();
 
-    // The background with a title; no window.
-    void clear(const std::string& title, const std::string& subtitle);
-    void button(const Box& b, const std::string& label, bool chosen);
-    // Text at a pixel, its letters `scale` (1, 2 or 4) times their size.
-    void text(int x, int y, const std::string& s, int scale, u32 colour);
+    // The background; no window.
+    void clear();
+    // The program's icon and name, and below them the machine's and what is in it.
+    void heading(const std::string& machine, const std::string& parts);
+    enum class Icon { Start, Install, Monitor, Restart, Off, Cd, Folder, Back, Menu };
+    void button(const Box& b, Icon icon, const std::string& label, bool chosen);
+    // Text on the background in letters of `size` pixels, y at their feet.
+    void text(int x, int y, const std::string& s, int size);
 
     // The text window: a terminal that knows the usual escape sequences.
     void open_window();
@@ -53,6 +56,8 @@ private:
         bool inverse = false;
     };
     void fill(const Box& b, u32 colour);
+    void raise(const Box& b, u32 face, bool sunken = false);
+    void draw_icon(Icon icon, int x, int y);
     void draw_cell(int column, int line, bool cursor);
     void draw_window();
     void escape(u8 final);

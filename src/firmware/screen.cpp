@@ -5,13 +5,16 @@
 #include <cstdlib>
 
 #include "firmware/font.h"
+#include "firmware/shape.h"
 
 namespace sg::firmware {
 
 namespace {
 
-constexpr u32 kText = 0xFFE8E4F0, kPaper = 0xFF1B1626, kEdge = 0xFF8E7CC3, kTitle = 0xFFF4EEFF, kShade = 0xFF2A2140;
-constexpr u32 kButton = 0xFF3B2F5C, kChosen = 0xFF6A4FB0;
+constexpr u32 kInk = 0xFF1C1633, kText = 0xFFF4F1FA, kPaper = 0xFF484556;
+constexpr u32 kFace = 0xFFC9C7D0, kLight = 0xFFF3F2F7, kShade = 0xFF86838F, kChosen = 0xFFDCD0F7;
+constexpr u32 kViolet = 0xFF6A4FB0, kSilver = 0xFFDFE3EC, kGreen = 0xFF2E9E57, kRed = 0xFFC03A3A, kYellow = 0xFFE3B64C;
+constexpr int kIconSize = 40;
 constexpr int kMargin = 12;
 constexpr Screen::Box kWindow{(Screen::kWidth - Screen::kColumns * kFontWidth) / 2 - kMargin, (Screen::kHeight - Screen::kLines * kFontHeight) / 2 - kMargin,
                               Screen::kColumns * kFontWidth + 2 * kMargin, Screen::kLines * kFontHeight + 2 * kMargin};
@@ -20,26 +23,31 @@ constexpr Screen::Box kWindow{(Screen::kWidth - Screen::kColumns * kFontWidth) /
 constexpr const char* kPointer[] = {"#", "##", "#.#", "#..#", "#...#", "#....#", "#.....#", "#......#", "#.......#", "#........#", "#.....#####",
                                     "#..#..#", "#.# #..#", "##  #..#", "#    #..#", "     #..#", "      ##"};
 
-// Twice the size, with slanting edges filled in where two sides of a pixel agree.
-std::vector<u8> doubled(const std::vector<u8>& from, int w, int h) {
-    std::vector<u8> to(from.size() * 4);
-    const auto at = [&](int x, int y) { return x >= 0 && x < w && y >= 0 && y < h ? from[static_cast<std::size_t>(y * w + x)] : u8{0}; };
-    for (int y = 0; y < h; ++y)
-        for (int x = 0; x < w; ++x) {
-            const u8 up = at(x, y - 1), down = at(x, y + 1), left = at(x - 1, y), right = at(x + 1, y), self = at(x, y);
-            const bool edge = up != down && left != right;
-            const auto put = [&](int dx, int dy, u8 v) { to[static_cast<std::size_t>((2 * y + dy) * 2 * w + 2 * x + dx)] = v; };
-            put(0, 0, edge && left == up ? left : self);
-            put(1, 0, edge && right == up ? right : self);
-            put(0, 1, edge && left == down ? left : self);
-            put(1, 1, edge && right == down ? right : self);
-        }
-    return to;
+// "violet" and "box" in even strokes and full circles, the left end of the line
+// they stand on at (x, y). The letters stand close, as in a word: a stroke's width
+// between a bar and a circle, less beside round and slanted ones.
+void draw_name(Shape& violet, Shape& box, float x, float y) {
+    constexpr float kStroke = 9, kRadius = 30, kLow = 2 * kRadius, kTall = 90;
+    const auto bar = [&](Shape& s, float height) { s.box(x, y - height, kStroke, height); };
+    const auto circle = [&](Shape& s) { s.ring(x + kRadius, y - kRadius, kRadius, kStroke), x += kLow; };
+    violet.polygon({{x, y - kLow}, {x + 10, y - kLow}, {x + 27, y - 12}, {x + 44, y - kLow}, {x + 54, y - kLow}, {x + 32, y}, {x + 22, y}});
+    x += 54 + 7;
+    bar(violet, kLow), violet.disc(x + kStroke / 2, y - 79, 6.5f);
+    x += kStroke + 10;
+    circle(violet), x += 10;
+    bar(violet, kTall), x += kStroke + 10;
+    violet.arc(x + kRadius, y - kRadius, kRadius, kStroke, 130, 450).box(x + 4, y - kRadius - 4, kLow - 4.3f, 8);
+    x += kLow + 4 + 9;
+    violet.box(x, y - kTall, kStroke, kTall - 20).arc(x + 20, y - 20, 20, kStroke, 180, 270).box(x + 20, y - kStroke, 8, kStroke).box(x - 9, y - kLow, 37, 8);
+    x += 28 + 9;
+    bar(box, kTall), circle(box), x += 6;
+    circle(box), x += 2;
+    box.polygon({{x, y - kLow}, {x + 11.5f, y - kLow}, {x + 54, y}, {x + 42.5f, y}}).polygon({{x + 42.5f, y - kLow}, {x + 54, y - kLow}, {x + 11.5f, y}, {x, y}});
 }
 
 }  // namespace
 
-Screen::Screen() : pixels_(static_cast<std::size_t>(kWidth) * kHeight), cells_(static_cast<std::size_t>(kColumns) * kLines) { clear("", ""); }
+Screen::Screen() : pixels_(static_cast<std::size_t>(kWidth) * kHeight), cells_(static_cast<std::size_t>(kColumns) * kLines) { clear(); }
 
 void Screen::fill(const Box& b, u32 colour) {
     for (int y = std::max(b.y, 0); y < std::min(b.y + b.h, kHeight); ++y)
@@ -47,36 +55,103 @@ void Screen::fill(const Box& b, u32 colour) {
     ++version_;
 }
 
-void Screen::text(int x, int y, const std::string& s, int scale, u32 colour) {
-    for (char c : s) {
-        int w = kFontWidth, h = kFontHeight;
-        std::vector<u8> dots(static_cast<std::size_t>(w * h));
-        if (c >= 32 && c < 127)
-            for (int i = 0; i < w * h; ++i) dots[static_cast<std::size_t>(i)] = kFont[c - 32][i / w] >> (w - 1 - i % w) & 1;
-        for (int n = 1; n < scale; n *= 2, w *= 2, h *= 2) dots = doubled(dots, w, h);
-        for (int i = 0; i < w * h; ++i) {
-            const int px = x + i % w, py = y + i / w;
-            if (dots[static_cast<std::size_t>(i)] && px >= 0 && px < kWidth && py >= 0 && py < kHeight) pixels_[static_cast<std::size_t>(py * kWidth + px)] = colour;
-        }
-        x += w;
-    }
+void Screen::text(int x, int y, const std::string& s, int size) {
+    // The background is light above and dark below.
+    Shape().text(static_cast<float>(x), static_cast<float>(y), s, static_cast<float>(size)).draw(pixels_, kWidth, kHeight, y < kHeight * 3 / 4 ? kInk : kText);
     ++version_;
 }
 
-void Screen::clear(const std::string& title, const std::string& subtitle) {
+void Screen::clear() {
     for (int y = 0; y < kHeight; ++y) {
-        const auto between = [&](u32 top, u32 bottom) { return top + (bottom - top) * static_cast<u32>(y) / (kHeight - 1); };
-        fill({0, y, kWidth, 1}, 0xFF000000u | between(0x2C, 0x54) << 16 | between(0x24, 0x3E) << 8 | between(0x4A, 0x92));
+        // From light blue to violet, as the SGI PROMs have it.
+        const auto between = [&](int top, int bottom) { return static_cast<u32>(top + (bottom - top) * y / (kHeight - 1)); };
+        fill({0, y, kWidth, 1}, 0xFF000000u | between(175, 95) << 16 | between(209, 95) << 8 | between(254, 143));
     }
-    text(144, 96 + 4, title, 4, kShade);
-    text(140, 96, title, 4, kTitle);
-    text(144, 192, subtitle, 1, kText);
 }
 
-void Screen::button(const Box& b, const std::string& label, bool chosen) {
-    fill(b, chosen ? kTitle : kEdge);
-    fill({b.x + 2, b.y + 2, b.w - 4, b.h - 4}, chosen ? kChosen : kButton);
-    text(b.x + 24, b.y + (b.h - 2 * kFontHeight) / 2, label, 2, kTitle);
+void Screen::heading(const std::string& machine, const std::string& parts) {
+    // The icon is a cube (graphics/icon.svg), here a hexagon with two of the faces on it. It
+    // stands on the letters' line, its sides as high as the low letters.
+    const auto draw = [this](const Shape& s, u32 colour) { s.draw(pixels_, kWidth, kHeight, colour); };
+    constexpr float kLeft = 140, kMiddle = 177, kRight = 214, kTop = 55.3f, kSides = 76, kFront = 96.7f, kFeet = 117.4f, kBottom = 138.1f;
+    draw(Shape().polygon({{kMiddle, kTop}, {kRight, kSides}, {kRight, kFeet}, {kMiddle, kBottom}, {kLeft, kFeet}, {kLeft, kSides}}), 0xFF8A4FD3);
+    draw(Shape().polygon({{kMiddle, kTop}, {kRight, kSides}, {kMiddle, kFront}, {kLeft, kSides}}), 0xFFC9A7F5);
+    draw(Shape().polygon({{kRight, kSides}, {kRight, kFeet}, {kMiddle, kBottom}, {kMiddle, kFront}}), 0xFF5B2A9D);
+    Shape violet, box;
+    draw_name(violet, box, 234, 136);
+    draw(violet, 0xFF2E1558), draw(box, 0xFF7A3FC8);
+    text(139, 184, machine, 28);
+    text(139, 214, parts, 20);
+}
+
+// A box with light from the upper left on its edges.
+void Screen::raise(const Box& b, u32 face, bool sunken) {
+    constexpr int kEdge = 3;
+    fill(b, sunken ? kLight : kShade);
+    for (int i = 0; i < kEdge; ++i) {
+        fill({b.x, b.y + i, b.w - i, 1}, sunken ? kShade : kLight);
+        fill({b.x + i, b.y, 1, b.h - i}, sunken ? kShade : kLight);
+    }
+    fill({b.x + kEdge, b.y + kEdge, b.w - 2 * kEdge, b.h - 2 * kEdge}, face);
+}
+
+void Screen::button(const Box& b, Icon icon, const std::string& label, bool chosen) {
+    constexpr int kSize = 26, kBefore = 76, kAfter = 20;
+    fill({b.x - 2, b.y - 2, b.w + 4, b.h + 4}, chosen ? kViolet : kInk);
+    raise(b, chosen ? kChosen : kFace);
+    draw_icon(icon, b.x + 18, b.y + (b.h - kIconSize) / 2);
+    std::string shown = label;
+    for (std::size_t n = label.size(); n > 0 && Shape::text_width(shown, kSize) > static_cast<float>(b.w - kBefore - kAfter);) shown = label.substr(0, --n) + "...";
+    Shape().text(static_cast<float>(b.x + kBefore), static_cast<float>(b.y + b.h / 2 + 9), shown, kSize).draw(pixels_, kWidth, kHeight, kInk);
+}
+
+void Screen::draw_icon(Icon icon, int left, int top) {
+    const float x = static_cast<float>(left), y = static_cast<float>(top);
+    const auto draw = [this](const Shape& s, u32 colour) { s.draw(pixels_, kWidth, kHeight, colour); };
+    const auto cd = [&] {
+        draw(Shape().disc(x + 20, y + 20, 19).disc(x + 20, y + 20, 3, true), kInk);
+        draw(Shape().ring(x + 20, y + 20, 17.5f, 10.5f), kSilver);
+        draw(Shape().arc(x + 20, y + 20, 17.5f, 10.5f, 25, 60).arc(x + 20, y + 20, 17.5f, 10.5f, 205, 240), kViolet);
+        draw(Shape().ring(x + 20, y + 20, 7, 3), kLight);
+    };
+    const auto display = [&](u32 inside) {
+        draw(Shape().box(x + 1, y + 3, 38, 28).box(x + 15, y + 31, 10, 4).box(x + 9, y + 35, 22, 3), kInk);
+        draw(Shape().box(x + 4, y + 6, 32, 22), inside);
+    };
+    switch (icon) {
+        case Icon::Start:
+            display(kSilver);
+            draw(Shape().polygon({{x + 14, y + 8}, {x + 28, y + 17}, {x + 14, y + 26}}), kGreen);
+            break;
+        case Icon::Install:
+            cd();
+            draw(Shape().polygon({{x + 27, y + 14}, {x + 37, y + 14}, {x + 37, y + 26}, {x + 43, y + 26}, {x + 32, y + 41}, {x + 21, y + 26}, {x + 27, y + 26}}), kInk);
+            draw(Shape().polygon({{x + 29, y + 16}, {x + 35, y + 16}, {x + 35, y + 28}, {x + 39, y + 28}, {x + 32, y + 38}, {x + 25, y + 28}, {x + 29, y + 28}}), kGreen);
+            break;
+        case Icon::Monitor:
+            display(kPaper);
+            draw(Shape().polygon({{x + 8, y + 10}, {x + 11, y + 10}, {x + 18, y + 17}, {x + 11, y + 24}, {x + 8, y + 24}, {x + 14, y + 17}}).box(x + 20, y + 22, 11, 2.5f), kText);
+            break;
+        case Icon::Restart:
+            draw(Shape().arc(x + 20, y + 20, 17, 6, 90, 400), kViolet);
+            draw(Shape().polygon({{x + 35, y + 2}, {x + 39, y + 18}, {x + 23, y + 16}}), kViolet);
+            break;
+        case Icon::Off:
+            draw(Shape().arc(x + 20, y + 21, 17, 5, 35, 325).box(x + 17.5f, y + 1, 5, 19), kRed);
+            break;
+        case Icon::Cd: cd(); break;
+        case Icon::Folder:
+            draw(Shape().polygon({{x + 1, y + 6}, {x + 16, y + 6}, {x + 20, y + 11}, {x + 39, y + 11}, {x + 39, y + 35}, {x + 1, y + 35}}), kInk);
+            draw(Shape().box(x + 3, y + 13, 34, 20).box(x + 3, y + 8, 12, 5), kYellow);
+            draw(Shape().box(x + 3, y + 13, 34, 2), kLight);
+            break;
+        case Icon::Back:
+            draw(Shape().polygon({{x + 2, y + 20}, {x + 19, y + 5}, {x + 19, y + 14}, {x + 38, y + 14}, {x + 38, y + 26}, {x + 19, y + 26}, {x + 19, y + 35}}), kViolet);
+            break;
+        case Icon::Menu:
+            for (float line : {8.0f, 18.0f, 28.0f}) draw(Shape().box(x + 3, y + line, 5, 5).box(x + 12, y + line, 25, 5), kInk);
+            break;
+    }
 }
 
 // ---- The text window --------------------------------------------------------
@@ -86,13 +161,17 @@ void Screen::open_window() {
     column_ = line_ = 0;
     inverse_ = in_escape_ = false;
     cursor_ = true;
-    clear("", "");
-    fill(kWindow, kEdge);
+    clear();
+    constexpr int kFrame = 16;
+    const Box frame{kWindow.x - kFrame, kWindow.y - kFrame, kWindow.w + 2 * kFrame, kWindow.h + 2 * kFrame};
+    fill({frame.x - 2, frame.y - 2, frame.w + 4, frame.h + 4}, kInk);
+    raise(frame, kFace);
+    raise(kWindow, kPaper, true);
     draw_window();
 }
 
 void Screen::draw_window() {
-    fill({kWindow.x + 2, kWindow.y + 2, kWindow.w - 4, kWindow.h - 4}, kPaper);
+    fill({kWindow.x + 3, kWindow.y + 3, kWindow.w - 6, kWindow.h - 6}, kPaper);
     for (int l = 0; l < kLines; ++l)
         for (int c = 0; c < kColumns; ++c)
             if (character(c, l) != ' ' || cells_[static_cast<std::size_t>(l * kColumns + c)].inverse) draw_cell(c, l, false);
@@ -104,7 +183,10 @@ void Screen::draw_cell(int column, int line, bool cursor) {
     const int x = kWindow.x + kMargin + column * kFontWidth, y = kWindow.y + kMargin + line * kFontHeight;
     const bool inverse = cell.inverse != cursor;
     fill({x, y, kFontWidth, kFontHeight}, inverse ? kText : kPaper);
-    if (cell.c != ' ') text(x, y, std::string(1, cell.c), 1, inverse ? kPaper : kText);
+    if (cell.c == ' ') return;
+    for (int row = 0; row < kFontHeight; ++row)
+        for (int i = 0; i < kFontWidth; ++i)
+            if (kFont[cell.c - 32][row] >> (kFontWidth - 1 - i) & 1) pixels_[static_cast<std::size_t>((y + row) * kWidth + x + i)] = inverse ? kPaper : kText;
 }
 
 void Screen::erase(int from, int to) {
