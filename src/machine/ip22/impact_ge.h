@@ -311,6 +311,7 @@ public:
         u32 xfrmode = 0, xfr_factor = 0;
         std::array<u32, 2> pixel_block{};
         u32 pixel_op = 0, pixel_planes = 0;
+        u32 pixel_in_window = 0;  // positions count from the window's corner, not from the raster position
         std::array<u32, 8> send_pixels{};
         u32 send_pixels_pending = 0;
         // A kernel TRAM restore (0xD8): the texel words still to come.

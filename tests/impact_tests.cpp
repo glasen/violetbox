@@ -2130,7 +2130,7 @@ TEST(impact_ge_filters_and_counts_images) {
     Stage t;
     // A histogram of 256 entries for each component, then nowhere.
     t.memory(0x13B, {0x12EB, 0, 0x62B9, 0x1C0});
-    t.memory(0x1C0, {0, 0, 0, 0, 0, 0, 4, 256, fbits(255)});
+    t.memory(0x1C0, {0xC0F, 4, 256, fbits(255), fbits(255)});
     t.send(0x083);
     t.image(3, {0, 1, 0.2f, 1, 0, 1, 2, 1, 1, 1, -1, 0});
     t.send(0x08A, {0, 0, 1024});

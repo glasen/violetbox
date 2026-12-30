@@ -818,10 +818,11 @@ bool ImpactGe::run_token(u32 cmd, const u32* d, unsigned n) {
         case kSaveRss:
             s.pixel_op = 1;
             s.pixel_planes = n > 3 ? d[3] : 0;
+            s.pixel_in_window = w0 >> 17 & 1;  // glReadPixels and the accumulation buffer's return, not glDrawPixels and glCopyPixels
             break;
         case kRestoreRss:
             end_bracket();
-            s.pixel_op = 0, s.pixel_planes = 0;
+            s.pixel_op = 0, s.pixel_planes = 0, s.pixel_in_window = 0;
             break;
         case kGetPixels: get_pixels(w0 & 2); break;
         case kSendPixels:
@@ -1924,8 +1925,8 @@ bool ImpactGe::pipeline(const std::vector<u8>& bytes, unsigned out_w, unsigned o
                     break;
                 case kModHistogram: {
                     // State: the table, components, entries for each, the last bin.
-                    const u32 each = std::clamp(pix_read(st + 7), 1u, 1024u);
-                    const double last = f32(pix_read(st + 8));
+                    const u32 each = std::clamp(pix_read(st + 2), 1u, 1024u);
+                    const double last = f32(pix_read(st + 3));
                     for (std::size_t i = 0; i < v.size(); ++i)
                         ++histogram_[static_cast<std::size_t>(std::lround(std::clamp(v[i], 0.0, 1.0) * last)) % each + i % per % 4 * each];
                     break;
@@ -1987,7 +1988,8 @@ unsigned ImpactGe::xzoom_rep() const {
 // the pixel zoom, each pixel a fragment at the raster depth.
 void ImpactGe::draw_pixels(const u32* words, unsigned n, bool seen) {
     State& s = s_;
-    if (!s.raster_valid) return;
+    if (!s.raster_valid && !s.pixel_in_window) return;
+    const float at_x = s.pixel_in_window ? 0 : s.raster[0], at_y = s.pixel_in_window ? 0 : s.raster[1];
     unsigned wpr = s.send_pixels[0] + s.send_pixels[1];
     if (!wpr || n < wpr) return;
     const unsigned hdr_rows = s.send_pixels[3] + 3 * s.send_pixels[4];
@@ -2064,8 +2066,8 @@ void ImpactGe::draw_pixels(const u32* words, unsigned n, bool seen) {
         const s32 r2 = static_cast<s32>(s.tl_rect[2]), r3 = static_cast<s32>(s.tl_rect[3]);
         out_w = std::abs(r2 - r0) + 1, out_h = std::abs(r3 - r1) + 1;
         step_x = r2 < r0 ? -1 : 1, step_y = r3 < r1 ? -1 : 1;
-        x0 = static_cast<int>(std::floor(s.raster[0] + static_cast<float>(r0)));
-        y0 = static_cast<int>(std::floor(s.raster[1] + static_cast<float>(r1)));
+        x0 = static_cast<int>(std::floor(at_x + static_cast<float>(r0)));
+        y0 = static_cast<int>(std::floor(at_y + static_cast<float>(r1)));
         const unsigned f = std::max(1u, s.xfr_factor & 0xFFFF);
         src_col = [=](unsigned j) {
             const unsigned g = (mode & (1u << 19)) ? (2 * j + 1) * 256 / (2 * f) : (mode & (1u << 20)) ? (2 * j + 1) * f / 512 : j;
@@ -2080,7 +2082,7 @@ void ImpactGe::draw_pixels(const u32* words, unsigned n, bool seen) {
         const float oy = rect ? static_cast<float>(static_cast<s32>(s.tl_rect[1])) * zoom : 0;
         if (rect && static_cast<s32>(s.tl_rect[2]) < static_cast<s32>(s.tl_rect[0])) step_x = -1;
         if (rect && static_cast<s32>(s.tl_rect[3]) < static_cast<s32>(s.tl_rect[1])) step_y = -1;
-        x0 = static_cast<int>(std::floor(s.raster[0] + ox)), y0 = static_cast<int>(std::floor(s.raster[1] + oy));
+        x0 = static_cast<int>(std::floor(at_x + ox)), y0 = static_cast<int>(std::floor(at_y + oy));
         out_w = std::max(1, static_cast<int>(std::lround(src_w * zoom))), out_h = std::max(1, static_cast<int>(std::lround(rows * zoom)));
         src_col = [=](unsigned i) { return std::min(src_w - 1, static_cast<unsigned>(i / zoom)); };
         src_row = [=](unsigned j) { return std::min(rows - 1, static_cast<unsigned>(j / zoom)); };
