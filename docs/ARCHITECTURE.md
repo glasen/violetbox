@@ -45,6 +45,7 @@ src/net/           NAT and TAP networking, the installation server and the share
 src/app/           command line, settings, PROM recognition, sound, terminal
 src/app/qt/        the window (Qt 6)
 tests/             unit tests with a small MIPS assembler; ip19_run.cpp, the Onyx without a window
+tests/irix/        test programs that run inside IRIX, for the X server, OpenGL and IRIS GL
 ```
 
 CMake builds these as three libraries: `sg_emu` (the machines), `sg_app` (settings
@@ -207,6 +208,9 @@ writes are reported to the others.
 `sg_tests` builds small machines and runs short programs on them. The same MIPS code runs
 with and without the block cache and the recompiler, and drawing with and without the
 thread; the results must be the same. `sg_ip19` starts a whole Onyx and needs its ROMs.
+
+Whether a board draws what IRIX means is checked inside IRIX: see
+[tests/irix](../tests/irix/README.md).
 
 ## Legal
 

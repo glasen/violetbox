@@ -520,7 +520,7 @@ with performance layers on top that must give exactly the same results:
 - **Onyx:** always 60 Hz and at most 1280 x 1024; the fields of stereo formats
   appear one below the other. Missing are the sound option's serial ports, the
   parallel port and the hardware's error registers.
-- **Faults of IRIX** look like the emulator's: 5.3 and its patches 1332 and 1826
+- **[Faults of IRIX](docs/IRIX-FINDINGS.md)** look like the emulator's: 5.3 and its patches 1332 and 1826
   have several in OpenGL, IRIS GL and the X server that 6.5.22 does not have.
 - **Nothing was compared with a real machine:** the emulation follows SGI's
   documents and what IRIX and its programs expect.
