@@ -85,7 +85,8 @@ call takes no machine time, and waiting for a key does not stop the machine's cl
   drives, console, restart. The Onyx also needs its tables of boards and processors
   (`src/machine/ip19/builtin_prom.cpp`), which IRIX takes from the PROM.
 
-It does no hardware tests, starts no programs from other servers, and has no PROM password.
+Left out on purpose: hardware tests (nothing here can break), a PROM password (whoever has
+the disk image needs none), and other boot servers (`--netinstall` does the same with less).
 
 ## Processors
 
