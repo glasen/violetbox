@@ -104,7 +104,25 @@ TEST(impact_identifies_itself) {
     CHECK_EQ(t.r(0), 0x00050190u);  // GIO ID: product 0x10, GIO64
     CHECK_EQ(t.r(dcb(9, 0, 1)) >> 24, 0x0Au);  // board version: second raster board, 4 TRAMs on each
     CHECK_EQ(t.r(dcb(9, 1, 1)) >> 24, 0x02u);  // two geometry engines
-    CHECK_EQ(t.r(0x200000), 0u);               // outside the 1 MB window: nothing, no fault
+}
+
+// IRIX 5.3's X server uses the board from the second megabyte of its slot.
+TEST(impact_repeats_every_megabyte) {
+    Rig t;
+    const Device& slot = t.board;
+    for (const u32 at : {0x100000u, 0x200000u, 0x300000u}) {
+        CHECK_EQ(t.r(at), t.r(0));
+        u64 v = 0;
+        CHECK(t.board.read(at + 0x61208, 1, v));  // the colour map is ready for writes
+        CHECK_EQ(v, 8u);
+        t.w(at + 0x50040, at | 5);
+        CHECK_EQ(t.r(0x50040), t.r(at + 0x50040));
+        CHECK(slot.store_port(at + 0x70000) == slot.store_port(0x70000));
+        CHECK(slot.store_port(at + 0x70000) != nullptr);
+    }
+    t.console_setup();
+    t.w64(0x100000 + kFifo, (u64{(0x1800u | kConfig) << 8 | 4} << 32) | 0xCAD);
+    CHECK_EQ(t.r(0x7C000 + 4 * kConfig), 0xCADu);
 }
 
 // The PROM's and IRIX's way to tell the boards apart (see Impact::reset).

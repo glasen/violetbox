@@ -16,8 +16,9 @@ namespace sg::ip22 {
 
 namespace {
 
-// Window offsets
-constexpr u32 kWindow = 0x100000;
+// Window offsets. The board decodes 1 MB of its slot's 4 and repeats in the
+// rest: IRIX 5.3 maps it for its X server from the second megabyte.
+constexpr u32 kWindowMask = 0xFFFFF;
 constexpr u32 kUcode = 0x40000, kUcodeWords = 6144;
 constexpr u32 kPriv = 0x50000, kPrivSize = 0x10000;
 constexpr u32 kDcb = 0x60000, kDcbTiming = 0x68000, kDcbEnd = 0x70000;
@@ -231,7 +232,7 @@ bool Impact::read(u32 offset, unsigned size, u64& value) {
         return true;
     }
     value = 0;
-    if (offset >= kWindow) return true;
+    offset &= kWindowMask;
     if (!beside_ges(offset)) fifo_->drain();
     if (offset < 4) {
         value = size == 4 ? kGioId : (kGioId >> (8 * (4 - size - (offset & 3)))) & ((1u << (8 * size)) - 1);
@@ -291,6 +292,7 @@ bool Impact::write(u32 offset, unsigned size, u64 value) {
     // The command port (kUFifo0, kUFifo1, kUFifoGl0, kUFifoGl1) takes nearly
     // all of what a GL program writes.
     take_tail();
+    offset &= kWindowMask;
     if (SG_LIKELY((offset & ~0x4004u) == kUser + kUFifo0)) {
         if (size == 8 && !(offset & 4)) {
             user_word(static_cast<u32>(value >> 32));
@@ -308,11 +310,10 @@ bool Impact::write(u32 offset, unsigned size, u64 value) {
 }
 
 const StorePort* Impact::store_port(u32 offset) const {
-    return (offset & ~0x4000u) == kUser ? &port_ : nullptr;
+    return (offset & kWindowMask & ~0x4000u) == kUser ? &port_ : nullptr;
 }
 
 bool Impact::write_other(u32 offset, unsigned size, u64 value) {
-    if (offset >= kWindow) return true;
     if (!beside_ges(offset)) fifo_->drain();
     if (offset >= kDcb && offset < kDcbEnd && !(size == 8 && offset >= kDcbTiming)) {
         dcb_write(offset - kDcb, size, value);
