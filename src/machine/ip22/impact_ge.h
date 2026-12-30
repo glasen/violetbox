@@ -336,6 +336,7 @@ public:
         // Selection (glRenderMode): on, the name stack, and the hit since the
         // names last changed.
         u32 select = 0, name_count = 0, hit = 0;
+        u32 feedback = 0;       // glFeedbackBuffer's type while in feedback (0: not)
         float hit_near = 1, hit_far = 0;
         std::array<u32, 64> names{};
         // Evaluators: the curve maps (0) and surface maps (1), each for the
@@ -374,8 +375,8 @@ public:
     bool token(u32 cmd, const u32* d, unsigned n);
     // The word a state readback (0xA1 / 0xA2) returns for GE address `addr`.
     std::optional<u32> state_word(u32 addr);
-    // A word of the selection buffer.
-    u32 select_word(u32 i) const { return i < select_.size() ? select_[i] : 0; }
+    // A word of what selection or feedback gave.
+    u32 result_word(u32 i) const { return i < result_.size() ? result_[i] : 0; }
 
     // Pixel data the GE takes (glBitmap rows): whether it waits for some,
     // and how many words before it can draw.
@@ -389,10 +390,11 @@ public:
     // table, or a raster register list ((register, value) pairs, or
     // (register, value, shadow address) triples).
     void pixel_state_block(const u32* d, unsigned n);
-    // The kernel has started microcode of so many lines: IRIX 5.3's is
-    // shorter than 6.5's, keeps its state elsewhere and takes images in
-    // another form.
-    void microcode(u32 lines) { irix53_ = lines && lines < 0xC800; }
+    // The kernel has started its microcode, whose fourth line jumps to
+    // `entry`: that tells whose it is. IRIX 5.3's keeps its state elsewhere
+    // than 6.5's and takes images in another form; patch 1332's keeps most of
+    // its state a word above 5.3's.
+    void microcode(u32 entry);
     void colour_table(const u32* d, unsigned n);
     void rss_list(const u32* d, unsigned n, unsigned group);
     // A context switch away: a pixel operation's registers go back.
@@ -440,6 +442,7 @@ private:
     void colour_material();
     void hit(const GeVertex* w, unsigned n);
     void end_hit();
+    void feedback(u32 token, const GeVertex* w, unsigned n);
     void map_header(unsigned dims, const u32* d);
     void eval_vertex(unsigned dims, float u, float v);
     void curve_mesh(u32 mode, u32 first, u32 count);
@@ -490,7 +493,7 @@ private:
     bool pix_loaded(u32 addr) const;
 
     ImpactRaster& raster_;
-    bool irix53_ = false;
+    const struct ImpactMicrocode* ucode_;
     State s_;
     // vertex()'s and polygon()'s working space, too large to set up anew
     // for every vertex.
@@ -515,9 +518,9 @@ private:
     // Selection's result, a record a hit: its number, how many names, the
     // nearest and farthest depth, the names. The board has two geometry
     // engines, whose results libGLcore merges by number: all is in the first.
-    static constexpr unsigned kSelectWords = 0x800;
-    std::vector<u32> select_;
-    u32 select_engine_ = 0, select_hits_ = 0;
+    static constexpr unsigned kResultWords = 0x800;
+    std::vector<u32> result_;
+    u32 result_engine_ = 0, select_hits_ = 0;
     // The colour tables (glPixelMap, INIT_COLOR_TABLE): the board's, not a
     // context's; libGLcore sends them before each operation using them.
     std::vector<u32> lut_ = std::vector<u32>(0x1000);

@@ -1275,8 +1275,8 @@ TEST(impact_gl_draw_pixels_through_the_pipeline) {
 // named one at a time, and the colour mask is a word for each component.
 TEST(impact_gl_as_irix53_sends_it) {
     Rig t;
-    t.w(0x50044, 0x200000);  // the engine's microcode: one line of three words
-    for (u32 v : {1u, 2u, 3u}) t.w(0x50040, v);
+    t.w(0x50044, 0x200003);  // the fourth line of the engine's microcode: its jump tells whose it is
+    for (u32 v : {0x80F823CBu, 0xF20007C8u, 0x77u}) t.w(0x50040, v);
     t.w(0x50044, 0x40000);  // execution control: start
     t.w(0x50040, 1);
     if (t.r(kFlagSet) & (1u << 17)) t.w(kFlagClear, 1u << 17), t.r(0x70014);
@@ -2281,10 +2281,51 @@ TEST(impact_ge_selection_lists_hits_with_names_and_depths) {
     const std::vector<u32> want{0, 1, fbits(0.5f), fbits(0.5f), 5, 1, 2, fbits(0), fbits(1), 5, 7, 2, 1, fbits(1), fbits(1), 5};
     CHECK_EQ(t.ge->state_word(0xC60).value_or(0), want.size());
     for (u32 i = 0; i < want.size(); ++i)
-        if (i % 16 != 2 && i != 3) CHECK_EQ(t.ge->select_word(i), want[i]);
-        else CHECK(std::abs(std::bit_cast<float>(t.ge->select_word(i)) - 0.5f) < 1e-6f);
+        if (i % 16 != 2 && i != 3) CHECK_EQ(t.ge->result_word(i), want[i]);
+        else CHECK(std::abs(std::bit_cast<float>(t.ge->result_word(i)) - 0.5f) < 1e-6f);
     t.triangle(0);
     CHECK_EQ(t.out.v.size(), 3u);  // drawing again
+}
+
+// As IRIX 5.3 with patch 1332 asks for it: what would be drawn comes back as
+// tokens and vertices.
+TEST(impact_ge_feedback_lists_what_would_be_drawn) {
+    Stage t;
+    t.send(0x0CA, {0x601, 0});  // GL_3D
+    t.send(0x05D, {fbits(5)});  // glPassThrough
+    t.triangle(0);
+    t.triangle(0, 3);  // out of view
+    t.send(0x094, {0x705});  // glDrawPixels
+    t.send(0x0C8);
+    CHECK(t.out.v.empty());
+    const u32 n = t.ge->state_word(0xC62).value_or(0);
+    CHECK_EQ(n, 2u + 2 + 9 + 4);
+    const auto value = [&](u32 i) { return std::bit_cast<float>(t.ge->result_word(i)); };
+    CHECK_EQ(value(0), 1792.0f);
+    CHECK_EQ(value(1), 5.0f);
+    CHECK_EQ(value(2), 1795.0f);
+    CHECK_EQ(value(3), 3.0f);
+    for (u32 i = 0; i < 3; ++i) CHECK(std::abs(value(6 + 3 * i) - 0.5f) < 1e-6f);
+    CHECK_EQ(value(13), 1797.0f);
+    t.triangle(0);
+    CHECK_EQ(t.out.v.size(), 3u);  // drawing again
+}
+
+// Patch 1332's microcode keeps the state in its own places.
+TEST(impact_ge_state_addresses_of_patch_1332) {
+    Stage t;
+    t.send(0x0BE, {5});  // glClearStencil
+    u32 stencil = 0;
+    for (u32 a = 0xB40; a < 0xBA0 && !stencil; ++a)
+        if (t.ge->state_word(a) == 5u) stencil = a;
+    CHECK(stencil != 0);
+    CHECK_EQ(t.ge->state_word(0x83).value_or(0), 0x899u);
+    t.ge->microcode(0x23CB);
+    CHECK_EQ(t.ge->state_word(stencil - 0x34).value_or(0), 5u);
+    CHECK_EQ(t.ge->state_word(0x83).value_or(0), 0x885u);
+    t.ge->microcode(0x2865);
+    CHECK_EQ(t.ge->state_word(stencil - 0x33).value_or(0), 5u);
+    CHECK_EQ(t.ge->state_word(0x83).value_or(0), 0x886u);
 }
 
 TEST(impact_ge_evaluates_curves_and_surfaces) {

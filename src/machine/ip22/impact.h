@@ -439,7 +439,6 @@ private:
     struct GeDiag {
         u32 addr = 0;
         unsigned word = 0;  // of the line being written
-        u32 lines = 0;      // written so far
         std::array<u32, 64> control{};
         std::vector<std::array<u32, 3>> ucode = std::vector<std::array<u32, 3>>(kGeUcodeLines);
     };

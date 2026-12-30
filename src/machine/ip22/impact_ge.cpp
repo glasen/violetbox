@@ -11,6 +11,7 @@
 #include <cstring>
 #include <span>
 #include <functional>
+#include <utility>
 
 namespace sg::ip22 {
 
@@ -50,10 +51,10 @@ enum : u32 {
     kTexGenPlaneData = 0x05C, kReadTexture = 0x0F0, kReadTextureRaw = 0x0E5,
     kDisable = 0x05F, kSetData = 0x0ED, kTexBase = 0x0EB, kRenderModeNote = 0x08C, kSyncForRead = 0x0F2,
     kTramRestore = 0x0D8, kTramRestorePrep = 0x0E3, kReadBegin = 0x096, kReadEnd = 0x097, kIglooNote = 0x102,
-    kSelectNextEngine = 0x061, kSelectFirstEngine = 0x062, kEvalMesh1 = 0x0A9, kEvalMesh2 = 0x0AA, kEvalCoord1 = 0x0AB,
+    kNextEngine = 0x061, kFirstEngine = 0x062, kEvalMesh1 = 0x0A9, kEvalMesh2 = 0x0AA, kEvalCoord1 = 0x0AB,
     kEvalCoord2 = 0x0AC, kEvalCoordEnd = 0x0AD, kMapGrid1 = 0x0AE, kMapGrid2 = 0x0AF, kMaps1 = 0x0B0, kMaps2 = 0x0B1,
     kMapPoints1 = 0x0B2, kMapPoints2 = 0x0B3, kInitNames = 0x0C4, kLoadName = 0x0C5, kPopName = 0x0C6, kPushName = 0x0C7,
-    kSelectEnd = 0x0C9, kSelectBegin = 0x0CB, kClearHistogram = 0x083, kReadHistogram = 0x08A, kReadMinmax = 0x0F3,
+    kSelectEnd = 0x0C9, kSelectBegin = 0x0CB, kPassThrough = 0x05D, kFeedbackEnd = 0x0C8, kFeedbackBegin = 0x0CA, kClearHistogram = 0x083, kReadHistogram = 0x08A, kReadMinmax = 0x0F3,
     kSaveFilterArea = 0x085, kRestoreFilterArea = 0x086,
     kTramSaveEnd = 0x0DA, kPad = 0x001, kMakeCurrentRead = 0x006, kInitTables = 0x082,
 };
@@ -83,15 +84,25 @@ constexpr UcodeFile kUcodeFiles[] = {
 };
 
 // IRIX 5.3's mgras_ge.u.
-constexpr u32 kCopyPixels53 = 0x3EAA, kTexLoad53 = 0x449F;
 constexpr UcodeFile kUcodeFiles53[] = {
     {0x1259, kModColMatrix},      {0x12EE, kModHistogram},      {0x1378, kModMinmax},         {0x1534, kModNone},
     {0x156E, kModClamp},          {0x1622, kModNone},           {0x1659, kModExpand},         {0x1869, kModShiftAdd},
     {0x1A7A, kModMask},           {0x1B00, kModLut},            {0x1D80, kModScaleBias},      {0x1E4B, kModIntToFloat},     {0x1E86, kModIntToFloat},
     {0x1F86, kModFilter},         {0x206C, kModNone},           {0x21A0, kModBitmapToFloat},  {0x2269, kModBitmapToInt},
     {0x2353, kModNone},           {0x303F, kModPipeControl},    {0x3246, kModZoom},           {0x32F5, kModUnpack},
-    {0x339F, kModFilter},         {0x37B0, kModCompress},       {0x38F1, kModNone},           {kCopyPixels53, kModCopyPixels},
-    {0x3FA0, kModNone},           {kTexLoad53, kModTexLoad},        {0x4AC5, kModNone},           {0x5173, kModSink},
+    {0x339F, kModFilter},         {0x37B0, kModCompress},       {0x38F1, kModNone},           {0x3EAA, kModCopyPixels},
+    {0x3FA0, kModNone},           {0x449F, kModTexLoad},        {0x4AC5, kModNone},           {0x5173, kModSink},
+};
+
+// IRIX 5.3 with patch 1332.
+constexpr UcodeFile kUcodeFiles1332[] = {
+    {0x1254, kModColMatrix},       {0x12E9, kModHistogram},       {0x1373, kModMinmax},          {0x152F, kModNone},
+    {0x1569, kModClamp},           {0x161D, kModNone},            {0x1654, kModExpand},          {0x1864, kModShiftAdd},
+    {0x1A3D, kModMask},            {0x1AC3, kModLut},             {0x1E3D, kModScaleBias},       {0x1F08, kModIntToFloat},
+    {0x2043, kModFilter},          {0x2129, kModNone},            {0x225D, kModBitmapToFloat},   {0x2326, kModBitmapToInt},
+    {0x2410, kModNone},            {0x34DE, kModPipeControl},     {0x36E5, kModZoom},            {0x38F6, kModUnpack},
+    {0x3A1C, kModFilter},          {0x3E2D, kModCompress},        {0x3F6E, kModNone},            {0x469A, kModCopyPixels},
+    {0x4790, kModNone},            {0x4E1F, kModTexLoad},         {0x5445, kModNone},            {0x5AEA, kModSink},
 };
 
 // Where IRIX 6.5 keeps the state that 5.3 has at `addr` (found by asking for
@@ -112,19 +123,48 @@ u32 state_address_65(u32 addr) {
         {0xB2E, 0xB37, 0xB42},  // fog
         {0xB4A, 0xB62, 0xB7E},  // clear values to depth range
         {0xB79, 0xB89, 0xBB1},  // points, lines, blending
-        {0xC27, 0xC27, 0xC60},  // selection
+        {0xC27, 0xC29, 0xC60},  // selection, feedback
     };
     for (const auto& b : kBlocks)
         if (addr >= b.first && addr <= b.last) return b.there + (addr - b.first);
     return addr;
 }
 
-Module module_at(u32 entry, bool irix53) {
-    Module m = kModNone;
-    for (const UcodeFile& f : irix53 ? std::span<const UcodeFile>(kUcodeFiles53) : std::span<const UcodeFile>(kUcodeFiles))
-        if (entry >= f.start) m = f.mod;
-    return m;
+// The same for the patched 5.3: a word above the unpatched one's, but for
+// the beginning and the colour matrix (which is where 6.5 has it).
+u32 state_address_65_from_1332(u32 addr) {
+    if (addr >= 0x1B9 && addr <= 0x1C8) return addr;
+    return state_address_65(addr >= 0x292 ? addr - 1 : addr);
 }
+
+}  // namespace
+
+// What differs between the kernels' microcodes. Everything else here goes by
+// IRIX 6.5's addresses.
+struct ImpactMicrocode {
+    std::span<const UcodeFile> files;
+    u32 (*state_address)(u32);  // to 6.5's; null: the same
+    u32 stacks;                 // the matrix stacks' first word
+    u32 zoom_inverse;
+    u32 eram_shift;             // how much lower the ERAM pixel state is; 0: told by the image rectangle's block
+    bool image53;               // images come with 5.3's commands
+
+    Module module_at(u32 entry) const {
+        Module m = kModNone;
+        for (const UcodeFile& f : files)
+            if (entry >= f.start) m = f.mod;
+        return m;
+    }
+    u32 entry(Module m) const {
+        return std::find_if(files.begin(), files.end(), [m](const UcodeFile& f) { return f.mod == m; })->start;
+    }
+};
+
+namespace {
+
+constexpr ImpactMicrocode kIrix65{kUcodeFiles, nullptr, 0x899, 0x192, 0, false};
+constexpr ImpactMicrocode kIrix53{kUcodeFiles53, state_address_65, 0x885, 0x19A, 0x40, true};
+constexpr ImpactMicrocode kPatch1332{kUcodeFiles1332, state_address_65_from_1332, 0x886, 0x192, 0x3D, true};
 
 // TE1 registers. The GE keeps the context's (kTeRegs; TXADDR and the
 // per-level tables it indexes apart) and samples with them.
@@ -145,7 +185,6 @@ constexpr u32 kMinmax = 0x1AC;     // four least and four greatest components
 constexpr u32 kPixProgram = 0x13B, kF2_23 = 0x4B000000;
 // ERAM pixel state (IRIX 6.5.22's addresses; IRIX 6.5's are 0x20 lower,
 // told apart by where the image rectangle's block lands, 5.3's 0x40).
-constexpr u32 kZoomInverse = 0x192;
 constexpr u32 kPixRect = 0xDA8, kPixTexDest = 0xDB1, kPixElementType = 0xDBB, kPixScale = 0xD0A;
 
 enum : u32 { kPoints = 0, kLines, kLineStrip, kLineLoop, kTriangles, kTriStrip, kTriFan, kQuads, kQuadStrip, kPolygon, kNone = 0xFF };
@@ -285,7 +324,12 @@ ImpactGe::PVertex lerp(const ImpactGe::PVertex& a, const ImpactGe::PVertex& b, f
 
 }  // namespace
 
-ImpactGe::ImpactGe(ImpactRaster& raster) : raster_(raster) { reset(); }
+ImpactGe::ImpactGe(ImpactRaster& raster) : raster_(raster), ucode_(&kIrix65) { reset(); }
+
+void ImpactGe::microcode(u32 entry) {
+    // (The second entry of the patch is the double-buffered microcode's.)
+    ucode_ = entry == 0x23CB ? &kIrix53 : entry == 0x2865 || entry == 0x2880 ? &kPatch1332 : &kIrix65;
+}
 
 void ImpactGe::reset() {
     const Changes changes(*this);
@@ -347,8 +391,8 @@ ImpactGe::Mat4 ImpactGe::mvp() const { return mul(s_.proj.m[s_.proj.top], s_.mv.
 
 std::optional<u32> ImpactGe::state_word(u32 asked) {
     ensure_init();
-    const u32 addr = irix53_ ? state_address_65(asked) : asked;
-    const u32 stacks = irix53_ ? 0x885 : 0x899;  // the matrix stacks' first word
+    const u32 addr = ucode_->state_address ? ucode_->state_address(asked) : asked;
+    const u32 stacks = ucode_->stacks;
     const State& s = s_;
     auto on = [](u32 v) { return v ? 1u : 0u; };
     const Mat4& mv = s.mv.m[s.mv.top];
@@ -384,7 +428,8 @@ std::optional<u32> ImpactGe::state_word(u32 asked) {
         case 0x293: return s.win_origin;
         case 0xB9D: return s.win_masks[0][0];
         case 0xB9E: return s.win_masks[0][1];
-        case 0xC60: return select_engine_ ? 0u : static_cast<u32>(select_.size());
+        case 0xC60:
+        case 0xC62: return result_engine_ ? 0u : static_cast<u32>(result_.size());
         case 3: return 0;  // read before texture loads and pixel operations: a pipeline round trip
         case 0x29: return s.matrix_mode - 0x1701;
         case 0x83: return stacks + s.mv.top * 16;
@@ -735,11 +780,11 @@ bool ImpactGe::run_token(u32 cmd, const u32* d, unsigned n) {
         case kClearStencil: s.clear_stencil = w0 & 0xFF; break;
         case kClearIndex: s.clear_index = (w0 >> 16) == 0 ? w0 : static_cast<u32>(f32(w0)); break;
         case kClear:
-            if (!s.select) clear_colour_buffer();
+            if (!s.select && !s.feedback) clear_colour_buffer();
             break;
         case kClearDepthBuffer:
         case kClearStencilBuffer:
-            if (!s.select) clear_zst(cmd == kClearDepthBuffer);
+            if (!s.select && !s.feedback) clear_zst(cmd == kClearDepthBuffer);
             break;
         case kDepthTest: s.depth_test = on; break;
         case kDepthFunc: s.depth_func = w0 & 7; break;
@@ -858,7 +903,7 @@ bool ImpactGe::run_token(u32 cmd, const u32* d, unsigned n) {
             s.raster = {w.x, w.y, w.z};
             s.raster_colour = v.c;
             s.raster_valid = inside;
-            if (s.select && inside) hit(&w, 1);
+            if (s.select && inside) hit(&w, 1);  // (feedback has only what is drawn)
             const auto e = v.e;
             s.raster_dist = std::sqrt(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
             s.raster_tex = xform(s.tex.m[s.tex.top], s.texcoord);
@@ -870,6 +915,11 @@ bool ImpactGe::run_token(u32 cmd, const u32* d, unsigned n) {
             break;
         }
         case kBitmap:
+            if (n == 1) {  // in feedback: the token of a bitmap or an image, at the raster position
+                const GeVertex at{s.raster[0], s.raster[1], s.raster[2], 1, s.raster_colour, s.raster_tex};
+                if (s.raster_valid) feedback(w0, &at, 1);
+                break;
+            }
             if (n < 8) return false;
             std::copy(d, d + 8, s.bitmap.begin());
             s.bitmap_general = 0, s.bitmap_row = 0, s.bitmap_pending = 1;
@@ -904,17 +954,17 @@ bool ImpactGe::run_token(u32 cmd, const u32* d, unsigned n) {
             break;
         case kNoPipeline53: s.pix.prog_len = 0; break;  // the bytes as they are; its state follows as pixel data
         case kSendPixels:
-            if (irix53_) {
+            if (ucode_->image53) {
                 // Where the texels go and the elements' type (6.5 writes both
                 // into the ERAM), then the rows, without the routine.
                 if (n < 12) return false;
-                s.pix.eram_shift = 0x40;
+                s.pix.eram_shift = ucode_->eram_shift;
                 pix_write(kPixElementType - s.pix.eram_shift, d[4]);
                 if (!s.image_rect53) {
                     s.tl_rect = {te_reg(kTlSLeft), te_reg(kTlTBottom), te_reg(kTlWidth), te_reg(kTlHeight), 0};
                     s.tl_dest = {s.tl_rect[2], 0, 0, te_reg(kTlMipmap), te_reg(kTlBorder), 0};
                 }
-                s.send_pixels = {d[6], d[7], d[8], d[9], d[10], 1, s.image_rect53 ? kCopyPixels53 : kTexLoad53, d[11]};
+                s.send_pixels = {d[6], d[7], d[8], d[9], d[10], 1, ucode_->entry(s.image_rect53 ? kModCopyPixels : kModTexLoad), d[11]};
                 s.send_pixels_pending = 1;
                 break;
             }
@@ -930,27 +980,27 @@ bool ImpactGe::run_token(u32 cmd, const u32* d, unsigned n) {
             // elements' type (4) and the transfer mode (19).
             if (n < 34) return false;
             const u32 w = d[21] + 1, h = d[22] + 1;
-            s.pix.eram_shift = 0x40;
+            s.pix.eram_shift = ucode_->eram_shift;
             pix_write(kPixElementType - s.pix.eram_shift, d[4]);
             s.tl_rect = {d[24], d[25], d[21], d[22], h << 16 | (w & 0xFFFF)};
             s.pixel_in_window = 0;
             s.xfrmode = d[19];
             read_block(d[14] << 16 | d[15], (d[14] + d[21]) << 16 | (d[15] + d[22]), true);
             const std::vector<u32> strip = raster_.ge_read_words();
-            s.send_pixels = {d[6], d[7], 0, h, 0, 1, kCopyPixels53, 0};
+            s.send_pixels = {d[6], d[7], 0, h, 0, 1, ucode_->entry(kModCopyPixels), 0};
             draw_pixels(strip.data(), static_cast<unsigned>(strip.size()), true);
             break;
         }
         case kWriteDmaGeSetup:
             // An image (or texels) by host DMA in one transfer: the image
             // rectangle's transfer size gives its rows and width.
-            if (n >= 4 && module_at(d[3], irix53_) == kModTexLoad) {
+            if (n >= 4 && ucode_->module_at(d[3]) == kModTexLoad) {
                 // A TRAM restore: rows of saved texels, as the transfer
                 // mode lays them out, over the image rectangle.
                 const u32 w = s.tl_rect[2], h = s.tl_rect[3];
                 s.send_pixels = {(w * ImpactTram::read_texel_bytes(s.xfrmode) + 3) / 4, 0, 0, h, 0, 1, d[3], 0};
                 s.send_pixels_pending = 1;
-            } else if (n >= 4 && module_at(d[3], irix53_) == kModCopyPixels) {
+            } else if (n >= 4 && ucode_->module_at(d[3]) == kModCopyPixels) {
                 const u32 xs = s.tl_rect[4], w = xs & 0xFFFF, h = xs >> 16;
                 const u32 words = (w * raster_.ge_host_bpp(s.xfrmode) + 3) / 4;
                 s.send_pixels = {words, 0, 0, h, 0, 1, d[3], 0};
@@ -1071,11 +1121,20 @@ bool ImpactGe::run_token(u32 cmd, const u32* d, unsigned n) {
         case kRestoreFilterArea: break;  // what lies where a large filter goes: not kept here
         case kSelectBegin:
             s.select = 1, s.name_count = 0, s.hit = 0;
-            select_.clear(), select_engine_ = select_hits_ = 0;
+            result_.clear(), result_engine_ = select_hits_ = 0;
             break;
         case kSelectEnd: end_hit(), s.select = 0; break;
-        case kSelectNextEngine: select_engine_ = 1; break;
-        case kSelectFirstEngine: select_engine_ = 0; break;
+        case kFeedbackBegin:
+            s.feedback = w0;
+            result_.clear(), result_engine_ = 0;
+            break;
+        case kFeedbackEnd: s.feedback = 0; break;
+        case kPassThrough:
+            feedback(0x700, nullptr, 0);
+            result_.push_back(w0);
+            break;
+        case kNextEngine: result_engine_ = 1; break;
+        case kFirstEngine: result_engine_ = 0; break;
         case kInitNames: end_hit(), s.name_count = 0; break;
         case kLoadName:
             end_hit();
@@ -1408,15 +1467,33 @@ void ImpactGe::hit(const GeVertex* w, unsigned n) {
     for (unsigned i = 0; i < n; ++i) s.hit_near = std::min(s.hit_near, w[i].z / kZMax), s.hit_far = std::max(s.hit_far, w[i].z / kZMax);
 }
 
+// Feedback: a token and its vertices' values, as many as the type asks for.
+void ImpactGe::feedback(u32 token, const GeVertex* w, unsigned n) {
+    const State& s = s_;
+    const auto put = [&](float v) { result_.push_back(bits(v)); };
+    if (!s.feedback || result_.size() + 2 + 12 * n > kResultWords) return;
+    put(static_cast<float>(token));
+    if (token == 0x703) put(static_cast<float>(n));
+    for (; n; --n, ++w) {
+        put(w->x), put(w->y);
+        if (s.feedback > 0x600) put(w->z / kZMax);
+        if (s.feedback == 0x604) put(1 / w->w);  // the clip coordinate
+        if (s.feedback > 0x601)
+            for (unsigned k = 0; k < (s.ci ? 1u : 4u); ++k) put(w->c[k]);
+        if (s.feedback > 0x602)
+            for (const float t : w->t) put(t);
+    }
+}
+
 // The names are about to change: the hit so far goes to the result.
 void ImpactGe::end_hit() {
     State& s = s_;
     if (!s.hit) return;
     s.hit = 0;
-    if (select_.size() + 4 + s.name_count > kSelectWords) return;
+    if (result_.size() + 4 + s.name_count > kResultWords) return;
     const u32 number = select_hits_++;
-    select_.insert(select_.end(), {number, s.name_count, bits(s.hit_near), bits(s.hit_far)});
-    select_.insert(select_.end(), s.names.begin(), s.names.begin() + s.name_count);
+    result_.insert(result_.end(), {number, s.name_count, bits(s.hit_near), bits(s.hit_far)});
+    result_.insert(result_.end(), s.names.begin(), s.names.begin() + s.name_count);
 }
 
 // Which maps are on, for the vertex, texture coordinates, colour and normal:
@@ -1638,6 +1715,16 @@ void ImpactGe::polygon(PVertex* v, unsigned n, const PVertex& provoking) {
     }
     if (s.select) return hit(w, n);
     const u32 mode = s.polygon_mode[front ? 0 : 1];
+    if (s.feedback) {
+        if (mode == 0x1B02) return feedback(0x703, w, n);
+        for (unsigned i = 0, first = 1; i < n; ++i) {
+            if (!v[i].edge) continue;
+            const GeVertex edge[2]{w[i], w[(i + 1) % n]};
+            if (mode == 0x1B00) feedback(0x701, edge, 1);
+            else feedback(std::exchange(first, 0) ? 0x707 : 0x702, edge, 2);
+        }
+        return;
+    }
     if (s.polygon_offset_on & (mode == 0x1B00 ? 4u : mode == 0x1B01 ? 2u : 1u)) offset_depth(w, n);
     const GeDraw& d = draw();
     // Points and lines only where a vertex starts a boundary edge.
@@ -1683,6 +1770,10 @@ void ImpactGe::line(PVertex a, PVertex b, bool restart) {
     const GeVertex wb = project(b);
     if (s.select) return hit(&wa, 1), hit(&wb, 1);
     if (!s.smooth) wa.c = wb.c;  // flat lines take the segment's second vertex colour
+    if (s.feedback) {
+        const GeVertex both[2]{wa, wb};
+        return feedback(restart ? 0x707 : 0x702, both, 2);
+    }
     raster_.ge_line(draw(), wa, wb, s.line_width, s.line_stipple, s.line_pattern, s.line_repeat, s.stipple_pos);
 }
 
@@ -1692,6 +1783,7 @@ void ImpactGe::point(const PVertex& v) {
     if (v.h[3] <= 0) return;
     GeVertex w = project(v);
     if (s_.select) return hit(&w, 1);
+    if (s_.feedback) return feedback(0x701, &w, 1);
     // To a 256th of a pixel: Solid IMPACT's library sends textured faces as
     // points on the pixels' borders.
     for (float* c : {&w.x, &w.y}) *c = std::floor(*c * 256 + 0.5f) / 256;
@@ -1724,7 +1816,7 @@ void ImpactGe::pixel_data(const u32* words, unsigned n) {
     }
     if (s_.send_pixels_pending) {
         s_.send_pixels_pending = 0;
-        const Module to = module_at(s_.send_pixels[6], irix53_);
+        const Module to = ucode_->module_at(s_.send_pixels[6]);
         if (to == kModTexLoad) tex_load(words, n);
         else draw_pixels(words, n, to != kModSink);
         return;
@@ -1744,7 +1836,7 @@ void ImpactGe::bitmap_rows(const u32* words, unsigned n) {
     const unsigned stride = s.bitmap_general ? (bits_per_row + 63) / 64 * 8 : (bits_per_row + 7) / 8;
     if (stride) {
         const unsigned rows = s.bitmap_general ? std::min(n * 4 / stride, h[2] > s.bitmap_row ? h[2] - s.bitmap_row : 0) : h[2];
-        if (s.raster_valid && !s.select) {
+        if (s.raster_valid && !s.select && !s.feedback) {
             const int x0 = static_cast<int>(std::floor(s.raster[0] - f32(h[3])));
             const int y0 = static_cast<int>(std::floor(s.raster[1] - f32(h[4]))) + static_cast<int>(s.bitmap_row);
             const bool lsb = h[0] & (1u << 17);
@@ -1800,10 +1892,10 @@ void ImpactGe::pixel_state_block(const u32* d, unsigned n) {
         filter_.resize(count);
         std::transform(d + 7, d + 7 + count, filter_.begin(), f32);
     }
-    if (irix53_) s_.pix.eram_shift = 0x40;
+    if (ucode_->eram_shift) s_.pix.eram_shift = ucode_->eram_shift;
     else if (count == 5 && (addr == kPixRect || addr == kPixRect - 0x20)) s_.pix.eram_shift = kPixRect - addr;
     const u32 rect = kPixRect - s_.pix.eram_shift, dest = kPixTexDest - s_.pix.eram_shift;
-    const u32 zoom = kZoomInverse + (irix53_ ? 8 : 0);
+    const u32 zoom = ucode_->zoom_inverse;
     for (u32 k = 0; k < count; ++k) {
         const u32 a = addr + k, v = d[7 + k];
         pix_write(a, v);
@@ -1900,7 +1992,7 @@ bool ImpactGe::pipeline(const std::vector<u8>& bytes, unsigned out_w, unsigned o
     const unsigned len = std::min<u32>(s_.pix.prog_len, 32) & ~1u;
     std::vector<std::pair<Module, u32>> mods;
     for (unsigned k = 0; 2 * k < len; ++k)
-        mods.emplace_back(module_at(pix_read(kPixProgram + 2 * k), irix53_), 2 * k + 3 < len ? pix_read(kPixProgram + 2 * k + 3) : 0);
+        mods.emplace_back(ucode_->module_at(pix_read(kPixProgram + 2 * k)), 2 * k + 3 < len ? pix_read(kPixProgram + 2 * k + 3) : 0);
     if (mods.empty()) return false;
     auto find = [&](Module e) { return std::find_if(mods.begin(), mods.end(), [&](const auto& m) { return m.first == e; }); };
     // A filter takes more rows and columns than it gives.
@@ -2115,7 +2207,7 @@ bool ImpactGe::pipeline(const std::vector<u8>& bytes, unsigned out_w, unsigned o
 unsigned ImpactGe::xzoom_rep() const {
     const unsigned len = std::min<u32>(s_.pix.prog_len, 32) & ~1u;
     for (unsigned k = 0; 2 * k + 3 < len; ++k) {
-        if (module_at(pix_read(kPixProgram + 2 * k), irix53_) != kModXZoom) continue;
+        if (ucode_->module_at(pix_read(kPixProgram + 2 * k)) != kModXZoom) continue;
         const u32 st = pix_read(kPixProgram + 2 * k + 3);
         unsigned n = 0;
         while (n < 64 && pix_read(st + 7 + n) == 0) ++n;

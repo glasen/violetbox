@@ -125,7 +125,6 @@ void Impact::reset() {
     for (GeDiag& g : ge_) {
         g.addr = 0;
         g.word = 0;
-        g.lines = 0;
         g.control.fill(0);
         std::fill(g.ucode.begin(), g.ucode.end(), std::array<u32, 3>{});
     }
@@ -550,14 +549,14 @@ void Impact::ge_diag_write(unsigned ge, bool address_port, u32 value) {
         if (g.addr - kGeUcodeBase < kGeUcodeLines) g.ucode[g.addr - kGeUcodeBase][g.word] = value;
         if (++g.word == 3) {
             g.word = 0;
-            g.lines = std::max(g.lines, ++g.addr - kGeUcodeBase);
+            ++g.addr;
         }
     } else if (g.addr >= kGeExecControl && g.addr - kGeExecControl < g.control.size()) {
         // The kernel sets 0x38 (0xD0 before the download, 0xD1 after), 0x10
         // and 0x18, then starts the engine: kept as written.
         g.control[g.addr - kGeExecControl] = value;
         if (g.addr == kGeExecControl && (value & 1)) {
-            gl_.microcode(g.lines);
+            gl_.microcode(g.ucode[3][0] & 0xFFFF);
             ge_answer_ = {0, 1};
             flags_ |= kFlagGeData;
         }
@@ -832,8 +831,8 @@ void Impact::ge_command(FifoPort& port, u32 cmd, const u32* data, unsigned words
             return;
         case 0x0A1:  // SPIN_AND_RETURN
         case 0x0A2:  // __MGR_RETURN_MODE: the state word at a GE address (glGet*, glIsEnabled, glFinish)
-            if (words >= 3 && data[1] == 0xFFFFFFFF) {  // __MGR_RETURN_MODE of a word of the selection's result
-                ge_answer_ = {0, gl_.select_word(w0)};
+            if (words >= 3 && data[1] == 0xFFFFFFFF) {  // __MGR_RETURN_MODE of a word of selection's or feedback's result
+                ge_answer_ = {0, gl_.result_word(w0)};
                 flags_ |= kFlagGeData;
                 update_irqs();
                 return;
