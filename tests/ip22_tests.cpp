@@ -138,6 +138,26 @@ TEST(ip22_mc_bus_errors) {
     CHECK_EQ(t.r32(0x1FA000FC), 0x4F0u);  // TIME
 }
 
+// An empty expansion slot in pipelined mode does not fault: a read returns
+// its width. The IMPACT driver of IRIX 5.3's patch 1332 relies on it.
+TEST(ip22_empty_expansion_slot_in_pipelined_mode) {
+    IndyRig t;
+    u32 v = 0;
+    u8 b = 0;
+    CHECK(!t.m.bus().read<u32>(0x1F400000, v));
+    t.w32(0x1FA000FC, 0);
+    t.w32(0x1FA00084, 0x4401);  // GIO64_ARB: slot 0 pipelined
+    CHECK(t.m.bus().read<u32>(0x1F400000, v));
+    CHECK_EQ(v, 4u);
+    CHECK(t.m.bus().read<u8>(0x1F400003, b));
+    CHECK_EQ(b, 1u);
+    CHECK_EQ(t.r32(0x1FA000FC), 0u);  // no error recorded
+    CHECK(!t.m.bus().read<u32>(0x1F600000, v));
+    t.w32(0x1FA00084, 0x8401);  // slot 1
+    CHECK(t.m.bus().read<u32>(0x1F600000, v));
+    CHECK(!t.m.bus().read<u32>(0x1F400000, v));
+}
+
 // The big-endian CPU must use the odd word: the even one is a memory bus
 // error (CPU_ERROR_STAT ADDR), synchronous for reads, by interrupt for writes.
 TEST(ip22_mc_wrong_endian_register_word) {
