@@ -43,7 +43,7 @@ for name, disk, machine, board, more in (
     B[name] = disk, machine, board, more
 def one(name):
     if name.startswith('fresh/'):  # port numbers: of their own
-        disk = '../onyx/work/' + name; v, machine, board = re.fullmatch(r'fresh/(\d+)-(indy|indigo2-impact|indigo2-r10000|indigo2)-(.+?)(?:-p\d+)?', name).groups(); old = v == '53'
+        disk = '../onyx/work/' + name; v, machine, board = re.fullmatch(r'fresh/(\d+)-(indy|indigo2-impact|indigo2-r10000|indigo2)-(.+?)(?:-p\d+)?(?:-builtin)?', name).groups(); old = v == '53'
         src = run + disk + '/disk.img'; more = r4 if machine in ('indy', 'indigo2') else r10; port = 7500 + 4 * (binascii.crc32(name.encode()) % 1009)
     else: disk, machine, board, more = B[name]; old = disk.startswith('53'); src = run + disk + ('/irix53.img' if old else '/irix65.img'); port = 7300 + 4 * list(B).index(name)
     w = f'{root}/onyx/work/boards/{name}/'

@@ -41,6 +41,7 @@ src/devices/       chips that several machines use: SCSI, disks, Ethernet, seria
 src/machine/       machine.h: what a front end sees of a machine (Machine) and its screen (Display)
 src/machine/ip22/  Indy and Indigo²: chipset, sound, graphics boards; shaders in gpu/
 src/machine/ip19/  Onyx: Everest boards, RealityEngine²; shaders in gpu/
+src/firmware/      the built-in PROM: ARCS calls, SGI disks and file systems, its screen
 src/net/           NAT and TAP networking, the installation server and the shared folder
 src/app/           command line, settings, PROM recognition, sound, terminal
 src/app/qt/        the window (Qt 6)
@@ -63,6 +64,28 @@ the status bar. `Display` is the picture of a graphics board. `ip22::Indy` and
 together with its network, pacer and NVRAM file. The window and the text console
 both use it. In the window, `Emulation` runs the session on a thread of its own;
 the window never touches the machine but sends it work with `post()`.
+
+## The built-in PROM
+
+With `--debug prom=builtin` a machine starts without a PROM dump. `firmware::Arcs`
+(`src/firmware/arcs.h`) is then the firmware, and it runs on the host. What the guest
+sees is a ROM of *gates*, one for each ARCS call: a store to the ROM's last page, which
+tells the emulator the number of the call, and a loop that waits. The run loop does the
+call on the registers and the memory, and goes on at the caller's return address. So a
+call takes no machine time, and waiting for a key does not stop the machine's clock.
+
+- **Tables** (calls, components, memory list, settings) lie in the ROM, only the system
+  parameter block in RAM. The R10000 machines have them with 64-bit numbers.
+- **Files** come from the disk image itself: `volume.h` reads the volume header, EFS and
+  XFS. Of its own accord the PROM writes to a disk only to label an entirely empty one
+  before an installation. With `--netinstall` it reads that folder too, without the network.
+- **The screen** (`screen.h`) is drawn by the host, so it is the same with every graphics
+  board, and gives way as soon as the system draws something on the board.
+- **What a machine adds** is an `Arcs::Host`: names, places of the settings in the NVRAM,
+  drives, console, restart. The Onyx also needs its tables of boards and processors
+  (`src/machine/ip19/builtin_prom.cpp`), which IRIX takes from the PROM.
+
+It does no hardware tests, starts no programs from other servers, and has no PROM password.
 
 ## Processors
 

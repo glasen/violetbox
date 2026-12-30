@@ -4,7 +4,7 @@
 tools=$(dirname "$(realpath "$0")")/../tools; cd "$tools/../../../../onyx" || exit 1; export RUN=${RUN:-work/run}; mkdir -p $RUN
 tar --format=v7 -cf $RUN/$1.tar -C "$tools/../gltest" $1 || exit 1
 cat > $RUN/$1.sh <<X
-/usr/gfx/gfxinit; (/usr/bin/X11/Xsgi -bs -nobitscale -c -pseudomap 4sight :0 > /tmp/x.log 2>&1 &) ; sleep 5
+/etc/init.d/xdm stop; killall xdm Xsgi; sleep 3; /usr/gfx/gfxinit; (/usr/bin/X11/Xsgi -bs -nobitscale -c -pseudomap 4sight :0 > /tmp/x.log 2>&1 &) ; sleep 5
 DISPLAY=:0; export DISPLAY
 /tmp/v/$1 $2 2>&1; echo ENDE
 X
