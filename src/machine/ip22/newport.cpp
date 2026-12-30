@@ -14,6 +14,7 @@
 #include "core/log.h"
 #include "core/worker_pool.h"
 #include "machine/ip22/line_direction.h"
+#include "machine/ip22/plane_order.h"
 #include "machine/ip22/memmap.h"
 
 namespace sg::ip22 {
@@ -1007,6 +1008,13 @@ Newport::Paint Newport::paint() const {
     return p;
 }
 
+u32 Newport::write_mask(bool rgb) const {
+    static constexpr unsigned kBits[4][3] = {{1, 2, 1}, {3, 3, 2}, {4, 4, 4}, {8, 8, 8}};
+    const auto& c = kBits[(drawmode1_ >> 3) & 3];
+    const u32 mask = rgb && (drawmode1_ & kDm1RgbMode) ? pixel_bits_of_planes(wrmask_, c[0], c[1], c[2]) : wrmask_;
+    return mask & (rgb && opts_.eight_bit ? 0xFF : 0xFFFFFF);
+}
+
 inline void Newport::paint_pixel(const Paint& p, int px, int py, u32 laid_out) {
     ++pixels_drawn_;
     if (!p.planes) return;
@@ -1212,7 +1220,7 @@ void Newport::step_shade(int n) {
 // The n pixels from (x, y) in steps of dx: the source colour where the
 // pattern (from its msb, every 32 pixels) has a one, COLORBACK or nothing
 // elsewhere.
-void Newport::draw_row(const Paint& p, int x, int y, int dx, int n, u32 pattern, bool opaque) {
+void Newport::draw_row(const Paint& p, int x, int y, int dx, int n, u32 pattern, int length, bool opaque) {
     int px0;
     const Runs runs = visible(x, dx, n, y, px0);
     const bool shade = (drawmode0_ & kDm0Shade) && !fastclear_, patterned = pattern != ~0u;
@@ -1273,7 +1281,7 @@ void Newport::draw_row(const Paint& p, int x, int y, int dx, int n, u32 pattern,
         u32 off[4] = {};
         for (int c = 0; opaque && c < 4; ++c) off[c] = p.lay_out(background_colour(x + (c - px0), y));
         for (int c = lo; c <= hi; ++c) {
-            const u32 bit = 0u - ((pattern >> (31 - (((c - px0) * dx) & 31))) & 1);
+            const u32 bit = 0u - ((pattern >> (31 - (c - px0) * dx % length)) & 1);
             value[at(c)] = (value[at(c)] & bit) | (off[c & 3] & ~bit);
             enable[at(c)] = bit;
         }
@@ -1290,12 +1298,12 @@ void Newport::draw_row(const Paint& p, int x, int y, int dx, int n, u32 pattern,
 // The same with the colours from the host: a few pixels per GO, as many as a
 // word holds. A clipped pixel uses up its field; one the pattern leaves out
 // does not.
-void Newport::draw_host_row(const Paint& p, int x, int y, int dx, int n, u32 pattern, bool opaque) {
+void Newport::draw_host_row(const Paint& p, int x, int y, int dx, int n, u32 pattern, int length, bool opaque) {
     int c;
     const Runs runs = visible(x, dx, n, y, c);
     const bool shade = drawmode0_ & kDm0Shade;
     for (int i = 0; i < n; ++i, c += dx) {
-        const bool on = (pattern >> (31 - (i & 31))) & 1;
+        const bool on = (pattern >> (31 - i % length)) & 1;
         const u32 host = on ? host_color() : 0;
         bool shows = false;
         for (int k = 0; k < runs.count; ++k) {
@@ -1348,6 +1356,8 @@ void Newport::draw_span_block(bool block) {
     const u32 pattern = (drawmode0_ & kDm0EnZPattern)    ? zpattern_
                         : (drawmode0_ & kDm0EnLsPattern) ? lspattern_
                                                          : ~0u;
+    // ZPATTERN has 32 bits; of LSPATTERN the upper LSLENGTH repeat.
+    const int length = drawmode0_ & kDm0EnZPattern ? 32 : stipple_length();
     const bool opaque = drawmode0_ & (kDm0ZpOpaque | kDm0LsOpaque);
     const bool fastclear = fastclear_;
 
@@ -1362,15 +1372,14 @@ void Newport::draw_span_block(bool block) {
     const bool by_row = pixels_stand_alone();
     const Paint how = by_row ? paint() : Paint{};
     for (int rows = 0; rows < kRows * 4; ++rows) {
-        unsigned bit = 31;
         int drawn = 0;
         const int row_start = sx;
         const bool lr_abort = (drawmode0_ & kDm0LrOnly) && dx < 0;
         if (by_row && !lr_abort) {
             const int to_end = (end_x - sx) * dx;
             const int n = !stop_x ? 1 : std::min(to_end > 0 ? to_end : prim_limit, prim_limit);
-            if (drawmode0_ & kDm0ColorHost) draw_host_row(how, sx, sy, dx, n, pattern, opaque);
-            else draw_row(how, sx, sy, dx, n, pattern, opaque);
+            if (drawmode0_ & kDm0ColorHost) draw_host_row(how, sx, sy, dx, n, pattern, length, opaque);
+            else draw_row(how, sx, sy, dx, n, pattern, length, opaque);
             sx += dx * n;
         } else if (!lr_abort) {
             do {
@@ -1378,10 +1387,9 @@ void Newport::draw_span_block(bool block) {
                 // iterators step (shading runs on across rows and GOs). A
                 // pixel failing the Z test (STEPZ) draws COLORBACK if ZPOPAQUE.
                 const bool zfail = zfail_ && drawn == 0;
-                if (!zfail && ((pattern >> bit) & 1)) plot_source(sx, sy, source_color(sx, sy));
+                if (!zfail && ((pattern >> (31 - drawn % length)) & 1)) plot_source(sx, sy, source_color(sx, sy));
                 else if (zfail ? (drawmode0_ & kDm0ZpOpaque) != 0 : opaque) plot(sx, sy, background_colour(sx, sy));
                 if ((drawmode0_ & kDm0Shade) && !fastclear) iterate_shade();
-                bit = (bit - 1) & 31;
                 sx += dx;
                 ++drawn;
             } while (sx != end_x && drawn < prim_limit && stop_x && drawn < 0x10000);
@@ -1527,7 +1535,7 @@ void Newport::advance_line_stipple() {
         lsmode_ = (lsmode_ & ~0xFFu) | (count - 1);
         return;
     }
-    const unsigned length = ((lsmode_ >> 24) & 0xF) + 17, low = 32 - length;
+    const int low = 32 - stipple_length();
     const u32 top = ~0u << low;
     lspattern_ = ((lspattern_ << 1) & top) | ((lspattern_ >> 31) << low) | (lspattern_ & ~top);
     lsmode_ = (lsmode_ & ~0xFFu) | (lsmode_ >> 8 & 0xFF);

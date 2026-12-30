@@ -288,6 +288,27 @@ TEST(impact_x_line_and_stipple) {
     CHECK_EQ(t.pixel(1, 6), 0u);
     CHECK_EQ(t.pixel(2, 6), 0x0000FFu);
     CHECK_EQ(t.pixel(3, 6), 0u);  // the last pixel
+    // Of the pattern 17 bits and as many more as LSMODE says repeat.
+    t.reg(0x15B, 3u << 16);
+    t.reg(kLsPat, 0x9CE739CEu);  // 10011 again and again
+    t.reg(kXlineStart, 0u << 16 | 7u);
+    t.reg(kXlineEnd, 60u << 16 | 7u);
+    t.reg(kIrAlias, 0x15, true);
+    for (int x = 0; x < 60; ++x) CHECK_EQ(t.pixel(x, 7), 0x13u >> (4 - x % 5) & 1 ? 0xFFu : 0u);
+    // Write masks name bit planes, in which red, green and blue take turns.
+    auto fill = [&](u32 mask, u32 colour) {
+        t.reg(0x163, mask);
+        t.reg(0x164, mask);
+        t.reg(kFillMode, 0);
+        t.reg(kPackedColor, colour);
+        t.reg(kXlineStart, 0u << 16 | 8u);
+        t.reg(kXlineEnd, 4u << 16 | 8u);
+        t.reg(kIrAlias, 0x15, true);
+    };
+    t.reg(kPp1FillMode, (3u << 26) | 0x6200);
+    fill(0xFFFFFF, 0xFF0000);
+    fill(0x9246DB, 0x123456);
+    CHECK_EQ(t.pixel(2, 8), 0xF23050u);
 }
 
 TEST(impact_direct_window_and_execute_alias) {

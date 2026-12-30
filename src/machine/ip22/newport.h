@@ -106,6 +106,7 @@ private:
     void draw_span_block(bool block);
     void line_setup(bool fractional);
     void advance_line_stipple();
+    int stipple_length() const { return static_cast<int>((lsmode_ >> 24) & 0xF) + 17; }  // LSLENGTH
     void draw_line();
     void draw_aline();
     void scr2scr();
@@ -150,16 +151,16 @@ private:
     Paint paint() const;
     template <class Value> void paint_row(const Paint& p, int py, int first, int last, const u32* enable, Value value);
     bool pixels_stand_alone() const;
-    void draw_row(const Paint& p, int x, int y, int dx, int n, u32 pattern, bool opaque);
+    void draw_row(const Paint& p, int x, int y, int dx, int n, u32 pattern, int length, bool opaque);
     template <unsigned Depth, bool Dither> void shade_row(const Paint& p, int x, int y, int dx, int px0, int first, int last, u32* value) const;
     void step_shade(int n);
-    void draw_host_row(const Paint& p, int x, int y, int dx, int n, u32 pattern, bool opaque);
+    void draw_host_row(const Paint& p, int x, int y, int dx, int n, u32 pattern, int length, bool opaque);
     bool copy_row(const Paint& p, int x, int y, int dx, int n);
     void paint_pixel(const Paint& p, int px, int py, u32 laid_out);
     u32 fetch(int px, int py) const;  // raw pixel shifted for the current planes/depth/buffer
     unsigned src_shift() const;
     // The planes a write can change: WRMASK, of the planes fitted.
-    u32 write_mask(bool rgb) const { return wrmask_ & (rgb && opts_.eight_bit ? 0xFFu : 0xFFFFFFu); }
+    u32 write_mask(bool rgb) const;
 
     // ---- DCB ----
     // DCBDATA accesses: the bytes of the CPU access, in address order and

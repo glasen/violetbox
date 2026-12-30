@@ -107,6 +107,7 @@ public:
 
     static std::array<u32, 3> rgb332(u32 v);  // to 8 bits a channel
     static std::array<u32, 3> rgb121(u32 v);
+    static std::array<u32, 3> rgb444(u32 v) { return {(v >> 4 & 0xF) * 17, (v & 0xF) * 17, (v >> 8 & 0xF) * 17}; }  // green lowest, then red
 
 private:
     void execute();

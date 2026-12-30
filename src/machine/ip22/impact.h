@@ -528,7 +528,7 @@ private:
     static constexpr u32 kIr = 0x013, kXlineStart = 0x040, kXlineEnd = 0x041, kIrAlias = 0x045;
     static constexpr u32 kBlockStart = 0x046, kBlockEnd = 0x047, kPackedColor = 0x05B, kRed = 0x05C;
     static constexpr u32 kCharH = 0x070, kCharL = 0x071, kFillMode = 0x110, kConfig = 0x112, kXyWin = 0x115;
-    static constexpr u32 kBkgrdRg = 0x140, kBkgrdBa = 0x141, kWinMode = 0x14F, kLsPat = 0x15A, kStatus = 0x15E;
+    static constexpr u32 kBkgrdRg = 0x140, kBkgrdBa = 0x141, kWinMode = 0x14F, kLsPat = 0x15A, kLsMode = 0x15B, kStatus = 0x15E;
     static constexpr u32 kPp1FillMode = 0x161, kMaskMsbs = 0x162, kMaskLsbsA = 0x163, kMaskLsbsB = 0x164;
     static constexpr u32 kScrMask1X = 0x147, kPp1WinMode = 0x17B;
     static constexpr u32 kXfrControl = 0x102, kXfrSize = 0x153, kXfrMode = 0x159;

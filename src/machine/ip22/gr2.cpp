@@ -353,7 +353,7 @@ u32 Gr2::Xmap5::map(u32 p, u32 m) const {
     switch ((m >> 16) & 3) {
         case 1: {  // direct colour
             if (kind >= 6) return (p & 0xFF) << 16 | (p & 0xFF00) | ((p >> 16) & 0xFF);
-            if (kind >= 4) return ((v & 0xF) << 16 | (v & 0xF0) << 4 | v >> 8) * 0x11;
+            if (kind >= 4) return ((v & 0xF0) << 12 | (v & 0xF) << 8 | v >> 8) * 0x11;
             const auto c = kind < 2 ? Gr2Raster::rgb121(v) : Gr2Raster::rgb332(v);
             return c[0] << 16 | c[1] << 8 | c[2];
         }
@@ -460,7 +460,7 @@ void Gr2::compose_row(int row, u32* out) const {
             } else {
                 for (const u32 shift = plain[0].shift; x < stop; ++x) {
                     const u32 p = pixels[x] >> shift;
-                    out[x] = shades[0][p & 0xF] | shades[1][(p >> 4) & 0xF] | shades[2][(p >> 8) & 0xF];
+                    out[x] = shades[0][(p >> 4) & 0xF] | shades[1][p & 0xF] | shades[2][(p >> 8) & 0xF];
                 }
             }
         }
@@ -479,7 +479,7 @@ void Gr2::compose_row(int row, u32* out) const {
                 c = (p & 0xFF) << 16 | (p & 0xFF00) | ((p >> 16) & 0xFF);
             } else {
                 const u32 v = (p >> how.shift) & how.mask;
-                c = how.kind == Plain::kIndex ? how.table[v] : ((v & 0xF) << 16 | (v & 0xF0) << 4 | v >> 8) * 0x11;
+                c = how.kind == Plain::kIndex ? how.table[v] : ((v & 0xF0) << 12 | (v & 0xF) << 8 | v >> 8) * 0x11;
             }
             out[x] = 0xFF000000u | u32{red[(c >> 16) & red_mask]} << 16 | u32{green[(c >> 8) & green_mask]} << 8 | blue[c & blue_mask];
         }

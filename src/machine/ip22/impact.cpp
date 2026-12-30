@@ -11,6 +11,7 @@
 #include "core/log.h"
 #include "core/worker_pool.h"
 #include "machine/ip22/line_direction.h"
+#include "machine/ip22/plane_order.h"
 
 namespace sg::ip22 {
 
@@ -1386,7 +1387,8 @@ void Impact::point() {
 }
 
 // Bresenham between the integer end points (the last left out when FILLMODE
-// bit 10 asks), with the 32-bit line stipple when bit 5 is set. Halfway between
+// bit 10 asks), with the line stipple when bit 5 is set: its upper
+// bits, 17 and LSMODE's (19:16) more, repeat. Halfway between
 // two pixels it steps aside in four of the eight directions (as the X server of
 // IRIX 6.5 expects; CONFIG bit 4 would change that, but is never set).
 void Impact::xline() {
@@ -1397,13 +1399,14 @@ void Impact::xline() {
     const int sx = x1 >= x0 ? 1 : -1, sy = y1 >= y0 ? 1 : -1;
     const bool skip_last = fm & (1u << 10), stipple = fm & 0x20, opaque = fm & 0x40;
     const u32 colour = draw_colour(), background = background_colour(), pattern = rss_[kLsPat];
+    const int length = static_cast<int>((rss_[kLsMode] >> 16) & 0xF) + 17;
     const bool flat = adx > ady;
     const int major = std::max(adx, ady), minor = std::min(adx, ady);
     int d = 2 * minor - major - (0xE1 >> line_direction(sx < 0, sy < 0, flat) & 1 ? 0 : 1);
     for (int k = 0;; ++k) {
         const bool last = k == major;
         if (last && skip_last) break;
-        if (!stipple || ((pattern >> (31 - (k & 31))) & 1)) plot(x0, y0, colour);
+        if (!stipple || ((pattern >> (31 - k % length)) & 1)) plot(x0, y0, colour);
         else if (opaque) plot(x0, y0, background);
         if (last) break;
         const bool aside = d >= 0;
@@ -1930,7 +1933,10 @@ void Impact::store_overlay(const PixelTarget& t, int fx, int fy, u32 value) {
 }
 
 Impact::PixelTarget Impact::rss_target() const {
-    return {rss_[kPp1FillMode], rss_[kDrbPointers], rss_[kMaskLsbsA], rss_[kMaskLsbsB], rss_[kMaskMsbs]};
+    const u32 fill = rss_[kPp1FillMode], a = rss_[kMaskLsbsA], b = rss_[kMaskLsbsB];
+    const u32 type = (fill >> 8) & 7, part = type == 0 ? 4 : type == 2 ? 8 : 0;  // RGB of 12 bits, of 24, others
+    auto bits = [part](u32 planes) { return part ? pixel_bits_of_planes(planes, part, part, part) : planes; };
+    return {fill, rss_[kDrbPointers], bits(a), bits(b), rss_[kMaskMsbs]};
 }
 
 void Impact::store_pixel(int fx, int fy, u32 colour) {

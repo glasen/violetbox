@@ -705,8 +705,8 @@ u32 Gr2Engine::read_value2d(u32 p) const {
         case 8: return aux;
         case 0xB: return s2_.aux_mask & 0xC ? aux >> 2 : aux & 3;
         case 2: {
-            const u32 v = p >> (s2_.flag & 8 ? 12 : 0);
-            return wide4(v) | wide4(v >> 4) << 8 | wide4(v >> 8) << 16;
+            const auto c = R::rgb444(p >> (s2_.flag & 8 ? 12 : 0));
+            return c[0] | c[1] << 8 | c[2] << 16;
         }
         default: return p & 0xFFFFFF;
     }
@@ -719,10 +719,7 @@ u32 Gr2Engine::decode(const Read& r, u32 p) const {
         case Decode::Overlay: return p >> 26 & 3;
         case Decode::Popup: return p >> 24 & 3;
         case Decode::Rgb24: return 0xFF000000u | (p & 0xFFFFFF);
-        case Decode::Rgb12: {
-            const u32 v = p >> (12 * r.bank);
-            return rgb({wide4(v), wide4(v >> 4), wide4(v >> 8)});
-        }
+        case Decode::Rgb12: return rgb(R::rgb444(p >> (12 * r.bank)));
         case Decode::Ci12: return (p >> (12 * r.bank)) & 0xFFF;
         case Decode::Ci8: return (p >> (8 * r.bank)) & 0xFF;
         case Decode::Rgb8: return rgb(R::rgb332((p >> (8 * r.bank)) & 0xFF));

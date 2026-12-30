@@ -1173,6 +1173,48 @@ TEST(ip22_mc_dma_page_table_in_high_memory) {
     CHECK_EQ(t.r32(kRex3 + 0x230), 0x40414243u);
 }
 
+// WRMASK names bit planes, in which a 24-bit pixel's red, green and blue take turns; and only the upper LSLENGTH bits of
+// LSPATTERN repeat, along a span as along a line. (IRIX's X server: plane mask 0x0FF0F0, a pattern of 5 pixels.)
+TEST(ip22_newport_plane_masks_and_pattern_lengths) {
+    IndyRig t;
+    constexpr u32 kRex3 = 0x1F0F0000, kGo = 0x800, kSpan = 2u | (1u << 2) | (1u << 8) | (1u << 9), kRgb = 1u | (3u << 3) | (1u << 15) | (7u << 12) | (3u << 28);
+    auto span = [&](u32 mode, int y, u32 last) {
+        t.w32(kRex3 + 0x150, static_cast<u32>(y));
+        t.w32(kRex3 + 0x154, last << 16 | static_cast<u32>(y));
+        t.w32(kRex3 + kGo + 0x004, mode);
+    };
+    auto pixel = [&](u32 x, u32 y) {
+        t.w32(kRex3 + 0x000, kRgb | (3u << 8));
+        t.w32(kRex3 + 0x150, x << 16 | y);
+        t.w32(kRex3 + 0x154, x << 16 | y);
+        t.w32(kRex3 + kGo + 0x004, 1u | (1u << 2));
+        return t.r32(kRex3 + 0x230) & 0xFFFFFF;
+    };
+    auto colour = [&](u32 c) {
+        t.w32(kRex3 + 0x200, (c & 0xFF) << 11);
+        t.w32(kRex3 + 0x208, (c >> 8 & 0xFF) << 11);
+        t.w32(kRex3 + 0x20C, (c >> 16 & 0xFF) << 11);
+    };
+    t.w32(kRex3 + 0x1328, 0x1E00);
+    t.w32(kRex3 + 0x000, kRgb);
+    t.w32(kRex3 + 0x220, 0xFFFFFF);
+    colour(0xFF0000);
+    span(kSpan, 3, 9);
+    CHECK_EQ(pixel(4, 3), 0xFF0000u);
+    t.w32(kRex3 + 0x000, kRgb);
+    t.w32(kRex3 + 0x220, 0x9246DB);
+    colour(0x123456);
+    span(kSpan, 3, 9);
+    CHECK_EQ(pixel(4, 3), 0xF23050u);
+    t.w32(kRex3 + 0x000, kRgb);
+    t.w32(kRex3 + 0x220, 0xFFFFFF);
+    colour(0x0000FF);
+    t.w32(kRex3 + 0x008, 3u << 24);     // 17 + 3 bits
+    t.w32(kRex3 + 0x00C, 0x9CE739CEu);  // 10011 again and again
+    span(kSpan | (1u << 13), 5, 59);
+    for (u32 x = 0; x < 60; ++x) CHECK_EQ(pixel(x, 5), 0x13u >> (4 - x % 5) & 1 ? 0xFFu : 0u);
+}
+
 // A line of two by one pixels passes halfway between two; BRESRND says for each direction whether it steps aside there.
 TEST(ip22_newport_lines_halfway_between_pixels) {
     IndyRig t;
