@@ -451,40 +451,49 @@ bool VeniceRaster::command(u32 cmd, std::span<const u32> w) {
     }
 }
 
+void VeniceRaster::show(int first_pixel, int width, int height) {
+    first_pixel_ = first_pixel;
+    width_ = std::min(width, kW);  // (all the raster memory there is)
+    height_ = std::min(height, kH);
+    ++changes_;
+}
+
 void VeniceRaster::compose(std::vector<u32>& out) const {
-    out.resize(kWidth * kHeight);
+    out.resize(static_cast<std::size_t>(width_) * static_cast<std::size_t>(height_));
     planes_gl.show();
     const auto shown = [this](u32 r, u32 g, u32 b) {  // ten bits each
         return (gamma_[r] >> 16 & 255) << 16 | (gamma_[g] >> 8 & 255) << 8 | (gamma_[b] & 255);
     };
-    for (u32 i = 0; i < out.size(); ++i) {
-        const auto pixel = [i](const VenicePlanes& p) { return p.color[p.shown[p.window[i]] & 1][i]; };
-        const VenicePlanes* planes = &overlay_gl;
-        u32 v = popup_gl.color[0][i] & 3, id = kMenuWindow;
-        if (!v) v = pixel(overlay_gl) & 3, id = overlay_gl.window[i];
-        if (!v) v = pixel(planes_gl), id = planes_gl.window[i], planes = &planes_gl;
-        if (const u32 below = underlay_gl.color[0][i] & 255; below && !(v & (planes_gl.indexed[id] ? 0xFFF : 0xFFFFFF))) v = below, id = kUnderlayWindow, planes = &underlay_gl;
-        const auto [base, depth] = modes_[id];
-        if (depth == 0 || depth > 12 || !planes->indexed[id]) out[i] = shown((v & 255) * 1023 / 255, (v >> 8 & 255) * 1023 / 255, (v >> 16 & 255) * 1023 / 255);
-        else {
-            const u32 c = map_[(base + (v & ((1u << depth) - 1))) & 0xFFFF];
-            out[i] = shown(c >> 20 & 1023, c >> 10 & 1023, c & 1023);
+    u32* to = out.data();
+    for (int y = 0; y < height_; ++y)
+        for (u32 i = static_cast<u32>(y * kW), end = i + static_cast<u32>(width_); i < end; ++i, ++to) {
+            const auto pixel = [i](const VenicePlanes& p) { return p.color[p.shown[p.window[i]] & 1][i]; };
+            const VenicePlanes* planes = &overlay_gl;
+            u32 v = popup_gl.color[0][i] & 3, id = kMenuWindow;
+            if (!v) v = pixel(overlay_gl) & 3, id = overlay_gl.window[i];
+            if (!v) v = pixel(planes_gl), id = planes_gl.window[i], planes = &planes_gl;
+            if (const u32 below = underlay_gl.color[0][i] & 255; below && !(v & (planes_gl.indexed[id] ? 0xFFF : 0xFFFFFF))) v = below, id = kUnderlayWindow, planes = &underlay_gl;
+            const auto [base, depth] = modes_[id];
+            if (depth == 0 || depth > 12 || !planes->indexed[id]) *to = shown((v & 255) * 1023 / 255, (v >> 8 & 255) * 1023 / 255, (v >> 16 & 255) * 1023 / 255);
+            else {
+                const u32 c = map_[(base + (v & ((1u << depth) - 1))) & 0xFFFF];
+                *to = shown(c >> 20 & 1023, c >> 10 & 1023, c & 1023);
+            }
         }
-    }
     if (arrow_shown())
         for (int y = 0; y < 64; ++y)
             for (int x = 0; x < 64; ++x) {
                 const int px = arrow_x() + x, py = arrow_y() + y;
-                if (px < 0 || py < 0 || px >= kW || py >= kH || !(arrow_[static_cast<u32>(y * 8 + x / 8)] << (x & 7) & 0x80)) continue;
-                out[static_cast<u32>(py * kW + px)] = 0xFF0000;
+                if (px < 0 || py < 0 || px >= width_ || py >= height_ || !(arrow_[static_cast<u32>(y * 8 + x / 8)] << (x & 7) & 0x80)) continue;
+                out[static_cast<u32>(py * width_ + px)] = 0xFF0000;
             }
     for (int y = 0; y < glyph_rows_[glyph_]; ++y)
         for (int x = 0; x < 64; ++x) {
             const int px = cursor_x_ + x, py = cursor_y_ + y;
-            if (px < 0 || py < 0 || px >= kW || py >= kH) continue;
+            if (px < 0 || py < 0 || px >= width_ || py >= height_) continue;
             const u32 w = cursor_bits_[glyph_ * kGlyphRows + static_cast<u32>(y)][x >> 4];
             const u32 a = w >> (31 - (x & 7) - (x & 8) * 2) & 1, b = w >> (23 - (x & 7) - (x & 8) * 2) & 1;
-            if (a | b) out[static_cast<u32>(py * kW + px)] = cursor_colors_[a + (a & b)];
+            if (a | b) out[static_cast<u32>(py * width_ + px)] = cursor_colors_[a + (a & b)];
         }
 }
 

@@ -317,6 +317,48 @@ TEST(ip19_venice_raster_boards) {
     CHECK_EQ(terminated & 15, 15u);
 }
 
+// Loads a video format into the display board as the driver does: three kinds of line (blank, picture, the last of the
+// picture), each with its signals at places five pixels wide, then how many of which kind follow each other.
+static void video_format(Board& b, u32 from, u32 width, u32 height) {
+    const auto reg = [&b](u32 at, u32 v) { b.venice.window_write(0x858800 + 8 * at, 4, v); };
+    for (u32 kind = 0; kind < 3; ++kind)
+        for (u32 place = 0; place < 512; ++place) {
+            reg(0, 1), reg(1, place & 255), reg(0, 0x41), reg(1, kind << 1 | place >> 8);
+            for (const u32 signal : {0x00u, 0x30u, 0x31u}) {
+                const u32 at = signal == 0 ? 0 : signal == 0x30 ? from / 5 : (from + width) / 5;
+                reg(6, signal), reg(7, (kind || !signal) && place == at);
+            }
+        }
+    reg(0, 1);
+    u32 step = 0;
+    const auto lines = [&](u32 kind, u32 n) { reg(1, step++), reg(2, kind), reg(5, n); };
+    lines(0, 40);
+    for (u32 left = height - 1; left; left -= std::min(left, 255u)) lines(1, std::min(left, 255u));
+    lines(2, 1);
+    while (step < 64) lines(0, 0);
+    reg(0, 0x30);
+}
+
+// The monitor shows as much of the raster memory as the format says, from the upper left corner.
+TEST(ip19_venice_video_format) {
+    Board b;
+    b.context(3, 0);
+    b.send(0x19D, {90, 200, 103, 201});
+    const auto shows = [&b](unsigned w, unsigned h) {
+        std::vector<u32> out;
+        unsigned width = 0, height = 0;
+        b.venice.raster().render_full(out, width, height);
+        return width == w && height == h && out.size() == std::size_t{w} * h && out[200 * w + 99] == 0 && out[200 * w + 100] != 0;
+    };
+    CHECK(shows(1280, 1024));
+    video_format(b, 120, 800, 600);
+    CHECK(shows(800, 600));
+    video_format(b, 300, 1280, 1024);
+    CHECK(shows(1280, 1024));
+    video_format(b, 300, 1600, 1200);  // more than there is
+    CHECK(shows(1280, 1024));
+}
+
 // IRIX loads a cursor's shape once and afterwards only names it in the display board's list.
 TEST(ip19_venice_cursor) {
     Board b;
@@ -334,6 +376,7 @@ TEST(ip19_venice_cursor) {
         b.venice.raster().compose(out);
         return Pixels(out.begin() + 5 * 1280 + 300, out.begin() + 5 * 1280 + 304);
     };
+    video_format(b, 300, 1280, 1024);
     reg(0x1138, 0x76), reg(0x1140, 2), reg(0x1148, 5), reg(0x1150, 0);  // 330 + 300, 5
     reg(0x1188, 0x0000FF), reg(0x1190, 0x00FF00), reg(0x1198, 0x800000);
     shape(3, {0x60A00000, 0, 0, 0});  // the background, the foreground, both, nothing
@@ -641,7 +684,8 @@ TEST(ip19_venice_commands_as_words) {
     CHECK_EQ(at(103, 49), 0u);
 }
 
-// A ROM from a file: filled up to the size it names, with the sum it lacks; the arrow then counts the blank start of a line too.
+// A ROM from a file: filled up to the size it names, with the sum it lacks. With a video format the arrow counts the blank
+// start of a line, too.
 TEST(ip19_venice_rom_file) {
     Board b{false};
     std::vector<u8> rom(0x20);
@@ -655,6 +699,7 @@ TEST(ip19_venice_rom_file) {
     CHECK_EQ(byte(3), 0xEEu);
     CHECK_EQ(byte(10) << 8 | byte(11), 300u);
     CHECK_EQ(byte(0xFF), 0u);
+    video_format(b, 300, 1280, 1024);
     const auto arrow = [&](u32 reg, u32 v) { b.venice.window_write(0x856000 + 8 * reg, 4, v * 0x101); };
     arrow(0, 0), arrow(1, 0), arrow(2, 0x80);
     arrow(0, 0), arrow(1, 0);
@@ -1348,14 +1393,15 @@ TEST(ip19_venice_iris_gl_feedback) {
     CHECK_EQ(value(0), 176.0f);  // the program's own number
     CHECK_EQ(value(1), 1.0f);
     CHECK_EQ(value(2), 5.0f);
-    CHECK_EQ(value(3), 72.0f);  // a polygon, nine values a corner
-    CHECK_EQ(value(4), 36.0f);
+    CHECK_EQ(value(3), 72.0f);  // triangles, eleven values a corner
+    CHECK_EQ(value(4), 33.0f);
     CHECK(std::abs(value(5) - 2.5f) < 0.01f);
     CHECK(std::abs(value(6) - 3.5f) < 0.01f);
     CHECK_EQ(value(8), 255.0f);
     CHECK_EQ(value(9), 0.0f);
     CHECK_EQ(value(11), 255.0f);
-    CHECK(std::abs(value(14) - 10.5f) < 0.01f);
+    CHECK(std::abs(value(16) - 10.5f) < 0.01f);
+    CHECK_EQ(value(38), 72.0f);  // the other half of the box
     CHECK_EQ(b.pixel(5, 5), 0u);
 }
 

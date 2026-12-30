@@ -263,9 +263,10 @@ int main(int argc, char** argv) try {
     }
     const auto save_picture = [&](const std::string& file) {
         std::vector<sg::u32> pixels;
-        machine.raster().compose(pixels);
+        unsigned width = 0, height = 0;
+        machine.raster().render_full(pixels, width, height);
         std::ofstream f(file, std::ios::binary);
-        f << "P6\n" << sg::ip19::VeniceRaster::kWidth << ' ' << sg::ip19::VeniceRaster::kHeight << "\n255\n";
+        f << "P6\n" << width << ' ' << height << "\n255\n";
         for (const sg::u32 p : pixels) f.put(static_cast<char>(p >> 16)).put(static_cast<char>(p >> 8)).put(static_cast<char>(p));
     };
     sg::u32 last = 0;

@@ -71,19 +71,24 @@ void VeniceGl::report(u32 token, std::span<const Vertex> vertices) {
     if (to_program) to_program(out);
 }
 
-// IRIS GL's: a number for what it is, how many values follow, and for each corner x, y, z, red, green, blue, alpha (or the
-// index in red's place) and two of the texture. The numbers are in <gl/feed.h>; the order is from memory of SGI's guide.
+// IRIS GL's (Graphics Library Programming Guide, 17.3): a number for what it is (<gl/feed.h>), how many values follow, and
+// for each corner x, y, z, red, green, blue, alpha (or the index in red's place) and four of the texture. Polygons come as
+// triangles.
 void VeniceGl::iris_report(u32 token, std::span<const Vertex> vertices) {
     constexpr float kPoint = 95, kPolygon = 72, kPosition = 163, kLine = 113;
+    if (token == 0x703 && vertices.size() > 3) {
+        for (std::size_t i = 2; i < vertices.size(); ++i) iris_report(token, std::array{vertices[0], vertices[i - 1], vertices[i]});
+        return;
+    }
     std::vector<u32> out;
     const auto put = [&](float v) { out.push_back(bits(v)); };
     put(token == 0 ? kPosition : token == 0x701 ? kPoint : token == 0x703 ? kPolygon : kLine);
-    put(static_cast<float>(vertices.size() * (token == 0 ? 3 : 9)));
+    put(static_cast<float>(vertices.size() * (token == 0 ? 3 : 11)));
     for (const Vertex& v : vertices) {
         for (const float at : {v.x, v.y, v.z}) put(at);
         if (token == 0) continue;
         for (unsigned i = 0; i < 4; ++i) put(!indexed() ? v.color[i] * 255 : i == 0 ? v.color[0] : 0);
-        put(v.tex[0]), put(v.tex[1]);
+        for (const float t : v.tex) put(t);
     }
     if (to_program) to_program(out);
 }
