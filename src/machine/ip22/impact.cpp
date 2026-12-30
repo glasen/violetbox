@@ -125,6 +125,7 @@ void Impact::reset() {
     for (GeDiag& g : ge_) {
         g.addr = 0;
         g.word = 0;
+        g.lines = 0;
         g.control.fill(0);
         std::fill(g.ucode.begin(), g.ucode.end(), std::array<u32, 3>{});
     }
@@ -308,13 +309,23 @@ bool Impact::write(u32 offset, unsigned size, u64 value) {
         }
     }
     if (offset >= kCommands && size >= 4) {
-        // The same port, but a doubleword, or a word with bit 6 set, starts a
-        // command that the address names: its number in 18:12 and 3, 4 less
-        // its data words in 5:4 (IRIX 5.3's GL library; 6.5's writes the
-        // command words themselves).
+        // The same port, but the address of a command's first store names it
+        // (IRIX 5.3's GL library; 6.5's writes the command words themselves):
+        // its number in 18:12 and 3, the conversion flags in 11:9 (as a
+        // command word's 28:26), 16-bit components in 7, and in 6:4 how many
+        // come: 3, 2 or 1 from 1 and from 5, 4 for 4. A command without any
+        // is stored with a word that says nothing.
         const FifoPort& p = user_port_;
-        if ((size == 8 || (offset & 0x40)) && !p.in_command && !p.pixel_words && !ctx_words_)
-            user_word(((offset >> 11 & 0xFE) | (offset >> 3 & 1)) << 8 | (4 - (offset >> 4 & 3)) * 4);
+        if (!p.in_command && !p.pixel_words && !ctx_words_) {
+            const u32 number = (offset >> 11 & 0xFE) | (offset >> 3 & 1), form = offset >> 4 & 7;
+            const u32 bytes = form ? (4 - (form & 3)) * (offset & 0x80 ? 2 : 4) : 0;
+            const u32 conversion = (offset >> 9 & 7) << 3 | (offset & 0x80 ? 2 : 0);
+            user_word(conversion << 23 | number << 8 | bytes);
+            if (!bytes) {
+                offer_tail();
+                return true;
+            }
+        }
         if (size == 8) user_word(static_cast<u32>(value >> 32));
         user_word(static_cast<u32>(value));
         offer_tail();
@@ -539,13 +550,14 @@ void Impact::ge_diag_write(unsigned ge, bool address_port, u32 value) {
         if (g.addr - kGeUcodeBase < kGeUcodeLines) g.ucode[g.addr - kGeUcodeBase][g.word] = value;
         if (++g.word == 3) {
             g.word = 0;
-            ++g.addr;
+            g.lines = std::max(g.lines, ++g.addr - kGeUcodeBase);
         }
     } else if (g.addr >= kGeExecControl && g.addr - kGeExecControl < g.control.size()) {
         // The kernel sets 0x38 (0xD0 before the download, 0xD1 after), 0x10
         // and 0x18, then starts the engine: kept as written.
         g.control[g.addr - kGeExecControl] = value;
         if (g.addr == kGeExecControl && (value & 1)) {
+            gl_.microcode(g.lines);
             ge_answer_ = {0, 1};
             flags_ |= kFlagGeData;
         }
@@ -1794,12 +1806,7 @@ void Impact::dma_run(u32 word) {
                 for (std::size_t k = 0; k + 3 < bytes.size(); k += 4) eram_in_->push_back(be_value(&bytes[k], 4));
                 continue;
             }
-            if (te_load_) {  // texels for the texture loader
-                format_bytes(bytes);
-                te_load_bytes(bytes);
-                continue;
-            }
-            if (gl_.wants_pixel_data()) {  // an image for the GE (glDrawPixels by DMA)
+            if (gl_.wants_pixel_data()) {  // an image for the GE (glDrawPixels by DMA), whatever the raster side is set to
                 format_bytes(bytes);
                 // Each line fills whole words: a row of three-byte pixels
                 // may end within one.
@@ -1809,6 +1816,11 @@ void Impact::dma_run(u32 word) {
                     gl_.pixel_data(gl_pixels_.data(), static_cast<unsigned>(gl_pixels_.size()));
                     gl_pixels_.clear();
                 }
+                continue;
+            }
+            if (te_load_) {  // texels for the texture loader
+                format_bytes(bytes);
+                te_load_bytes(bytes);
                 continue;
             }
             format_bytes(bytes);

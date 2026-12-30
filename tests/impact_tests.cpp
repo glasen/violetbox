@@ -557,11 +557,32 @@ TEST(impact_command_addresses) {
         t.w64(0xD1010, 0x4B00000001ull);  // the first two in one store
         t.w(kFifo, 1);
         CHECK_EQ(answer(), 0u);
-        t.w(0xF1330, 0xA20C);  // a word with bit 6 clear: like any other
-        t.w(0xF0148, 0x4A);    // data the command still waits for
-        t.w(0xD1050, 1);
+        t.w(0xD1050, 0x4A);
+        t.w(0xF0148, 1);  // data the command still waits for, wherever it is stored
         t.w(kFifo, 1);
         CHECK_EQ(answer(), one);
+        // Two 16-bit integers for the colour's red and green in one word,
+        // three floats, a scale by three 32-bit integers.
+        auto state = [&](u32 address) {
+            t.w(0xD1050, address);
+            t.w(kFifo, 1);
+            t.w(kFifo, 1);
+            return answer();
+        };
+        t.w(0x81CA0, 0x0005FFFE);
+        CHECK_EQ(state(4), std::bit_cast<u32>(5.0f));
+        CHECK_EQ(state(5), std::bit_cast<u32>(-2.0f));
+        t.w64(0x81010, u64{std::bit_cast<u32>(0.5f)} << 32 | std::bit_cast<u32>(0.25f));
+        t.w(kFifo, std::bit_cast<u32>(0.125f));
+        CHECK_EQ(state(4), std::bit_cast<u32>(0.5f));
+        CHECK_EQ(state(6), std::bit_cast<u32>(0.125f));
+        t.w64(0x81C10, 0x0000000700000008ull);
+        t.w(kFifo, 9);
+        CHECK_EQ(state(6), std::bit_cast<u32>(9.0f));
+        // No data: PUSH_MATRIX moves the matrix pointer; the word is nothing.
+        const u32 before = state(0x83);
+        t.w(0x97008, 0xE0100);
+        CHECK_EQ(state(0x83), before + 16);
     }
 }
 
@@ -1248,6 +1269,70 @@ TEST(impact_gl_draw_pixels_through_the_pipeline) {
     CHECK_EQ(gl_pixel(t, 33, 32), 0xCCBBAAu);
 }
 
+// The same from IRIX 5.3, whose shorter microcode has its routines, its
+// pixel state and its state words at other addresses: the image rectangle is
+// a command of its own and SEND_PIXELS brings the element type. Buffers are
+// named one at a time, and the colour mask is a word for each component.
+TEST(impact_gl_as_irix53_sends_it) {
+    Rig t;
+    t.w(0x50044, 0x200000);  // the engine's microcode: one line of three words
+    for (u32 v : {1u, 2u, 3u}) t.w(0x50040, v);
+    t.w(0x50044, 0x40000);  // execution control: start
+    t.w(0x50040, 1);
+    if (t.r(kFlagSet) & (1u << 17)) t.w(kFlagClear, 1u << 17), t.r(0x70014);
+    gl_context(t, 0x1000, true);
+    gl_rgb24(t);
+    auto block = [&](u32 token, u32 addr, std::initializer_list<u32> v) {
+        std::vector<u32> d = {1, 2, static_cast<u32>(4 * v.size()), addr, 0, 0, static_cast<u32>(v.size())};
+        d.insert(d.end(), v);
+        t.w(kFifo, (token << 8) | static_cast<u32>(4 * d.size()));
+        for (u32 x : d) t.w(kFifo, x);
+    };
+    auto image = [&](bool from_raster) {
+        tok(t, 0x07F, {1, 2});
+        t.w(kFifo, 0x80000000u | 8);
+        t.w(kFifo, 0x159), t.w(kFifo, 0xC00081);  // XFRMODE: RGBA, 16 bits each, red first
+        block(0x0CD, 0xCC5, {0x44, 0x4064, 0x50C, 1, 8, fbits(1.0f / 65535)});
+        block(0x080, 0x1BC, {0, 0x50C, 0x50C, 4, 0});
+        block(0x0CD, 0xD27, {0x50C, 0x1A000, 0x50C, 1, 8, fbits(65535), fbits(65535), fbits(65535), fbits(65535),
+                             fbits(65535), fbits(65535), fbits(65535), fbits(65535), fbits(65535), fbits(65535),
+                             fbits(65535), fbits(65535)});
+        block(0x080, 0x13B, {0x1E86, 0, 0x1259, 0xCC5, 0x156E, 0x1BC, 0x31CD, 0xD27});  // the program
+        tok(t, 0x087, {0, 0, 1, 0, 0x18, 0x4001, 2, 1, from_raster ? 1u : 0u, 0, 0});   // 2 x 1
+        tok(t, 0x08D, {0, 0, 0, 0, 3, 0, 4, 0, 0, 1, 0, 0x18});
+        t.w(kFifo, 0x80000000u | 16);
+        for (u32 v : {0x11112222u, 0x33334444u, 0xAAAABBBBu, 0xCCCCFFFFu}) t.w(kFifo, v);
+    };
+    tok(t, 0x038, {fbits(0), fbits(0), fbits(0), fbits(1)});  // raster position: the window's centre (32, 32)
+    image(true);
+    CHECK_EQ(gl_pixel(t, 32, 32), 0x332211u);
+    CHECK_EQ(gl_pixel(t, 33, 32), 0xCCBBAAu);
+    image(false);  // (an image read or copied counts from the window's corner)
+    CHECK_EQ(gl_pixel(t, 0, 0), 0x332211u);
+    CHECK_EQ(gl_pixel(t, 1, 0), 0xCCBBAAu);
+
+    auto state = [&](u32 address) {
+        t.w(kFlagClear, 1u << 17);
+        tok(t, 0x0A2, {address, 1, 1});
+        return t.r(0x70014);
+    };
+    CHECK_EQ(state(0x291), 0u);                    // no error
+    CHECK_EQ(state(0x2B9), fbits(32 + 49151.5f));  // the raster position
+    tok(t, 0x03B, {0xFFFFFFFF, 0, 0xFFFFFFFF, 0});  // COLOR_MASK: red and blue
+    CHECK_EQ(state(0x236), 0x492492u | 0x924924u);
+
+    // The library names the window's pages: front and back stay apart.
+    tok(t, 0x03B, {0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF});
+    tok(t, 0x07C, {2, 7});
+    t.w(kFifo, 0x80000000u | 28);  // (the fill mode draws into B and reads it)
+    for (u32 v : {0x0C000161u, 0x0C412203u, 0x1FAu, 0x0C00016Du, 0xC8240u, 0x248u, 0x111u}) t.w(kFifo, v);
+    colour(t, 1, 0, 0);
+    tok(t, 0x0BA, {fbits(1), fbits(0), fbits(0), fbits(1)});
+    tok(t, 0x04C, {});
+    tok(t, 0x049, {1, 0});
+    CHECK_EQ(gl_pixel(t, 32, 32), 0x332211u);
+}
+
 // An image by DMA whose rows end within a word: one pixel of three bytes a
 // row, each row filling a whole word.
 TEST(impact_gl_image_dma_rows_fill_whole_words) {
@@ -1863,6 +1948,7 @@ namespace {
 struct TriangleList final : ImpactRaster {
     std::vector<GeVertex> v, points;
     std::vector<u32> data;
+    std::pair<u32, u32> read;
     void ge_triangle(const GeDraw&, const GeVertex& a, const GeVertex& b, const GeVertex& c) override { v.insert(v.end(), {a, b, c}); }
     void ge_line(const GeDraw&, const GeVertex&, const GeVertex&, float, bool, u32, u32, u32&) override {}
     void ge_point(const GeDraw&, const GeVertex& a, float) override { points.push_back(a); }
@@ -1872,7 +1958,7 @@ struct TriangleList final : ImpactRaster {
     u32 ge_host_pixel(const u8*, u32) const override { return 0; }
     void ge_bracket(bool, const GeDraw*) override {}
     void ge_rss_write(u32, u32) override {}
-    void ge_read_pixels(const GeDraw&, u32, u32, u32, bool, u32, bool, unsigned) override {}
+    void ge_read_pixels(const GeDraw&, u32, u32, u32, bool, u32 pages, u32 field, unsigned) override { read = {pages, field}; }
     void ge_clear_colour(const GeDraw&, u32) override {}
     void ge_clear_zst(const GeDraw&, bool, u32, u32) override {}
     void ge_tex_load(const GeTexLoad&, unsigned, const u8*, unsigned) override {}
@@ -1993,6 +2079,55 @@ TEST(impact_ge_lighting_follows_every_change) {
     CHECK(vertices > 50000);
     CHECK(plain > 10000);
     CHECK(bright > 10000);
+}
+
+// Colour index mode: the lights' brightness picks an index between the
+// material's three (OpenGL 1.1, 2.13.5).
+TEST(impact_ge_lights_colour_indexes) {
+    TriangleList out;
+    ImpactGe ge(out);
+    const u32 none = 0;
+    ge.token(0x00A, &none, 0);  // INIT_CI
+    const std::array<u32, 4> port{0, 0, 200, 200};
+    ge.token(0x033, port.data(), 4);
+    const std::array<u32, 6> indexes{0x408, 0x1603, fbits(100), fbits(150), fbits(200), 0}, shininess{0x408, 0x1601, fbits(10), 0, 0, 0};
+    ge.token(0x011, indexes.data(), 6), ge.token(0x011, shininess.data(), 6);
+    ge.state().lighting = 1, ge.state().lights_on = 1;
+    ge.state().lights[0].position = {0, 0, 1, 0};
+    auto index = [&](const Vec3& normal) {
+        out.v.clear();
+        ge.token(0x01A, &none, 0);
+        for (float x : {0.0f, 0.5f, 0.25f}) {
+            const std::array<u32, 3> n{fbits(normal[0]), fbits(normal[1]), fbits(normal[2])};
+            const std::array<u32, 4> p{fbits(x), fbits(x * x), 0, fbits(1)};
+            ge.token(0x007, n.data(), 3), ge.token(0x000, p.data(), 4);
+        }
+        ge.token(0x024, &none, 0);
+        return out.v.empty() ? -1.0f : out.v[0].c[0] * 4095;
+    };
+    CHECK(std::abs(index({1, 0, 0}) - 100) < 0.01f);  // from the side: the ambient index
+    CHECK(std::abs(index({0, 0, 1}) - 200) < 0.01f);  // straight: the specular one
+    // At 60 degrees, light and eye along z: half the diffuse part, 0.5 to the tenth of the specular.
+    const float shine = std::pow(0.5f, 10.0f);
+    CHECK(std::abs(index({std::sqrt(0.75f), 0, 0.5f}) - (100 + 0.5f * (1 - shine) * 50 + shine * 100)) < 0.05f);
+}
+
+// What is read: a buffer of the window, or its overlay.
+TEST(impact_ge_reads_the_buffer_named) {
+    TriangleList out;
+    ImpactGe ge(out);
+    const u32 none = 0;
+    ge.token(0x009, &none, 0);
+    ge.set_window(0, 0, 0, {}, 0xC8240);
+    auto read = [&](u32 buffer) {
+        const std::array<u32, 2> d{buffer, 0x404};
+        ge.token(0x044, d.data(), 2);
+        ge.token(0x0DB, &none, 1);  // GET_PIXELS
+        return out.read;
+    };
+    CHECK(read(0) == std::pair(0xC8240u, 0u));
+    CHECK(read(2) == std::pair(0xC8320u, 0u));
+    CHECK_EQ(read(4).second, 4u);
 }
 
 TEST(impact_ge_power_is_exact) {

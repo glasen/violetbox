@@ -937,13 +937,14 @@ void Impact::ge_bracket(bool enter, const GeDraw* d) {
 }
 
 // glReadPixels: a read block (DMA or PIO) over the pixel block in the
-// buffer the GE names; the host's transfer reads it out.
-void Impact::ge_read_pixels(const GeDraw& d, u32 block_start, u32 block_end, u32 xfrmode, bool pio, u32 drb, bool b_half,
+// buffer the GE names (the read field of PP1FILLMODE); the host's transfer
+// reads it out.
+void Impact::ge_read_pixels(const GeDraw& d, u32 block_start, u32 block_end, u32 xfrmode, bool pio, u32 drb, u32 field,
                             unsigned zst) {
     settle_pixels();
     (void)d;
     rss_[kDrbPointers] = drb;
-    rss_[kPp1FillMode] = (rss_[kPp1FillMode] & ~(0x1Fu << 21)) | (b_half ? 1u << 21 : 0);
+    rss_[kPp1FillMode] = (rss_[kPp1FillMode] & ~(0x1Fu << 21)) | field << 21;
     rss_[kXfrMode] = xfrmode;
     rss_[kFillMode] = pio ? 2u << 22 : 4u << 22;
     rss_[kBlockStart] = block_start;

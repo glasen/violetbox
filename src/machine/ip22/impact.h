@@ -242,7 +242,7 @@ private:
     u32 ge_host_pixel(const u8* p, u32 xfrmode) const override { return host_to_pixel(p, xfrmode); }
     void ge_bracket(bool enter, const GeDraw* d) override;
     void ge_rss_write(u32 reg, u32 value) override { rss_write(reg, value, false); }
-    void ge_read_pixels(const GeDraw& d, u32 block_start, u32 block_end, u32 xfrmode, bool pio, u32 drb, bool b_half,
+    void ge_read_pixels(const GeDraw& d, u32 block_start, u32 block_end, u32 xfrmode, bool pio, u32 drb, u32 field,
                         unsigned zst) override;
     void ge_clear_colour(const GeDraw& d, u32 colour) override;
     void ge_clear_zst(const GeDraw& d, bool depth, u32 value, u32 mask) override;
@@ -438,6 +438,7 @@ private:
     struct GeDiag {
         u32 addr = 0;
         unsigned word = 0;  // of the line being written
+        u32 lines = 0;      // written so far
         std::array<u32, 64> control{};
         std::vector<std::array<u32, 3>> ucode = std::vector<std::array<u32, 3>>(kGeUcodeLines);
     };

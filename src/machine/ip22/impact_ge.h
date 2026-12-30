@@ -145,9 +145,9 @@ public:
     virtual void ge_bracket(bool enter, const GeDraw* d) = 0;
     virtual void ge_rss_write(u32 reg, u32 value) = 0;
     // glReadPixels: arm a read of the block (window coordinates) from the
-    // colour buffer at `drb` (the read field picking a pair's half), or
+    // colour buffer at `drb` (read `field`: 1 a pair's second half, 4 the overlay), or
     // the depth / stencil buffer; the host's DMA or PIO reads follow.
-    virtual void ge_read_pixels(const GeDraw& d, u32 block_start, u32 block_end, u32 xfrmode, bool pio, u32 drb, bool b_half,
+    virtual void ge_read_pixels(const GeDraw& d, u32 block_start, u32 block_end, u32 xfrmode, bool pio, u32 drb, u32 field,
                                 unsigned zst) = 0;
     // A clear of the window cut to the scissor box: colour buffer (`colour`
     // as 8-8-8-8 or an index, through d's plane masks), or depth / stencil.
@@ -269,9 +269,9 @@ public:
         // buffers
         u32 ci = 0;                 // colour-index context
         u32 pixel_format = 0;       // INIT_FORMAT_VALUES (PP1 bits 13, 10:8) | kFormatSent
-        u32 draw_bits = 1, draw_bits_swapped = 1, draw_words = 0, buffer_count = 0;
+        u32 draw_bits = 1, draw_bits_swapped = 1, buffer_count = 0;
         u32 swapped = 0, banks_known = 0;
-        u32 read_back = 0;
+        u32 read_bits = 0, read_bits_swapped = 0;
         // raster position
         std::array<float, 3> raster{};
         std::array<float, 4> raster_colour{1, 1, 1, 1}, raster_tex{0, 0, 0, 1};
@@ -304,7 +304,7 @@ public:
         // Pixel operations: the GE's pixel pipeline memory (PIXEL_STATE and
         // INIT_PIXEL_STATE_ERAM writes; the program at 0x13B), the pixel
         // zoom's inverse (0x192), the image rectangle (0xDA8: x0, y0, x1,
-        // y1 relative to the raster position, transfer size), the raster
+        // y1, transfer size, 1 = from the raster position), the raster
         // engine's transfer mode and factor and the pixel block as the
         // register lists last gave them, and a SEND_PIXELS header waiting
         // for its rows.
@@ -323,6 +323,7 @@ public:
         u32 pixel_in_window = 0;  // positions count from the window's corner, not from the raster position
         std::array<u32, 8> send_pixels{};
         u32 send_pixels_pending = 0;
+        u32 image_rect53 = 0;  // IRIX 5.3: the rectangle of the image to come is known
         // A kernel TRAM restore (0xD8): the texel words still to come.
         u32 tram_restore_words = 0;
         // GE memory words set by SET_DATA (0xB00-0xBFF)
@@ -386,6 +387,10 @@ public:
     // table, or a raster register list ((register, value) pairs, or
     // (register, value, shadow address) triples).
     void pixel_state_block(const u32* d, unsigned n);
+    // The kernel has started microcode of so many lines: IRIX 5.3's is
+    // shorter than 6.5's, keeps its state elsewhere and takes images in
+    // another form.
+    void microcode(u32 lines) { irix53_ = lines && lines < 0xC800; }
     void colour_table(const u32* d, unsigned n);
     void rss_list(const u32* d, unsigned n, unsigned group);
     // A context switch away: a pixel operation's registers go back.
@@ -452,7 +457,7 @@ private:
 
     // The draw state for what follows.
     const GeDraw& draw();
-    std::optional<u32> draw_mask() const;
+    u32 draw_mask() const;
     u32 draw_pointers() const;
     u32 pp1_base() const;
     bool rgb12_pair() const;
@@ -482,6 +487,7 @@ private:
     bool pix_loaded(u32 addr) const;
 
     ImpactRaster& raster_;
+    bool irix53_ = false;
     State s_;
     // vertex()'s and polygon()'s working space, too large to set up anew
     // for every vertex.
