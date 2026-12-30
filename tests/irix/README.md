@@ -19,8 +19,8 @@ Nothing of SGI's or SPEC's is in this repository. The scripts look beside the
 repository's folder, whatever its own name is, for:
 
 ```
-siliconghost-run/roms/            the PROMs
-siliconghost-run/NAME/            installed disks for boards.py (its table B has the names)
+violetbox-run/roms/            the PROMs
+violetbox-run/NAME/            installed disks for boards.py (its table B has the names)
 add/                              SGI's CDs as folders, for fresh.py
 specviewperf/                     Viewperf's archive and the program built from it
 onyx/work/disk/                   the Onyx's disks and NVRAM: onyx65-gfx.img, onyx65-nvram.bin (6.5),

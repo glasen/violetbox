@@ -20,7 +20,7 @@ class Install:
         with open(w + 'disk.img', 'wb') as f: f.truncate(4 << 30)
         net = root + '/add/' + ('irix_53_network_install' if v == '53' else 'irix_6522_network_install'); self.log = open(w + 'inst.log', 'wb'); self.buf, self.pos, self.t0 = '', 0, time.time()
         self.base = ('/irix-5.3_I2impact/' if machine == 'indigo2-impact' else '/irix-5.3/') if v == '53' else '/disc1/ovl1/'; self.fx = 'fx.64' if machine == 'indigo2-r10000' else 'fx.ARCS'
-        self.p = subprocess.Popen(['nice', '-n', '10', os.environ.get('SG', here + '/../../../build/violetbox'), '--headless', '--machine', machine, '--graphics', board, *CPU[machine], '--roms', root + '/siliconghost-run/roms', '--nvram', w + 'nvram',
+        self.p = subprocess.Popen(['nice', '-n', '10', os.environ.get('SG', here + '/../../../build/violetbox'), '--headless', '--machine', machine, '--graphics', board, *CPU[machine], '--roms', root + '/violetbox-run/roms', '--nvram', w + 'nvram',
             '--disk', w + 'disk.img', '--net', 'user', '--netinstall', net, '--console', 'serial', '--timing', 'max', '--audio', 'off', '--log', 'warn'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0)
     def send(self, s): self.pos = len(self.buf); time.sleep(.3); self.p.stdin.write(s.encode())
     def step(self, s, want, limit=60):

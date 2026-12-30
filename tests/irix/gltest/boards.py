@@ -2,7 +2,7 @@
 """boards.py NAME...: runs xtest and gltest on the Indy and Indigo2 with a graphics board, on a copy of the disk; no NAME: lists them. Two boards at once: two calls.
 X=GROUPS, GL=GROUPS, IRIS=GROUPS: the groups of xtest, gltest, igltest (empty: not run). VP="SCENE..." or all: Viewperf's scenes, pictures in work/vp/share/NAME (see viewperf/scenes.py). KEEP=1 keeps the copy, MORE: further options of the emulator. LOOK=1: also pictures of the login screen after a plain start and of guest's desktop at the end (login.png, desktop.png). NAME fresh/OS-MACHINE-BOARD: a disk fresh.py installed. Output: work/boards/NAME/out, a line per board here."""
 import binascii, os, re, shutil, signal, socket, struct, subprocess, sys, threading, time
-here = os.path.dirname(os.path.realpath(__file__)); root = os.path.realpath(here + '/../../../..'); run = root + '/siliconghost-run/'
+here = os.path.dirname(os.path.realpath(__file__)); root = os.path.realpath(here + '/../../../..'); run = root + '/violetbox-run/'
 
 class Console:
     """The serial console: the emulator's own input and output."""
