@@ -1021,14 +1021,24 @@ bool ImpactGe::run_token(u32 cmd, const u32* d, unsigned n) {
                 s.set_data_valid[(d[0] - 0xB00) / 32] |= 1u << (d[0] % 32);
             }
             break;
-        case kTramRestore:
-            // The kernel's restore of a context's TRAM pages (MgrasRestoreTexData,
-            // its __glMgr_WriteDMAGESetup): the word count of the texels the
-            // host DMA brings next, in three 9-bit parts, high first. The
-            // texture loader registers came before, through RSS_REG_SET.
+        case kTramRestore: {
+            // The word count of what the host DMA brings next, in three
+            // 9-bit parts, high first. An image whose rectangle is known
+            // (glCopyPixels of stencil with SGI's patch 1332): its rows,
+            // each filled up to 8 bytes. Else the kernel's restore of a
+            // context's TRAM pages (MgrasRestoreTexData); the texture loader
+            // registers came before, through RSS_REG_SET.
             if (n < 3) return false;
-            s.tram_restore_words = (d[0] & 0x1FF) << 18 | (d[1] & 0x1FF) << 9 | (d[2] & 0x1FF);
+            const u32 count = (d[0] & 0x1FF) << 18 | (d[1] & 0x1FF) << 9 | (d[2] & 0x1FF);
+            const u32 rows = s.tl_rect[4] >> 16;
+            if (s.pixel_op && s.image_rect53 && rows) {
+                s.send_pixels = {count / rows, 0, 0, rows, 0, 1, ucode_->entry(kModCopyPixels), 0};
+                s.send_pixels_pending = 1;
+            } else {
+                s.tram_restore_words = count;
+            }
             break;
+        }
         case kReadBegin:
         case kReadEnd:
             // No data: libGLcore brackets its pixel reads with them

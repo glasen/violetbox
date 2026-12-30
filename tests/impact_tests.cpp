@@ -1962,7 +1962,8 @@ struct TriangleList final : ImpactRaster {
     void ge_triangle(const GeDraw&, const GeVertex& a, const GeVertex& b, const GeVertex& c) override { v.insert(v.end(), {a, b, c}); }
     void ge_line(const GeDraw&, const GeVertex&, const GeVertex&, float, bool, u32, u32, u32&) override {}
     void ge_point(const GeDraw&, const GeVertex& a, float) override { points.push_back(a); }
-    void ge_zst_put(const GeDraw&, int, int, bool, u32) override {}
+    void ge_zst_put(const GeDraw&, int x, int y, bool, u32 raw) override { zst.push_back({x, y, static_cast<int>(raw)}); }
+    std::vector<std::array<int, 3>> zst;  // depth and stencil written: x, y, value
     void ge_fragment(const GeDraw&, int, int, const std::array<float, 4>&, float) override {}
     unsigned ge_host_bpp(u32) const override { return 4; }
     u32 ge_host_pixel(const u8*, u32) const override { return 0; }
@@ -2326,6 +2327,33 @@ TEST(impact_ge_state_addresses_of_patch_1332) {
     t.ge->microcode(0x2865);
     CHECK_EQ(t.ge->state_word(stencil - 0x33).value_or(0), 5u);
     CHECK_EQ(t.ge->state_word(0x83).value_or(0), 0x886u);
+}
+
+// glCopyPixels of stencil with SGI's patch 1332 sends the rows by a count
+// alone, each filled up to 8 bytes: here 2 rows of 3 pixels, 4 bytes each. Outside an image
+// operation the same count is a texture restore's.
+TEST(impact_ge_image_announced_by_its_count) {
+    Stage t;
+    t.ge->microcode(0x2865);
+    ImpactGe::State& s = t.ge->state();
+    s.raster_valid = 1, s.raster = {10, 20, 0};
+    t.send(0x0D2, {0x1E03929, 0x1400000, 0x1FC0FF, 0x180000, 3});
+    s.xfrmode = 0xC10013;
+    t.memory(0x13B, {0x1A3D, 0, 0x366C, 0x1D6});  // the values as they are
+    t.send(0x087, {0, 0, 2, 1, 24, 0x4001, 3, 2, 1, 0, 0});
+    t.send(0x0D8, {0, 0, 8});
+    CHECK_EQ(t.ge->image_row_words(), 4u);
+    CHECK_EQ(t.ge->pixel_words_needed(), 8u);
+    const u32 rows[8] = {1, 2, 3, 0, 4, 5, 6, 0};
+    t.ge->pixel_data(rows, 8);
+    CHECK_EQ(t.out.zst.size(), 6u);
+    for (int i = 0; i < static_cast<int>(t.out.zst.size()); ++i) {
+        const std::array<int, 3> want{10 + i % 3, 20 + i / 3, i + 1};
+        CHECK(t.out.zst[static_cast<std::size_t>(i)] == want);
+    }
+    t.send(0x0D3);
+    t.send(0x0D8, {0, 0, 4});
+    CHECK(!t.ge->wants_image() && t.ge->pixel_words_needed() == 4);
 }
 
 TEST(impact_ge_evaluates_curves_and_surfaces) {

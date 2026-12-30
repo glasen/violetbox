@@ -385,6 +385,8 @@ public:
     u32 tex_base() const { return s_.tex_base; }
     bool wants_image() const { return s_.send_pixels_pending != 0; }
     unsigned pixel_words_needed() const;
+    // Words a row of the image it waits for.
+    unsigned image_row_words() const { return wants_image() ? s_.send_pixels[0] + s_.send_pixels[1] : 0; }
     void pixel_data(const u32* words, unsigned n);
     // Pixel data for the command before it: a pixel state block, a colour
     // table, or a raster register list ((register, value) pairs, or

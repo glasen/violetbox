@@ -1808,8 +1808,9 @@ void Impact::dma_run(u32 word) {
             if (gl_.wants_pixel_data()) {  // an image for the GE (glDrawPixels by DMA), whatever the raster side is set to
                 format_bytes(bytes);
                 // Each line fills whole words: a row of three-byte pixels
-                // may end within one.
-                const std::vector<u32> words = be_words(bytes);
+                // may end within one, and the GE may take more for a row.
+                std::vector<u32> words = be_words(bytes);
+                words.resize(std::max<std::size_t>(words.size(), gl_.image_row_words()));
                 gl_pixels_.insert(gl_pixels_.end(), words.begin(), words.end());
                 if (gl_pixels_.size() >= gl_.pixel_words_needed()) {
                     gl_.pixel_data(gl_pixels_.data(), static_cast<unsigned>(gl_pixels_.size()));
