@@ -6,7 +6,7 @@
 
 #include <cmath>
 
-namespace sg::ip22 {
+namespace vb::ip22 {
 
 namespace {
 
@@ -173,4 +173,4 @@ Hal2::PortConfig Hal2::port(Port p) const {
     return c;
 }
 
-}  // namespace sg::ip22
+}  // namespace vb::ip22

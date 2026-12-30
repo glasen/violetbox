@@ -14,11 +14,11 @@
 
 #include "mem/bus.h"
 
-namespace sg {
+namespace vb {
 
 class TestDevice final : public Device {
 public:
-    static constexpr u32 kSignature = 0x53474854;  // "SGHT"
+    static constexpr u32 kSignature = 0x56424854;  // "VBHT"
     enum Reg : u32 {
         kRegSignature = 0x00,
         kRegPutc = 0x04,
@@ -54,4 +54,4 @@ private:
     u64 host_ns_latch_ = 0, icount_latch_ = 0;
 };
 
-}  // namespace sg
+}  // namespace vb

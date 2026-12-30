@@ -19,14 +19,14 @@
 #include "core/store_port.h"
 #include "core/types.h"
 
-namespace sg {
+namespace vb {
 class Bus;
 namespace jit {
 class ExecBuffer;
 }
 }
 
-namespace sg::mips {
+namespace vb::mips {
 
 namespace cop0 {
 enum Reg : unsigned {
@@ -665,7 +665,7 @@ private:
     // run limit nor the timer has come closer, and the running code's page is
     // still fetched as it was (a TLB write, another ASID or a change of the
     // memory map drops its soft-TLB entry). The mode must be the same as before.
-    SG_FORCEINLINE bool io_quiet() const {
+    VB_FORCEINLINE bool io_quiet() const {
         const u64 vp = cur_pc_ >> 12;
         return !interrupt_pending() && safe_time() >= safe_ &&
                fast_[mode_][static_cast<unsigned>(Access::Fetch)][vp & (kFastEntries - 1)].tag == (vp | asid_tag_);
@@ -978,4 +978,4 @@ private:
     }
 };
 
-}  // namespace sg::mips
+}  // namespace vb::mips

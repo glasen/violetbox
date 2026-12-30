@@ -17,8 +17,8 @@
 #include "net/net_backend.h"
 #include "test.h"
 
-using namespace sg;
-using namespace sg::ip22;
+using namespace vb;
+using namespace vb::ip22;
 
 namespace {
 
@@ -1587,7 +1587,7 @@ TEST(ip22_load_elf_runs_a_program_with_the_test_device) {
     store_be<u32>(&elf[68], static_cast<u32>(code.size() * 4));
     store_be<u32>(&elf[72], 0x00100000);  // memsz: zero filled past the code
     for (std::size_t i = 0; i < code.size(); ++i) store_be<u32>(&elf[0x100 + i * 4], code[i]);
-    const std::string path = (std::filesystem::temp_directory_path() / "sg_load_elf_test.elf").string();
+    const std::string path = (std::filesystem::temp_directory_path() / "vb_load_elf_test.elf").string();
     {
         std::ofstream f(path, std::ios::binary);
         f.write(reinterpret_cast<const char*>(elf.data()), static_cast<std::streamsize>(elf.size()));
@@ -1614,7 +1614,7 @@ TEST(ip22_load_elf_runs_a_program_with_the_test_device) {
 }
 
 TEST(ip22_load_elf_rejects_other_files) {
-    const std::string path = (std::filesystem::temp_directory_path() / "sg_load_elf_bad.elf").string();
+    const std::string path = (std::filesystem::temp_directory_path() / "vb_load_elf_bad.elf").string();
     {
         std::ofstream f(path, std::ios::binary);
         f << "not an executable at all, but long enough to have a header......";
@@ -1729,7 +1729,7 @@ TEST(indigo2_graphics_slot_interrupts_in_extio) {
 // SCSI DMA with the channel's endian bit set: as for Ethernet, the bytes
 // sit at their addresses XOR 7.
 TEST(ip22_scsi_dma_little_endian) {
-    const std::string path = (std::filesystem::temp_directory_path() / "sg_scsi_endian.img").string();
+    const std::string path = (std::filesystem::temp_directory_path() / "vb_scsi_endian.img").string();
     {
         std::ofstream f(path, std::ios::binary);
         for (unsigned i = 0; i < 512; ++i) f.put(static_cast<char>(i * 3 + 1));

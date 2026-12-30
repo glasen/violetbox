@@ -20,7 +20,7 @@
 #include "net/nfs_server.h"
 #include "test.h"
 
-using namespace sg;
+using namespace vb;
 namespace fs = std::filesystem;
 
 namespace {
@@ -92,7 +92,7 @@ Bytes rpc(u32 xid, u32 program, u32 version, u32 procedure, const Args& a) {
 }
 
 struct Guest {
-    fs::path top = fs::temp_directory_path() / ("sg_nfs_test" + std::to_string(::getpid()));
+    fs::path top = fs::temp_directory_path() / ("vb_nfs_test" + std::to_string(::getpid()));
     fs::path dir = top / "in";
     std::vector<Bytes> got;
     std::mutex mutex;

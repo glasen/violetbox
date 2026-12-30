@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <cstring>
 
-namespace sg::firmware {
+namespace vb::firmware {
 
 namespace {
 
@@ -281,4 +281,4 @@ bool read_program(const std::vector<u8>& file, u64 top, Program& out, bool& relo
     return true;
 }
 
-}  // namespace sg::firmware
+}  // namespace vb::firmware

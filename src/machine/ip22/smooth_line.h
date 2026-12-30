@@ -10,7 +10,7 @@
 #include <emmintrin.h>
 #endif
 
-namespace sg::ip22 {
+namespace vb::ip22 {
 
 // The rectangle `width` wide (at least 1, not rounded) along the segment
 // from (ax, ay) to (bx, by).
@@ -100,4 +100,4 @@ private:
     int x0_, x1_, y0_, y1_;
 };
 
-}  // namespace sg::ip22
+}  // namespace vb::ip22

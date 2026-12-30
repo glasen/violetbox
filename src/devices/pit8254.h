@@ -14,7 +14,7 @@
 #include "core/scheduler.h"
 #include "core/types.h"
 
-namespace sg {
+namespace vb {
 
 class Pit8254 {
 public:
@@ -91,4 +91,4 @@ private:
     std::function<void()> on_latch_;
 };
 
-}  // namespace sg
+}  // namespace vb

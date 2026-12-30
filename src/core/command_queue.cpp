@@ -9,7 +9,7 @@
 #include <immintrin.h>
 #endif
 
-namespace sg {
+namespace vb {
 
 namespace {
 
@@ -133,4 +133,4 @@ void CommandQueue::loop() {
     }
 }
 
-}  // namespace sg
+}  // namespace vb

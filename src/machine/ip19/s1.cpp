@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <cstdio>
 
-namespace sg::ip19 {
+namespace vb::ip19 {
 
 namespace {
 enum : u32 { kDmaWrite = 0x00, kDmaRead = 0x08, kTableLow = 0x10, kTableHigh = 0x18, kFlush = 0x20, kChannelReset = 0x28 };
@@ -118,4 +118,4 @@ bool S1::write(u32 off, u64 value) {
     return true;
 }
 
-}  // namespace sg::ip19
+}  // namespace vb::ip19

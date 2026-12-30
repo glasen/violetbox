@@ -16,7 +16,7 @@
 #include "devices/eeprom93cxx.h"
 #include "mem/bus.h"
 
-namespace sg::ip22 {
+namespace vb::ip22 {
 
 class Mc final : public Device {
 public:
@@ -226,4 +226,4 @@ private:
     Timer dog_timer_;
 };
 
-}  // namespace sg::ip22
+}  // namespace vb::ip22

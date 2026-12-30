@@ -10,9 +10,9 @@
 
 #include "net/net_backend.h"
 
-namespace sg::net {
+namespace vb::net {
 
 bool tap_available();
 std::unique_ptr<NetBackend> make_tap_backend(const std::string& name, std::string& error);
 
-}  // namespace sg::net
+}  // namespace vb::net

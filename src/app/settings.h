@@ -15,7 +15,7 @@
 #include "machine/ip22/indy.h"
 #include "net/slirp_backend.h"
 
-namespace sg::app {
+namespace vb::app {
 
 struct Platform;
 struct Settings;
@@ -170,4 +170,4 @@ std::string user_log_file();
 bool load_settings(const std::string& path, Settings& s, std::string& error);
 bool save_settings(const std::string& path, const Settings& s, std::string& error);
 
-}  // namespace sg::app
+}  // namespace vb::app

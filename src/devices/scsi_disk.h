@@ -18,7 +18,7 @@
 
 #include "core/types.h"
 
-namespace sg {
+namespace vb {
 
 class ScsiTarget {
 public:
@@ -99,4 +99,4 @@ private:
     u8 sense_key_ = 0, sense_asc_ = 0, sense_ascq_ = 0;
 };
 
-}  // namespace sg
+}  // namespace vb

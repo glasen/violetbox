@@ -9,7 +9,7 @@
 #include "machine/ip19/ip19.h"
 #include "net/install_server.h"
 
-namespace sg::ip19 {
+namespace vb::ip19 {
 
 namespace {
 
@@ -239,4 +239,4 @@ void Machine::write_tables() {
     }
 }
 
-}  // namespace sg::ip19
+}  // namespace vb::ip19

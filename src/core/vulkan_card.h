@@ -13,7 +13,7 @@
 
 #include "core/types.h"
 
-namespace sg {
+namespace vb {
 
 struct VulkanError {
     VkResult result;
@@ -104,4 +104,4 @@ private:
     unsigned next_ = 0;
 };
 
-}  // namespace sg
+}  // namespace vb

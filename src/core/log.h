@@ -5,18 +5,18 @@
 
 #include "core/types.h"
 
-namespace sg::log {
+namespace vb::log {
 
 enum class Level : int { Trace = 0, Debug, Info, Warn, Error, Off };
 
 void set_level(Level level);
 Level level();
-void write(Level level, const char* tag, const char* fmt, ...) SG_PRINTF(3, 4);
+void write(Level level, const char* tag, const char* fmt, ...) VB_PRINTF(3, 4);
 
-}  // namespace sg::log
+}  // namespace vb::log
 
-#define SG_LOG(lvl, tag, ...)                                                   \
+#define VB_LOG(lvl, tag, ...)                                                   \
     do {                                                                        \
-        if (::sg::log::Level::lvl >= ::sg::log::level())                        \
-            ::sg::log::write(::sg::log::Level::lvl, tag, __VA_ARGS__);          \
+        if (::vb::log::Level::lvl >= ::vb::log::level())                        \
+            ::vb::log::write(::vb::log::Level::lvl, tag, __VA_ARGS__);          \
     } while (0)

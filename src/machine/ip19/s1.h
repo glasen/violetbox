@@ -13,7 +13,7 @@
 #include "devices/wd95a.h"
 #include "mem/bus.h"
 
-namespace sg::ip19 {
+namespace vb::ip19 {
 
 class S1 {
 public:
@@ -48,4 +48,4 @@ private:
     u32 status_ = 0;
 };
 
-}  // namespace sg::ip19
+}  // namespace vb::ip19

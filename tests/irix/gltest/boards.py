@@ -57,7 +57,7 @@ def one(name):
         if vp == 'all': vp = ' '.join(re.findall(r'^(\w+)\) d=', open(share + 'run.sh').read(), re.M))
     serve(port, [(p, f'{here}/{p}' + ('53' if old and p != 'xtest' else '')) for p, g in progs])
     log = open(w + 'log', 'w'); t0 = time.time(); out = ''; t = None; look = os.environ.get('LOOK')
-    def start(picture): return subprocess.Popen(['nice', '-n', '10', os.environ.get('SG', here + '/../../../build/violetbox'), '--headless', *(['--roms', os.environ['ROMS']] if os.environ.get('ROMS') else []), '--nvram', w + 'nvram', '--disk', w + 'disk.img', '--machine', machine, '--graphics', board, '--timing', 'max', '--audio', 'off', '--log', 'info',
+    def start(picture): return subprocess.Popen(['nice', '-n', '10', os.environ.get('VIOLETBOX', here + '/../../../build/violetbox'), '--headless', *(['--roms', os.environ['ROMS']] if os.environ.get('ROMS') else []), '--nvram', w + 'nvram', '--disk', w + 'disk.img', '--machine', machine, '--graphics', board, '--timing', 'max', '--audio', 'off', '--log', 'info',
                           '--screenshot', w + picture] + more + os.environ.get('MORE', '').split(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log)
     def stop():
         p.send_signal(signal.SIGTERM)

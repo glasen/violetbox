@@ -20,7 +20,7 @@
 
 #include "core/types.h"
 
-namespace sg::net {
+namespace vb::net {
 
 // False where the server is not implemented (Windows).
 bool nfs_available();
@@ -50,4 +50,4 @@ private:
     std::unique_ptr<State> s_;
 };
 
-}  // namespace sg::net
+}  // namespace vb::net

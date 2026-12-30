@@ -17,7 +17,7 @@
 
 #include "core/types.h"
 
-namespace sg::net {
+namespace vb::net {
 
 class InstallServer {
 public:
@@ -71,4 +71,4 @@ private:
     std::vector<std::unique_ptr<Shell>> shells_;
 };
 
-}  // namespace sg::net
+}  // namespace vb::net

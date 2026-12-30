@@ -8,7 +8,7 @@
 
 #include <string>
 
-namespace sg::app {
+namespace vb::app {
 
 enum class Detach {
     Parent,  // the background copy is running: exit now
@@ -21,4 +21,4 @@ enum class Detach {
 // `log_path` too.
 Detach detach_from_terminal(int argc, char** argv, const std::string& log_path);
 
-}  // namespace sg::app
+}  // namespace vb::app

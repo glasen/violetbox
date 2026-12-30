@@ -6,7 +6,7 @@
 
 #include "core/types.h"
 
-namespace sg::firmware {
+namespace vb::firmware {
 
 class Shape {
 public:
@@ -41,4 +41,4 @@ private:
     std::vector<std::vector<Point>> outlines_;
 };
 
-}  // namespace sg::firmware
+}  // namespace vb::firmware

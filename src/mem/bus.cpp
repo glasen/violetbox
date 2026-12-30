@@ -8,7 +8,7 @@
 
 #include "core/log.h"
 
-namespace sg {
+namespace vb {
 
 Bus::Bus() : pages_(kNumPages) {}
 
@@ -132,13 +132,13 @@ bool Bus::read_slow(u64 paddr, unsigned size, u64& out) {
     } else if (const HighRange* r = find_high(paddr)) {
         if (r->device->read(static_cast<u32>(paddr - r->base), size, out)) return true;
     }
-    SG_LOG(Debug, "bus", "bus error: read%u @ %09llx", size * 8, static_cast<unsigned long long>(paddr));
+    VB_LOG(Debug, "bus", "bus error: read%u @ %09llx", size * 8, static_cast<unsigned long long>(paddr));
     if (error_handler_) error_handler_(paddr, size, false);
     return false;
 }
 
 void Bus::write_error(u64 paddr, unsigned size) {
-    SG_LOG(Debug, "bus", "bus error: write%u @ %09llx", size * 8, static_cast<unsigned long long>(paddr));
+    VB_LOG(Debug, "bus", "bus error: write%u @ %09llx", size * 8, static_cast<unsigned long long>(paddr));
     if (error_handler_) error_handler_(paddr, size, true);
 }
 
@@ -147,7 +147,7 @@ bool Bus::write_slow(u64 paddr, unsigned size, u64 value) {
     if ((paddr >> 32) == 0) {
         const Page& p = pages_[paddr >> kPageShift];
         if (p.host) {
-            SG_LOG(Debug, "bus", "write%u to ROM @ %08llx ignored", size * 8,
+            VB_LOG(Debug, "bus", "write%u to ROM @ %08llx ignored", size * 8,
                    static_cast<unsigned long long>(paddr));
             if (rom_write_handler_) rom_write_handler_(paddr);
             return true;
@@ -155,10 +155,10 @@ bool Bus::write_slow(u64 paddr, unsigned size, u64 value) {
     } else if (const HighRange* r = find_high(paddr)) {
         if (r->device->write(static_cast<u32>(paddr - r->base), size, value)) return true;
     }
-    SG_LOG(Debug, "bus", "bus error: write%u @ %09llx = %llx", size * 8, static_cast<unsigned long long>(paddr),
+    VB_LOG(Debug, "bus", "bus error: write%u @ %09llx = %llx", size * 8, static_cast<unsigned long long>(paddr),
            static_cast<unsigned long long>(value));
     if (error_handler_) error_handler_(paddr, size, true);
     return true;
 }
 
-}  // namespace sg
+}  // namespace vb

@@ -14,7 +14,7 @@
 #include <unordered_map>
 
 
-namespace sg::app {
+namespace vb::app {
 
 struct GuestPointer
 {
@@ -79,4 +79,4 @@ private:
     bool m_one_way = true;
 };
 
-}  // namespace sg::app
+}  // namespace vb::app

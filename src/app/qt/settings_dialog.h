@@ -15,7 +15,7 @@ class QListWidget;
 class QPushButton;
 class QTabWidget;
 
-namespace sg::app {
+namespace vb::app {
 
 class SettingsDialog : public QDialog {
     Q_OBJECT
@@ -72,4 +72,4 @@ private:
     QCheckBox *idle_, *scsi_, *jit_, *cache_, *audio_, *audio_in_, *graphics_gpu_;
 };
 
-}  // namespace sg::app
+}  // namespace vb::app

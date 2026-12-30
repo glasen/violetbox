@@ -20,7 +20,7 @@
 #include "machine/ip22/memmap.h"
 #include "net/install_server.h"
 
-namespace sg::ip22 {
+namespace vb::ip22 {
 
 namespace {
 
@@ -95,7 +95,7 @@ constexpr u64 kSccCharCycles = 2000;
 // write the low bits to the chip, 3 clear interrupts, 5 / 6 enable /
 // disable ECC error generation (OpenBSD imcreg.h).
 bool Indy::EccBoard::write(u32 offset, unsigned, u64 value) {
-    SG_LOG(Debug, "ecc", "control %03x <- %llx", offset, static_cast<unsigned long long>(value));
+    VB_LOG(Debug, "ecc", "control %03x <- %llx", offset, static_cast<unsigned long long>(value));
     if (offset != 0) return true;
     switch ((value >> 16) & 7) {
         case 0: indy_.cpu_.set_uncached_store_check(true); break;
@@ -149,7 +149,7 @@ Indy::Indy(const IndyConfig& config)
             auto impact = std::make_unique<Impact>(scheduler_, config.cpu_hz, model);
             impact->set_bus(&bus_);  // its DMA engine is a GIO bus master
             if (std::string error; config.graphics_gpu && !impact->use_gpu(error))
-                SG_LOG(Warn, "impact", "drawing on the processor: %s", error.c_str());
+                VB_LOG(Warn, "impact", "drawing on the processor: %s", error.c_str());
             gfx_ = std::move(impact);
         }
         bus_.map_device(kGioGfx, kGioGfxSize, &gfx_->slot_device());
@@ -248,7 +248,7 @@ Indy::Indy(const IndyConfig& config)
         slot = std::make_unique<ScsiDisk>(kind, path);
         if (!slot->ok()) throw std::runtime_error("cannot open " + path);
         hpc3_.scsi0().attach(id, slot.get());
-        SG_LOG(Info, "indy", "SCSI ID %u: %s (%llu blocks)", id, path.c_str(),
+        VB_LOG(Info, "indy", "SCSI ID %u: %s (%llu blocks)", id, path.c_str(),
                static_cast<unsigned long long>(slot->blocks()));
     };
     attach(disk_, ScsiDisk::Kind::Disk, config_.disk_image, 1);
@@ -302,7 +302,7 @@ bool Indy::load_prom(const std::string& path, std::string& error) {
         error = "read error on " + path;
         return false;
     }
-    SG_LOG(Info, "indy", "loaded PROM %s (%lld bytes)", path.c_str(), static_cast<long long>(size));
+    VB_LOG(Info, "indy", "loaded PROM %s (%lld bytes)", path.c_str(), static_cast<long long>(size));
     return true;
 }
 
@@ -552,7 +552,7 @@ u64 Indy::run(u64 cycles) {
     cpu_.clear_stop();
     while (cpu_.cycles() < end && !powered_off_) {
         if (reset_pending_) {
-            SG_LOG(Info, "indy", "system reset");
+            VB_LOG(Info, "indy", "system reset");
             reset();
         }
         if (cpu_reset_pending_) {  // the processor alone; the rest of the machine carries on
@@ -579,4 +579,4 @@ u64 Indy::run(u64 cycles) {
     return cpu_.cycles() - start;
 }
 
-}  // namespace sg::ip22
+}  // namespace vb::ip22

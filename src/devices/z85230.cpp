@@ -6,7 +6,7 @@
 
 #include "core/log.h"
 
-namespace sg {
+namespace vb {
 
 namespace {
 constexpr unsigned kRxFifoDepth = 8;
@@ -469,4 +469,4 @@ void Z85230::write_register(unsigned ch, unsigned reg, u8 value) {
     }
 }
 
-}  // namespace sg
+}  // namespace vb

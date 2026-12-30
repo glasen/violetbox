@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <cstdio>
 
-namespace sg {
+namespace vb {
 
 namespace {
 // Register numbers (an even number each; on the IO4 they are 8 bytes apart)
@@ -332,4 +332,4 @@ Wd95a::Outcome Wd95a::data_phase() {
     return Outcome::Wait;
 }
 
-}  // namespace sg
+}  // namespace vb

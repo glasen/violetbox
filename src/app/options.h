@@ -7,7 +7,7 @@
 
 #include "app/settings.h"
 
-namespace sg::app {
+namespace vb::app {
 
 struct Options {
     Settings settings;
@@ -29,4 +29,4 @@ std::string help_text();
 std::string machine_help(const Platform& p, const Settings& s);  // what the machine can have, and its ROM
 std::string debug_help();
 
-}  // namespace sg::app
+}  // namespace vb::app

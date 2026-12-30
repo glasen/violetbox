@@ -8,7 +8,7 @@
 
 #include "cpu/r4000/r4000.h"
 
-namespace sg::mips {
+namespace vb::mips {
 
 namespace {
 
@@ -325,4 +325,4 @@ void R4000::jit_fp_uses(u32 w, const std::function<void(unsigned, bool, bool)>& 
     }
 }
 
-}  // namespace sg::mips
+}  // namespace vb::mips

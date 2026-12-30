@@ -13,7 +13,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 # The version as shown (a stage such as "-beta" may follow the project version).
-set(SG_VERSION "${PROJECT_VERSION}")
+set(VB_VERSION "${PROJECT_VERSION}")
 
 # The window's keyboard needs the key codes of X11 or Wayland.
 if(NOT UNIX OR APPLE)
@@ -22,27 +22,27 @@ endif()
 find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets OpenGLWidgets)
 find_package(SDL3 CONFIG REQUIRED)
 
-option(SG_BUILD_TESTS "Build unit tests" ON)
-option(SG_WERROR "Treat warnings as errors" OFF)
+option(VB_BUILD_TESTS "Build unit tests" ON)
+option(VB_WERROR "Treat warnings as errors" OFF)
 
-add_library(sg_warnings INTERFACE)
+add_library(vb_warnings INTERFACE)
 if(MINGW)
   # The C99-conforming printf family (%zu, %lld), as the code expects.
   add_compile_definitions(__USE_MINGW_ANSI_STDIO=1)
 endif()
 if(MSVC)
-  target_compile_options(sg_warnings INTERFACE /W4 /permissive- /Zc:__cplusplus)
-  if(SG_WERROR)
-    target_compile_options(sg_warnings INTERFACE /WX)
+  target_compile_options(vb_warnings INTERFACE /W4 /permissive- /Zc:__cplusplus)
+  if(VB_WERROR)
+    target_compile_options(vb_warnings INTERFACE /WX)
   endif()
 else()
-  target_compile_options(sg_warnings INTERFACE -Wall -Wextra -Wshadow -Wnon-virtual-dtor)
-  if(SG_WERROR)
-    target_compile_options(sg_warnings INTERFACE -Werror)
+  target_compile_options(vb_warnings INTERFACE -Wall -Wextra -Wshadow -Wnon-virtual-dtor)
+  if(VB_WERROR)
+    target_compile_options(vb_warnings INTERFACE -Werror)
   endif()
 endif()
 
-add_library(sg_emu STATIC
+add_library(vb_emu STATIC
   src/core/host_memory.cpp
   src/core/log.cpp
   src/core/pacer.cpp
@@ -112,23 +112,23 @@ add_library(sg_emu STATIC
   src/net/slirp_backend.cpp
   src/net/tap_backend.cpp
 )
-target_include_directories(sg_emu PUBLIC src)
-target_link_libraries(sg_emu PRIVATE sg_warnings)
+target_include_directories(vb_emu PUBLIC src)
+target_link_libraries(vb_emu PRIVATE vb_warnings)
 find_package(Threads REQUIRED)
-target_link_libraries(sg_emu PUBLIC Threads::Threads)
+target_link_libraries(vb_emu PUBLIC Threads::Threads)
 
 # User-mode networking (optional)
-option(SG_WITH_SLIRP "Build user-mode networking with libslirp" ON)
-if(SG_WITH_SLIRP)
+option(VB_WITH_SLIRP "Build user-mode networking with libslirp" ON)
+if(VB_WITH_SLIRP)
   find_package(PkgConfig QUIET)
   if(PkgConfig_FOUND)
     pkg_check_modules(SLIRP IMPORTED_TARGET slirp)
   endif()
   if(SLIRP_FOUND)
-    target_compile_definitions(sg_emu PRIVATE SG_HAVE_SLIRP=1)
-    target_link_libraries(sg_emu PUBLIC PkgConfig::SLIRP)
+    target_compile_definitions(vb_emu PRIVATE VB_HAVE_SLIRP=1)
+    target_link_libraries(vb_emu PUBLIC PkgConfig::SLIRP)
     if(WIN32)
-      target_link_libraries(sg_emu PUBLIC ws2_32)  # the network thread's own sockets
+      target_link_libraries(vb_emu PUBLIC ws2_32)  # the network thread's own sockets
     endif()
   else()
     message(WARNING "libslirp not found: building without user-mode networking")
@@ -137,29 +137,29 @@ endif()
 
 # IMPACT's and RealityEngine2's drawing on the host's graphics card (optional): Vulkan, and
 # glslc to compile its shaders into the program
-option(SG_WITH_VULKAN "Build drawing on the host's graphics card with Vulkan" ON)
-if(SG_WITH_VULKAN)
+option(VB_WITH_VULKAN "Build drawing on the host's graphics card with Vulkan" ON)
+if(VB_WITH_VULKAN)
   find_package(Vulkan QUIET)
-  find_program(SG_GLSLC glslc)
-  if(Vulkan_FOUND AND SG_GLSLC)
-    set(SG_SHADER_OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/shaders)
+  find_program(VB_GLSLC glslc)
+  if(Vulkan_FOUND AND VB_GLSLC)
+    set(VB_SHADER_OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/shaders)
     foreach(board ip22 ip19)
-      set(SG_SHADER_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/machine/${board}/gpu)
-      file(MAKE_DIRECTORY ${SG_SHADER_OUTPUT}/${board})
+      set(VB_SHADER_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/machine/${board}/gpu)
+      file(MAKE_DIRECTORY ${VB_SHADER_OUTPUT}/${board})
       foreach(shader small large draw)
-        add_custom_command(OUTPUT ${SG_SHADER_OUTPUT}/${board}/${shader}.spv.inc
-          COMMAND ${SG_GLSLC} -O --target-env=vulkan1.2 -mfmt=c -I${SG_SHADER_SOURCES}
-                  ${SG_SHADER_SOURCES}/${shader}.comp -o ${SG_SHADER_OUTPUT}/${board}/${shader}.spv.inc
-          DEPENDS ${SG_SHADER_SOURCES}/${shader}.comp ${SG_SHADER_SOURCES}/common.glsl ${SG_SHADER_SOURCES}/layout.h
+        add_custom_command(OUTPUT ${VB_SHADER_OUTPUT}/${board}/${shader}.spv.inc
+          COMMAND ${VB_GLSLC} -O --target-env=vulkan1.2 -mfmt=c -I${VB_SHADER_SOURCES}
+                  ${VB_SHADER_SOURCES}/${shader}.comp -o ${VB_SHADER_OUTPUT}/${board}/${shader}.spv.inc
+          DEPENDS ${VB_SHADER_SOURCES}/${shader}.comp ${VB_SHADER_SOURCES}/common.glsl ${VB_SHADER_SOURCES}/layout.h
           COMMENT "Compiling shader ${board}/${shader}.comp"
           VERBATIM)
-        target_sources(sg_emu PRIVATE ${SG_SHADER_OUTPUT}/${board}/${shader}.spv.inc)
+        target_sources(vb_emu PRIVATE ${VB_SHADER_OUTPUT}/${board}/${shader}.spv.inc)
       endforeach()
     endforeach()
-    target_include_directories(sg_emu PRIVATE ${SG_SHADER_OUTPUT})
-    target_sources(sg_emu PRIVATE src/core/vulkan_card.cpp)
-    target_compile_definitions(sg_emu PRIVATE SG_HAVE_VULKAN=1)
-    target_link_libraries(sg_emu PUBLIC Vulkan::Vulkan)
+    target_include_directories(vb_emu PRIVATE ${VB_SHADER_OUTPUT})
+    target_sources(vb_emu PRIVATE src/core/vulkan_card.cpp)
+    target_compile_definitions(vb_emu PRIVATE VB_HAVE_VULKAN=1)
+    target_link_libraries(vb_emu PUBLIC Vulkan::Vulkan)
   else()
     message(STATUS "Vulkan or glslc not found: building without drawing on the graphics card")
   endif()
@@ -179,7 +179,7 @@ if(NOT MSVC)
 endif()
 
 # Front-end pieces without a window: settings, power control, terminal screen
-add_library(sg_app STATIC
+add_library(vb_app STATIC
   src/app/detach.cpp
   src/app/options.cpp
   src/app/proms.cpp
@@ -187,18 +187,18 @@ add_library(sg_app STATIC
   src/app/settings.cpp
   src/app/terminal.cpp
 )
-target_link_libraries(sg_app PUBLIC sg_emu PRIVATE sg_warnings)
-target_compile_definitions(sg_app PRIVATE SG_VERSION="${SG_VERSION}")
+target_link_libraries(vb_app PUBLIC vb_emu PRIVATE vb_warnings)
+target_compile_definitions(vb_app PRIVATE VB_VERSION="${VB_VERSION}")
 if(WIN32)
-  target_link_libraries(sg_app PRIVATE shell32 ole32)  # the user's folder
+  target_link_libraries(vb_app PRIVATE shell32 ole32)  # the user's folder
 endif()
 
 add_executable(violetbox src/app/main.cpp)
-target_link_libraries(violetbox PRIVATE sg_app sg_warnings)
-target_compile_definitions(violetbox PRIVATE SG_VERSION="${SG_VERSION}")
+target_link_libraries(violetbox PRIVATE vb_app vb_warnings)
+target_compile_definitions(violetbox PRIVATE VB_VERSION="${VB_VERSION}")
 
 # The window (Qt 6), and the machine's sound and the key codes (SDL3)
-add_library(sg_window STATIC
+add_library(vb_window STATIC
   src/app/sdl_io.cpp
   src/app/qt/emulation.cpp
   src/app/qt/main_window.cpp
@@ -213,12 +213,12 @@ add_library(sg_window STATIC
   src/app/qt/settings_dialog.h
   src/app/qt/terminal_window_qt.h
 )
-set_target_properties(sg_window PROPERTIES AUTOMOC ON)
+set_target_properties(vb_window PROPERTIES AUTOMOC ON)
 # (icon.png is icon.svg at 256 x 256.)
-qt_add_resources(sg_window icon PREFIX "/" BASE graphics FILES graphics/icon.png)
-target_compile_definitions(sg_window PRIVATE SG_VERSION="${SG_VERSION}")
-target_link_libraries(sg_window PUBLIC sg_app SDL3::SDL3 Qt6::Widgets Qt6::OpenGLWidgets PRIVATE sg_warnings)
-target_link_libraries(violetbox PRIVATE sg_window)
+qt_add_resources(vb_window icon PREFIX "/" BASE graphics FILES graphics/icon.png)
+target_compile_definitions(vb_window PRIVATE VB_VERSION="${VB_VERSION}")
+target_link_libraries(vb_window PUBLIC vb_app SDL3::SDL3 Qt6::Widgets Qt6::OpenGLWidgets PRIVATE vb_warnings)
+target_link_libraries(violetbox PRIVATE vb_window)
 
 # With its icon in the desktop's menu and dock (cmake --install build)
 include(GNUInstallDirs)
@@ -226,9 +226,9 @@ install(TARGETS violetbox)
 install(FILES graphics/violetbox.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES graphics/icon.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps RENAME violetbox.svg)
 
-if(SG_BUILD_TESTS)
+if(VB_BUILD_TESTS)
   enable_testing()
-  add_executable(sg_tests
+  add_executable(vb_tests
     tests/test_main.cpp
     tests/cpu_tests.cpp
     tests/cpu_model_tests.cpp
@@ -246,21 +246,21 @@ if(SG_BUILD_TESTS)
     tests/install_server_tests.cpp
     tests/nfs_server_tests.cpp
   )
-  target_link_libraries(sg_tests PRIVATE sg_app sg_warnings)
-  target_compile_definitions(sg_tests PRIVATE SG_TEST_TRACES="${CMAKE_CURRENT_SOURCE_DIR}/tests/traces")
+  target_link_libraries(vb_tests PRIVATE vb_app vb_warnings)
+  target_compile_definitions(vb_tests PRIVATE VB_TEST_TRACES="${CMAKE_CURRENT_SOURCE_DIR}/tests/traces")
   # Tests keep whole machines (over 1 MB each) on the stack; Windows gives
   # the main thread 1 MB by default.
   if(WIN32)
     if(MSVC)
-      target_link_options(sg_tests PRIVATE /STACK:16777216)
+      target_link_options(vb_tests PRIVATE /STACK:16777216)
     else()
-      target_link_options(sg_tests PRIVATE -Wl,--stack,16777216)
+      target_link_options(vb_tests PRIVATE -Wl,--stack,16777216)
     endif()
   endif()
-  add_test(NAME sg_tests COMMAND sg_tests)
+  add_test(NAME vb_tests COMMAND vb_tests)
   # Runs the Onyx (IP19) without a window by a script of keys, clicks and pictures
   if(NOT WIN32)
-    add_executable(sg_ip19 tests/ip19_run.cpp)
-    target_link_libraries(sg_ip19 PRIVATE sg_emu sg_warnings)
+    add_executable(vb_ip19 tests/ip19_run.cpp)
+    target_link_libraries(vb_ip19 PRIVATE vb_emu vb_warnings)
   endif()
 endif()

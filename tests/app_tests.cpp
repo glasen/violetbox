@@ -24,12 +24,12 @@
         if (va_ != vb_) {                                                                               \
             std::fprintf(stderr, "  %s:%d: %s == %s failed (\"%s\" vs \"%s\")\n", __FILE__, __LINE__, #a, #b, \
                          va_.c_str(), vb_.c_str());                                                     \
-            ++::sg::test::failures();                                                                   \
+            ++::vb::test::failures();                                                                   \
         }                                                                                               \
     } while (0)
 
-using namespace sg;
-using sg::app::Terminal;
+using namespace vb;
+using vb::app::Terminal;
 
 namespace {
 
@@ -133,7 +133,7 @@ TEST(settings_round_trip_and_validation) {
     CHECK(!app::set_option(s, "hostfwd", "tcp:0:22", error));
     CHECK(!app::set_option(s, "colour", "blue", error));
 
-    const std::string path = temp_path("sg_settings_test.ini");
+    const std::string path = temp_path("vb_settings_test.ini");
     CHECK(app::save_settings(path, s, error));
     app::Settings loaded;
     CHECK(app::load_settings(path, loaded, error));
@@ -326,7 +326,7 @@ TEST(settings_onyx_describes_its_own_machine) {
     s.ram_mb = 128, s.graphics_board = "xl24";
     CHECK(!app::check_hardware(s, false, error));
     // Without its ROMs: what is missing.
-    s.graphics_board = "re2", s.prom_dir = temp_path("sg_no_such_folder");
+    s.graphics_board = "re2", s.prom_dir = temp_path("vb_no_such_folder");
     app::PromImage p;
     CHECK(!app::select_prom(s, p, error));
     CHECK(error.find("ROM folder") != std::string::npos);
@@ -338,7 +338,7 @@ TEST(settings_onyx_describes_its_own_machine) {
     CHECK_EQ(o.settings.ram_mb, 128u);
     CHECK_STR(o.settings.graphics_board, std::string("re2"));
     CHECK(o.settings.onyx_config().graphics_gpu);  // the host's graphics card draws, unless told otherwise
-    const std::string path = temp_path("sg_settings_gpu_test.ini");
+    const std::string path = temp_path("vb_settings_gpu_test.ini");
     app::Settings loaded;
     CHECK(app::save_settings(path, o.settings, error) && app::load_settings(path, loaded, error));
     CHECK(loaded.graphics_gpu);
@@ -364,7 +364,7 @@ TEST(settings_onyx_describes_its_own_machine) {
 
 TEST(proms_are_identified_and_chosen_for_the_machine) {
     namespace fs = std::filesystem;
-    const fs::path dir = temp_path("sg_proms_test");
+    const fs::path dir = temp_path("vb_proms_test");
     fs::remove_all(dir);
     fs::create_directories(dir);
     auto image = [&](const char* name, const std::string& version) {
@@ -436,7 +436,7 @@ TEST(proms_are_identified_and_chosen_for_the_machine) {
 }
 
 TEST(blank_images_are_created_once) {
-    const std::string path = temp_path("sg_blank_test.img");
+    const std::string path = temp_path("vb_blank_test.img");
     std::filesystem::remove(path);
     std::string error;
     CHECK(app::create_blank_image(path, 1u << 20, error));
@@ -447,7 +447,7 @@ TEST(blank_images_are_created_once) {
 }
 
 TEST(cdrom_lock_holds_the_disc_in) {
-    const std::string path = temp_path("sg_cd_lock_test.img");
+    const std::string path = temp_path("vb_cd_lock_test.img");
     {
         std::ofstream f(path, std::ios::binary);
         f << std::string(4096, 'x');
@@ -520,7 +520,7 @@ TEST(options_describe_a_machine) {
     CHECK(!parse({"--help", "onion"}, o));
 
     // Options override the settings file, wherever it is named.
-    const std::string path = temp_path("sg_options_test.ini");
+    const std::string path = temp_path("vb_options_test.ini");
     app::Settings s;
     s.ram_mb = 128, s.disk = "a.img";
     CHECK(app::save_settings(path, s, error));
@@ -535,7 +535,7 @@ TEST(app_user_folders) {
     const auto set = [](const char* name, const char* value) { value ? setenv(name, value, 1) : unsetenv(name); };
     std::array<std::pair<const char*, std::optional<std::string>>, 3> before{{{"HOME", {}}, {"XDG_CONFIG_HOME", {}}, {"XDG_DATA_HOME", {}}}};
     for (auto& [name, value] : before) if (const char* v = std::getenv(name)) value = v;
-    const std::string home = temp_path("sg_home_test");
+    const std::string home = temp_path("vb_home_test");
     std::filesystem::create_directory(home);
     set("HOME", home.c_str()), set("XDG_CONFIG_HOME", nullptr), set("XDG_DATA_HOME", nullptr);
     CHECK_STR(app::user_settings_file(), home + "/.config/violetbox/settings.ini");

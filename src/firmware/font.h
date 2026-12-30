@@ -5,7 +5,7 @@
 
 #include "core/types.h"
 
-namespace sg::firmware {
+namespace vb::firmware {
 
 constexpr int kFontWidth = 10, kFontHeight = 20;
 extern const u16 kFont[95][kFontHeight];
@@ -25,4 +25,4 @@ struct Face {
 };
 extern const Face kLabelFace, kSmallFace;  // for labels and messages; for small text
 
-}  // namespace sg::firmware
+}  // namespace vb::firmware

@@ -7,7 +7,7 @@
 
 #include "machine/machine.h"
 
-namespace sg::app {
+namespace vb::app {
 
 class PanelDisplay : public QWidget {
 public:
@@ -22,4 +22,4 @@ private:
     Machine::PanelDisplay shown_;
 };
 
-}  // namespace sg::app
+}  // namespace vb::app

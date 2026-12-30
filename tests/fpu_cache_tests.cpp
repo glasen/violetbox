@@ -11,9 +11,9 @@
 #include "mips_asm.h"
 #include "test.h"
 
-using namespace sg;
-using namespace sg::mips;
-using namespace sg::test::as;
+using namespace vb;
+using namespace vb::mips;
+using namespace vb::test::as;
 
 namespace {
 

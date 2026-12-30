@@ -38,7 +38,7 @@
 
 #include "core/types.h"
 
-namespace sg::ip22 {
+namespace vb::ip22 {
 
 class Gr2Raster {
 public:
@@ -160,4 +160,4 @@ private:
     s32 dalpha_ = 0;
 };
 
-}  // namespace sg::ip22
+}  // namespace vb::ip22

@@ -18,7 +18,7 @@
 #include "core/types.h"
 #include "machine/ip19/venice_gpu.h"
 
-namespace sg::ip19 {
+namespace vb::ip19 {
 
 // One level of a texture in the board's texture memory.
 struct VeniceTexels {
@@ -477,4 +477,4 @@ private:
     } iris_;
 };
 
-}  // namespace sg::ip19
+}  // namespace vb::ip19

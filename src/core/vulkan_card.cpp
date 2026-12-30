@@ -4,7 +4,7 @@
 #include <cstdlib>
 #include <utility>
 
-namespace sg {
+namespace vb {
 
 namespace {
 
@@ -31,13 +31,13 @@ VulkanCard::VulkanCard(u32 buffers, u32 push, VkDeviceSize range) {
 }
 
 // The first real card, a separate one before one built in.
-// SG_VULKAN_SOFTWARE=1 (for tests) takes a software implementation.
+// VB_VULKAN_SOFTWARE=1 (for tests) takes a software implementation.
 void VulkanCard::choose(u32 buffers, VkDeviceSize range) {
     u32 n = 0;
     check(vkEnumeratePhysicalDevices(instance_, &n, nullptr));
     std::vector<VkPhysicalDevice> all(n);
     if (n) check(vkEnumeratePhysicalDevices(instance_, &n, all.data()));
-    const bool software = std::getenv("SG_VULKAN_SOFTWARE");
+    const bool software = std::getenv("VB_VULKAN_SOFTWARE");
     int best = 0;
     for (VkPhysicalDevice d : all) {
         VkPhysicalDeviceProperties p;
@@ -263,4 +263,4 @@ void VulkanCard::send(Slot& s) {
     wait(slots_[next_]);
 }
 
-}  // namespace sg
+}  // namespace vb

@@ -38,7 +38,7 @@
 #include "core/types.h"
 #include "machine/ip22/impact_ge.h"
 
-namespace sg::ip22 {
+namespace vb::ip22 {
 
 class ImpactTram {
 public:
@@ -120,4 +120,4 @@ private:
     bool whole_cells_ = true;  // of four components
 };
 
-}  // namespace sg::ip22
+}  // namespace vb::ip22

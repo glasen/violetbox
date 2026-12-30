@@ -25,7 +25,7 @@
 #include "core/types.h"
 #include "machine/ip19/gpu/layout.h"
 
-namespace sg::ip19 {
+namespace vb::ip19 {
 
 struct VenicePlanes;
 struct VeniceTexels;
@@ -96,4 +96,4 @@ private:
     std::vector<std::pair<const VeniceTexels*, u32>> textures_up_;
 };
 
-}  // namespace sg::ip19
+}  // namespace vb::ip19

@@ -9,7 +9,7 @@
 
 #include "core/log.h"
 
-namespace sg::ip19 {
+namespace vb::ip19 {
 
 namespace {
 // Registers of the FCG that do something here.
@@ -17,7 +17,7 @@ constexpr u32 kSequence = 0x8010, kSwitchControl = 0x8A00, kOdmaCount = 0x9000, 
               kMailTaken = 0x9900, kScanControl = 0xA800, kScanData = 0xA808, kScanMode = 0xA810, kScanStatus = 0xA818;
 constexpr u32 kRom = 0xC00000;    // in the large window: the board's ROM, a byte per doubleword; 0x8000 says so
 constexpr u32 kVideo = 0x800000;  // in the large window: the video board's 16-bit registers, one per doubleword
-constexpr u32 kContextMark = 0x53474354;  // what a saved context begins with
+constexpr u32 kContextMark = 0x56424354;  // what a saved context begins with
 constexpr u32 kSwitchMark = 0x30A;  // the driver's first word when it takes a context off the board
 constexpr u32 kLoaderWords = 14;  // of the geometry engines
 constexpr u32 kDisplayChain = 4, kDisplayId = 0x01808057;
@@ -197,7 +197,7 @@ void Venice::add_context() {
 
 bool Venice::use_gpu(std::string& error) {
     raster_.planes_gl.gpu = VeniceGpu::create(raster_.planes_gl, error);
-    if (raster_.planes_gl.gpu) SG_LOG(Info, "venice", "drawing on the graphics card: %s", raster_.planes_gl.gpu->device().c_str());
+    if (raster_.planes_gl.gpu) VB_LOG(Info, "venice", "drawing on the graphics card: %s", raster_.planes_gl.gpu->device().c_str());
     return raster_.planes_gl.gpu != nullptr;
 }
 
@@ -315,7 +315,7 @@ void Venice::fifo_word(u32 at, u32 v) {
             words_.clear();
             cmd_ = v & 0x7FF;  // (with 0x400, its first word is how many follow)
             in_list_ = true;
-            if (!kWords[cmd_] && cmd_ != 0x1C0 && !(cmd_ & 0x400)) SG_LOG(Warn, "venice", "command %03X: its length is not known", cmd_);
+            if (!kWords[cmd_] && cmd_ != 0x1C0 && !(cmd_ & 0x400)) VB_LOG(Warn, "venice", "command %03X: its length is not known", cmd_);
             return;
         }
         words_.push_back(v);
@@ -556,10 +556,10 @@ bool Venice::window_write(u32 off, unsigned size, u64 v) {
         raster_.move_cursor(at(0x1138) - video_.first_pixel, at(0x1148));
     }
     if (off >= kVideo + 0x58800 && off < kVideo + 0x58840 && video_.write((off & 0x38) >> 3, static_cast<u8>(v))) {
-        SG_LOG(Info, "venice", "video format: %d x %d", video_.width, video_.height);
+        VB_LOG(Info, "venice", "video format: %d x %d", video_.width, video_.height);
         raster_.show(video_.first_pixel, video_.width, video_.height);
     }
     return true;
 }
 
-}  // namespace sg::ip19
+}  // namespace vb::ip19

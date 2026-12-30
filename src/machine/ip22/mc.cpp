@@ -12,7 +12,7 @@
 #include "core/log.h"
 #include "machine/ip22/memmap.h"
 
-namespace sg::ip22 {
+namespace vb::ip22 {
 
 namespace {
 
@@ -77,7 +77,7 @@ Mc::Mc(Bus& bus, Scheduler& scheduler, u8* ram, u64 ram_size, double cpu_hz, dou
       dog_timer_(scheduler, [this] {
           if (!(regs_[kCpuCtrl0] & kCpuCtrl0Dog)) return;
           if (dog_count() >> kDogBits) {
-              SG_LOG(Info, "mc", "watchdog timer ran out");
+              VB_LOG(Info, "mc", "watchdog timer ran out");
               if (reset_cb_) reset_cb_();
           } else {
               schedule_dog();
@@ -105,7 +105,7 @@ Mc::Mc(Bus& bus, Scheduler& scheduler, u8* ram, u64 ram_size, double cpu_hz, dou
             size >>= 1;
         }
     }
-    if (remaining) SG_LOG(Warn, "mc", "%llu MiB of RAM cannot be expressed as SIMM banks and is ignored",
+    if (remaining) VB_LOG(Warn, "mc", "%llu MiB of RAM cannot be expressed as SIMM banks and is ignored",
                           static_cast<unsigned long long>(remaining >> 20));
     reset();
 }
@@ -188,7 +188,7 @@ bool Mc::read(u32 offset, unsigned size, u64& value) {
     }
     const u32 word = offset & ~3u;
     if (!register_word(word)) {  // the other endianness's address: a memory bus error (ADDR)
-        SG_LOG(Debug, "mc", "read of the wrong-endian register address +%05x", word);
+        VB_LOG(Debug, "mc", "read of the wrong-endian register address +%05x", word);
         return false;
     }
     const u32 v = read_reg(word);
@@ -204,7 +204,7 @@ bool Mc::write(u32 offset, unsigned size, u64 value) {
     }
     const u32 word = offset & ~3u;
     if (!register_word(word)) {
-        SG_LOG(Debug, "mc", "write to the wrong-endian register address +%05x", word);
+        VB_LOG(Debug, "mc", "write to the wrong-endian register address +%05x", word);
         return false;
     }
     if (size != 4) {  // sub-word write: merge into the register
@@ -261,7 +261,7 @@ u32 Mc::read_reg(u32 reg) {
                 return ((reg - kDmaTlbHi0) & 8 ? dma_tlb_lo_ : dma_tlb_hi_)[(reg - kDmaTlbHi0) >> 4];
             const auto it = regs_.find(reg);
             if (it == regs_.end()) {
-                SG_LOG(Debug, "mc", "read of unknown register +%05x", reg);
+                VB_LOG(Debug, "mc", "read of unknown register +%05x", reg);
                 return 0;
             }
             return it->second;
@@ -282,10 +282,10 @@ void Mc::write_reg(u32 reg, u32 value) {
             regs_[reg] = value & ~(kCpuCtrl0SysInit | kCpuCtrl0WarmRestart | kCpuCtrl0WarmReset);
             schedule_dog();
             if (value & kCpuCtrl0SysInit) {
-                SG_LOG(Info, "mc", "system reset requested");
+                VB_LOG(Info, "mc", "system reset requested");
                 if (reset_cb_) reset_cb_();
             } else if (value & (kCpuCtrl0WarmRestart | kCpuCtrl0WarmReset)) {
-                SG_LOG(Info, "mc", "processor %s requested", (value & kCpuCtrl0WarmReset) ? "warm reset" : "restart");
+                VB_LOG(Info, "mc", "processor %s requested", (value & kCpuCtrl0WarmReset) ? "warm reset" : "restart");
                 if (cpu_reset_cb_) cpu_reset_cb_((value & kCpuCtrl0WarmReset) != 0);
             }
             return;
@@ -376,7 +376,7 @@ void Mc::write_reg(u32 reg, u32 value) {
                 ((reg - kDmaTlbHi0) & 8 ? dma_tlb_lo_ : dma_tlb_hi_)[i] = value;
                 return;
             }
-            if (!regs_.count(reg)) SG_LOG(Debug, "mc", "write to unknown register +%05x = %08x", reg, value);
+            if (!regs_.count(reg)) VB_LOG(Debug, "mc", "write to unknown register +%05x = %08x", reg, value);
             regs_[reg] = value;
             return;
     }
@@ -432,7 +432,7 @@ void Mc::remap_memory() {
         const bool in_low = base >= kLowWindow && base + size <= kLowWindowEnd;
         const bool in_high = base >= kHighWindow && base + size <= (large_banks_ ? kHighWindowEndLarge : kHighWindowEnd);
         if (!in_low && !in_high) {
-            SG_LOG(Warn, "mc", "bank %u configured outside the memory windows (%08x + %llu MiB); ignored", bank,
+            VB_LOG(Warn, "mc", "bank %u configured outside the memory windows (%08x + %llu MiB); ignored", bank,
                    base, static_cast<unsigned long long>(size >> 20));
             continue;
         }
@@ -455,7 +455,7 @@ void Mc::remap_memory() {
                 mapped_.emplace_back(static_cast<u32>(part_base + off), chunk);
             }
         }
-        SG_LOG(Debug, "mc", "bank %u: %llu MiB at %08x as %u sub-bank(s); fitted %u x %llu MiB", bank,
+        VB_LOG(Debug, "mc", "bank %u: %llu MiB at %08x as %u sub-bank(s); fitted %u x %llu MiB", bank,
                static_cast<unsigned long long>(size >> 20), base, configured_subbanks, fitted.subbanks,
                static_cast<unsigned long long>(fitted.subbank_size >> 20));
     }
@@ -659,4 +659,4 @@ void Mc::finish_dma() {
     if ((fault || (dma_ctl_ & kDmaCtlIntEnable)) && dma_irq_cb_) dma_irq_cb_(true);
 }
 
-}  // namespace sg::ip22
+}  // namespace vb::ip22

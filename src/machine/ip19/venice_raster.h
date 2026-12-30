@@ -11,7 +11,7 @@
 #include "machine/ip19/venice_gl.h"
 #include "machine/machine.h"
 
-namespace sg::ip19 {
+namespace vb::ip19 {
 
 class VeniceRaster final : public Display {
 public:
@@ -142,4 +142,4 @@ private:
     std::array<u32, 3> cursor_colors_{};
 };
 
-}  // namespace sg::ip19
+}  // namespace vb::ip19

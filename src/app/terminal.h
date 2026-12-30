@@ -13,7 +13,7 @@
 
 #include "core/types.h"
 
-namespace sg::app {
+namespace vb::app {
 
 class Terminal {
 public:
@@ -81,4 +81,4 @@ private:
     std::function<void(const std::string&)> reply_;
 };
 
-}  // namespace sg::app
+}  // namespace vb::app

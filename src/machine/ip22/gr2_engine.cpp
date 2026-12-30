@@ -38,7 +38,7 @@
 
 #include "core/log.h"
 
-namespace sg::ip22 {
+namespace vb::ip22 {
 
 namespace {
 
@@ -181,7 +181,7 @@ void Gr2Engine::push(u32 index, u32 value) {
     } else {
         if (need_ == kStream) end_stream();
         else if (need_ == kOpen) complete();
-        else if (need_) SG_LOG(Debug, "gr2", "command %x dropped after %u of %u words", cmd_, nargs_, need_);
+        else if (need_) VB_LOG(Debug, "gr2", "command %x dropped after %u of %u words", cmd_, nargs_, need_);
         started_ = false;
         cmd_ = index;
         need_ = arg_count(index);
@@ -375,7 +375,7 @@ void Gr2Engine::execute(u32 cmd) {
     if (gl_execute(cmd)) return;
     if (std::find(unknown_.begin(), unknown_.end(), cmd) == unknown_.end() && unknown_.size() < 256) {
         unknown_.push_back(cmd);
-        SG_LOG(Info, "gr2", "unknown command %x (%u words, the first %08x)", cmd, last_nargs_, a[0]);
+        VB_LOG(Info, "gr2", "unknown command %x (%u words, the first %08x)", cmd, last_nargs_, a[0]);
     }
 }
 
@@ -762,4 +762,4 @@ void Gr2Engine::read_to_dma(const Read& r) {
     finish(kFin2);
 }
 
-}  // namespace sg::ip22
+}  // namespace vb::ip22

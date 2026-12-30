@@ -6,7 +6,7 @@
 
 #include "core/log.h"
 
-namespace sg::ip22 {
+namespace vb::ip22 {
 
 namespace {
 
@@ -130,7 +130,7 @@ void Ioc2::panel_button(PanelButton button, bool pressed) {
     u8 irq = kPanelPowerInt, hold = 0;
     if (button == PanelButton::VolumeDown) irq = kPanelVolDownInt, hold = kPanelVolDownHold;
     if (button == PanelButton::VolumeUp) irq = kPanelVolUpInt, hold = kPanelVolUpHold;
-    SG_LOG(Debug, "ioc", "panel button %d %s (local1 mask %02x)", static_cast<int>(button), pressed ? "down" : "up",
+    VB_LOG(Debug, "ioc", "panel button %d %s (local1 mask %02x)", static_cast<int>(button), pressed ? "down" : "up",
            local1_mask_);
     if (pressed) panel_ = static_cast<u8>(panel_ & ~(irq | hold));
     else panel_ |= hold;
@@ -191,7 +191,7 @@ u8 Ioc2::read(unsigned index) {
         case kWrite: return write_;
         default:
             if (index >= kL0Status && index <= kPitControl && !full_house_) return int_read(index);
-            SG_LOG(Debug, "ioc", "read of unknown register %02x", index * 4);
+            VB_LOG(Debug, "ioc", "read of unknown register %02x", index * 4);
             return 0;
     }
 }
@@ -219,7 +219,7 @@ u8 Ioc2::int2_read(unsigned index) {
     if (index >= kInt2Pit0 && index < kInt2Pit0 + 4) return int_read(kPit0 + index - kInt2Pit0);
     const unsigned reg = int2_to_int3(index);
     if (reg == ~0u || reg == kTimerClear) {
-        SG_LOG(Debug, "ioc", "INT2 read of unknown register %02x", index * 4);
+        VB_LOG(Debug, "ioc", "INT2 read of unknown register %02x", index * 4);
         return 0;
     }
     return int_read(reg);
@@ -244,7 +244,7 @@ void Ioc2::int2_write(unsigned index, u8 value) {
     }
     const unsigned reg = int2_to_int3(index);
     if (reg == ~0u || reg == kL0Status || reg == kL1Status || reg == kMapStatus) {
-        SG_LOG(Debug, "ioc", "INT2 write to register %02x = %02x", index * 4, value);
+        VB_LOG(Debug, "ioc", "INT2 write to register %02x = %02x", index * 4, value);
         return;
     }
     if (int_write(reg, value)) update_outputs();
@@ -293,7 +293,7 @@ void Ioc2::write(unsigned index, u8 value) {
         case kKbdCmd: kbc_.write_command(value); return;
         case kGcSel: gc_select_ = value; return;
         case kGenCtrl:
-            SG_LOG(Debug, "ioc", "general control %02x (was %02x)", value, gen_ctrl_);
+            VB_LOG(Debug, "ioc", "general control %02x (was %02x)", value, gen_ctrl_);
             gen_ctrl_ = value;
             if (retrace_latched_ && !full_house_) {
                 retrace_latched_ = slot_irq_[0][2] = false;
@@ -301,11 +301,11 @@ void Ioc2::write(unsigned index, u8 value) {
             }
             return;
         case kPanel:
-            SG_LOG(Debug, "ioc", "panel write %02x (was %02x, local1 mask %02x)", value, panel_, local1_mask_);
+            VB_LOG(Debug, "ioc", "panel write %02x (was %02x, local1 mask %02x)", value, panel_, local1_mask_);
             // Writing 1 to an interrupt bit acknowledges it; 0 leaves it.
             panel_ = static_cast<u8>(((panel_ | (value & kPanelIntMask)) & ~kPanelPowerOn) | (value & kPanelPowerOn));
             if (!(value & kPanelPowerOn)) {
-                SG_LOG(Info, "ioc", "power off requested");
+                VB_LOG(Info, "ioc", "power off requested");
                 if (power_off_) power_off_();
             }
             update_outputs();
@@ -321,7 +321,7 @@ void Ioc2::write(unsigned index, u8 value) {
                 if (int_write(index, value)) update_outputs();
                 return;
             }
-            SG_LOG(Debug, "ioc", "write to unknown register %02x = %02x", index * 4, value);
+            VB_LOG(Debug, "ioc", "write to unknown register %02x = %02x", index * 4, value);
             return;
     }
 }
@@ -347,8 +347,8 @@ bool Ioc2::int_write(unsigned reg, u8 value) {
             update_cascade();
             programming_pit_ = false;
             return false;
-        default: SG_LOG(Debug, "ioc", "write to unknown register %02x = %02x", reg * 4, value); return false;
+        default: VB_LOG(Debug, "ioc", "write to unknown register %02x = %02x", reg * 4, value); return false;
     }
 }
 
-}  // namespace sg::ip22
+}  // namespace vb::ip22

@@ -12,7 +12,7 @@
 
 #include "core/types.h"
 
-namespace sg {
+namespace vb {
 
 class Eeprom93Cxx {
 public:
@@ -55,4 +55,4 @@ private:
     int out_bits_ = 0;
 };
 
-}  // namespace sg
+}  // namespace vb

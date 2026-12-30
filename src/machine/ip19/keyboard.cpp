@@ -3,7 +3,7 @@
 
 #include <algorithm>
 
-namespace sg::ip19 {
+namespace vb::ip19 {
 
 Keyboard::Keyboard(Scheduler& scheduler, double cpu_hz, Send keyboard, Send mouse)
     : to_keyboard_port_(std::move(keyboard)), to_mouse_port_(std::move(mouse)),
@@ -66,4 +66,4 @@ void Keyboard::send_mouse() {
     if (right_ || up_ || !clicks_.empty()) mouse_timer_.schedule_in(mouse_time_);
 }
 
-}  // namespace sg::ip19
+}  // namespace vb::ip19

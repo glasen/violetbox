@@ -23,7 +23,7 @@
 #include "core/types.h"
 #include "devices/scsi_disk.h"
 
-namespace sg {
+namespace vb {
 
 class Wd33c93 {
 public:
@@ -151,4 +151,4 @@ private:
     std::deque<u8> msg_in_;         // message bytes the target has to send
 };
 
-}  // namespace sg
+}  // namespace vb

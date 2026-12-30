@@ -21,7 +21,7 @@
 #include "machine/ip22/ioc2.h"
 #include "mem/bus.h"
 
-namespace sg::ip19 {
+namespace vb::ip19 {
 
 class AudioBoard {
 public:
@@ -50,4 +50,4 @@ private:
     ip22::Hpc3 hpc3_;
 };
 
-}  // namespace sg::ip19
+}  // namespace vb::ip19

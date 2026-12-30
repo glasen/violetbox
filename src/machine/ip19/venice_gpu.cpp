@@ -3,13 +3,13 @@
 
 #include "machine/ip19/venice_gl.h"
 
-#ifdef SG_HAVE_VULKAN
+#ifdef VB_HAVE_VULKAN
 #include <algorithm>
 #include <cstring>
 
 #include "core/vulkan_card.h"
 
-namespace sg::ip19 {
+namespace vb::ip19 {
 
 namespace {
 
@@ -321,11 +321,11 @@ void VeniceGpu::windows_changing(unsigned chunk) {
     windows_[chunk] = true;
 }
 
-}  // namespace sg::ip19
+}  // namespace vb::ip19
 
 #else
 
-namespace sg::ip19 {
+namespace vb::ip19 {
 
 struct VeniceGpu::Card {};
 VeniceGpu::VeniceGpu(VenicePlanes& planes) : planes_(planes) {}
@@ -346,6 +346,6 @@ void VeniceGpu::sample_room(unsigned) {}
 void VeniceGpu::windows_changing(unsigned) {}
 void VeniceGpu::restart() {}
 
-}  // namespace sg::ip19
+}  // namespace vb::ip19
 
 #endif

@@ -6,7 +6,7 @@
 #include <cstdlib>
 #include <utility>
 
-namespace sg::ip19 {
+namespace vb::ip19 {
 
 namespace {
 constexpr int high(u32 v) { return static_cast<s16>(v >> 16); }
@@ -513,4 +513,4 @@ u32 VeniceRaster::cursor_shape() const {
     return hash;
 }
 
-}  // namespace sg::ip19
+}  // namespace vb::ip19

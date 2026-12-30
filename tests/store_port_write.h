@@ -6,7 +6,7 @@
 
 #include "mem/bus.h"
 
-namespace sg::test {
+namespace vb::test {
 
 // Whether the port took it.
 inline bool port_write(Device& device, u32 offset, unsigned size, u64 value) {
@@ -24,4 +24,4 @@ inline bool port_write(Device& device, u32 offset, unsigned size, u64 value) {
     return true;
 }
 
-}  // namespace sg::test
+}  // namespace vb::test

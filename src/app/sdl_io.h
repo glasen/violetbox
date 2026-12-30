@@ -10,7 +10,7 @@
 
 #include "machine/machine.h"
 
-namespace sg::app {
+namespace vb::app {
 
 struct AudioOptions {
     bool output = true;  // what the HAL2 DAC plays goes to the default output device
@@ -30,4 +30,4 @@ std::unique_ptr<AudioOutput> start_audio(Machine& machine, AudioOptions options)
 // keyboard's typematic repeat (where the key's mode allows it).
 void send_key(Machine& machine, SDL_Scancode scancode, bool down, bool repeat = false);
 
-}  // namespace sg::app
+}  // namespace vb::app

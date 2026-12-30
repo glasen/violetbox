@@ -11,8 +11,8 @@
 #include "mips_asm.h"
 #include "test.h"
 
-using namespace sg;
-using namespace sg::test::as;
+using namespace vb;
+using namespace vb::test::as;
 
 namespace {
 class RecordingDevice final : public Device {
@@ -63,7 +63,7 @@ TEST(bus_ram_device_rom_dispatch) {
 }
 
 TEST(disasm_common_forms) {
-    using sg::mips::disassemble;
+    using vb::mips::disassemble;
     CHECK(disassemble(NOP, 0) == "nop");
     CHECK(disassemble(ADDIU(sp, sp, -32), 0) == "addiu sp, sp, -32");
     CHECK(disassemble(LW(t0, 16, sp), 0) == "lw t0, 16(sp)");

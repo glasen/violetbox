@@ -8,7 +8,7 @@
 
 #include "machine/ip22/impact_sampler.h"
 
-namespace sg::ip22 {
+namespace vb::ip22 {
 
 namespace {
 
@@ -441,4 +441,4 @@ std::vector<u8> ImpactTram::read_raw(const GeTexture& t, u32 xfrmode, unsigned l
     return out;
 }
 
-}  // namespace sg::ip22
+}  // namespace vb::ip22

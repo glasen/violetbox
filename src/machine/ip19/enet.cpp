@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <utility>
 
-namespace sg::ip19 {
+namespace vb::ip19 {
 
 namespace {
 constexpr u32 kSeeqBase = 0xA200, kTxBase = 0xA250, kRxBase = 0xA2A0, kLoopback = 0x8010;
@@ -139,4 +139,4 @@ void Enet::take_in(const u8* frame, std::size_t length) {
     seeq_.read(6);  // the EPC collects the status
 }
 
-}  // namespace sg::ip19
+}  // namespace vb::ip19

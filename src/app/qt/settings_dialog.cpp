@@ -21,7 +21,7 @@
 #include "net/slirp_backend.h"
 #include "net/tap_backend.h"
 
-namespace sg::app {
+namespace vb::app {
 
 namespace {
 
@@ -484,4 +484,4 @@ void SettingsDialog::accept() {
     QDialog::accept();
 }
 
-}  // namespace sg::app
+}  // namespace vb::app

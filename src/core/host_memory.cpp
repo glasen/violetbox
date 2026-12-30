@@ -12,7 +12,7 @@
 #include <sys/mman.h>
 #endif
 
-namespace sg {
+namespace vb {
 
 HostMemory::HostMemory(std::size_t size) : size_(size) {
     if (size == 0) return;
@@ -64,4 +64,4 @@ void* large_page_alloc(std::size_t size) {
 
 void large_page_free(void* p, std::size_t size) { ::operator delete(p, large_page_alignment(size)); }
 
-}  // namespace sg
+}  // namespace vb

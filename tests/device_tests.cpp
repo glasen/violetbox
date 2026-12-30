@@ -18,7 +18,7 @@
 #include "devices/z85230.h"
 #include "test.h"
 
-using namespace sg;
+using namespace vb;
 
 namespace {
 // A scheduler driven by a manual clock, advanced event-by-event like the machine loop.
@@ -579,7 +579,7 @@ std::string make_image(unsigned blocks) {
     static const std::string run = std::to_string(std::random_device{}()) + "_";
     static unsigned serial = 0;
     const std::string path =
-        (std::filesystem::temp_directory_path() / ("sg_scsi_test" + run + std::to_string(serial++) + ".img")).string();
+        (std::filesystem::temp_directory_path() / ("vb_scsi_test" + run + std::to_string(serial++) + ".img")).string();
     std::ofstream f(path, std::ios::binary);
     for (unsigned b = 0; b < blocks; ++b) {
         std::vector<char> block(512, static_cast<char>(b));

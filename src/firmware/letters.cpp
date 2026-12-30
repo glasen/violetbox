@@ -24,7 +24,7 @@
 // is" without express or implied warranty.
 #include "firmware/font.h"
 
-namespace sg::firmware {
+namespace vb::firmware {
 
 namespace {
 
@@ -305,4 +305,4 @@ int Face::width(const std::string& s) const {
     return sum;
 }
 
-}  // namespace sg::firmware
+}  // namespace vb::firmware

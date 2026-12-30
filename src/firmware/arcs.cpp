@@ -11,7 +11,7 @@
 #include "core/log.h"
 #include "firmware/program.h"
 
-namespace sg::firmware {
+namespace vb::firmware {
 
 namespace {
 
@@ -830,7 +830,7 @@ u32 Arcs::load(const std::string& path, u64 top, u64& entry, u64& low, u64& high
     bool relocated = false;
     std::string why;
     if (!read_program(file, top ? ram_address(static_cast<u32>(physical_address(top).value_or(top))) : room(), p, relocated, why)) {
-        SG_LOG(Warn, "arcs", "%s: %s", path.c_str(), why.c_str());
+        VB_LOG(Warn, "arcs", "%s: %s", path.c_str(), why.c_str());
         return kNotExecutable;
     }
     for (const auto& s : p.segments) {
@@ -843,7 +843,7 @@ u32 Arcs::load(const std::string& path, u64 top, u64& entry, u64& low, u64& high
         if (!put(s.address, s.data.data(), s.data.size())) return kNoMemory;
     entry = p.entry, low = p.low, high = p.high;
     if (!host_.wide && entry >> 62 == 2) entry = ram_address(physical(entry));  // a 64-bit kernel, started through 32-bit calls
-    SG_LOG(Info, "arcs", "%s: %08llx to %08llx%s, starts at %08llx", path.c_str(), static_cast<unsigned long long>(low), static_cast<unsigned long long>(high),
+    VB_LOG(Info, "arcs", "%s: %08llx to %08llx%s, starts at %08llx", path.c_str(), static_cast<unsigned long long>(low), static_cast<unsigned long long>(high),
            relocated ? " (moved there)" : "", static_cast<unsigned long long>(entry));
     return kOk;
 }
@@ -1113,7 +1113,7 @@ bool Arcs::call(unsigned number) {
         case kCpuFrequency: result = static_cast<u32>(host_.cpu_hz / 1e6 + 0.5); break;
         default: result = kInvalid; break;
     }
-    SG_LOG(Debug, "arcs", "call %u (%llx %llx %llx %llx) = %llx", number, static_cast<unsigned long long>(pointer(0)), static_cast<unsigned long long>(pointer(1)),
+    VB_LOG(Debug, "arcs", "call %u (%llx %llx %llx %llx) = %llx", number, static_cast<unsigned long long>(pointer(0)), static_cast<unsigned long long>(pointer(1)),
            static_cast<unsigned long long>(pointer(2)), static_cast<unsigned long long>(pointer(3)), static_cast<unsigned long long>(result));
     cpu_.gpr[2] = host_.wide ? result : extended(static_cast<u32>(result));
     return true;
@@ -1454,4 +1454,4 @@ void Arcs::command(const std::string& line) {
     }
 }
 
-}  // namespace sg::firmware
+}  // namespace vb::firmware

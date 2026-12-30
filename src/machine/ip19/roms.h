@@ -7,7 +7,7 @@
 
 #include "core/types.h"
 
-namespace sg::ip19 {
+namespace vb::ip19 {
 
 // The processor boards: with R4400s, and with R10000s.
 enum class Board { IP19, IP25 };
@@ -34,4 +34,4 @@ Board board_of(const std::vector<u8>& cpu_prom);
 // a copy of the flash stays as it is. Empty: neither of them, or damaged.
 std::vector<u8> io4_flash_image(std::vector<u8> file);
 
-}  // namespace sg::ip19
+}  // namespace vb::ip19

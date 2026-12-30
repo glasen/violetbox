@@ -7,7 +7,7 @@
 
 #include "firmware/shape.h"
 
-namespace sg::firmware {
+namespace vb::firmware {
 
 namespace {
 
@@ -358,4 +358,4 @@ bool Screen::render_full(std::vector<u32>& argb, unsigned& width, unsigned& heig
     return true;
 }
 
-}  // namespace sg::firmware
+}  // namespace vb::firmware

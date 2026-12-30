@@ -6,7 +6,7 @@
 
 #include "core/log.h"
 
-namespace sg {
+namespace vb {
 
 namespace {
 constexpr u8 kAck = 0xFA;
@@ -144,9 +144,9 @@ void Kbc8042::write_command(u8 value) {
         case 0xD4: pending_ = Pending::ToAux; break;
         default:
             if (value >= 0xF0) {
-                if (!(value & 1)) SG_LOG(Info, "kbc", "system reset pulse requested");
+                if (!(value & 1)) VB_LOG(Info, "kbc", "system reset pulse requested");
             } else {
-                SG_LOG(Debug, "kbc", "unhandled controller command %02x", value);
+                VB_LOG(Debug, "kbc", "unhandled controller command %02x", value);
             }
             break;
     }
@@ -322,4 +322,4 @@ void Kbc8042::mouse_motion(int dx, int dy, unsigned buttons, int dz) {
     mouse_buttons_ = buttons;
 }
 
-}  // namespace sg
+}  // namespace vb

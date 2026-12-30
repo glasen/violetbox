@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace sg::firmware {
+namespace vb::firmware {
 
 namespace {
 
@@ -107,4 +107,4 @@ void Shape::draw(std::vector<u32>& picture, int w, int h, const Paint& paint, Po
     }
 }
 
-}  // namespace sg::firmware
+}  // namespace vb::firmware

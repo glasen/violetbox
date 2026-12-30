@@ -19,7 +19,7 @@
 #include "machine/ip22/gfx_board.h"
 #include "mem/bus.h"
 
-namespace sg::ip22 {
+namespace vb::ip22 {
 
 class Newport final : public GfxBoard {
 public:
@@ -337,4 +337,4 @@ private:
     std::array<StorePort, 2> ports_{};  // the pages of its registers
 };
 
-}  // namespace sg::ip22
+}  // namespace vb::ip22

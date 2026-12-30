@@ -33,7 +33,7 @@
 #include "machine/machine.h"
 #include "mem/bus.h"
 
-namespace sg::ip19 {
+namespace vb::ip19 {
 
 struct Config {
     std::vector<u8> cpu_prom;   // 128 KiB, at 0x1FC00000; it decides which processor board this is. Empty: the built-in PROM
@@ -70,7 +70,7 @@ struct Config {
     std::string machine_name = "SGI Onyx", cpu_name, graphics_name, install_folder;
 };
 
-class Machine final : public sg::Machine {
+class Machine final : public vb::Machine {
 public:
     static constexpr double kCpuHz = cpu_hz(Board::IP19);
     static constexpr u32 kBusHz = 47619048;  // Everest bus and real-time counter
@@ -316,4 +316,4 @@ private:
     bool powered_off_ = false;
 };
 
-}  // namespace sg::ip19
+}  // namespace vb::ip19

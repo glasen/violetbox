@@ -9,7 +9,7 @@
 #include "core/log.h"
 #include "devices/z85230.h"
 
-namespace sg {
+namespace vb {
 
 void Machine::fit_cdrom_drive(std::vector<std::string> discs) {
     for (const auto& path : discs)
@@ -19,7 +19,7 @@ void Machine::fit_cdrom_drive(std::vector<std::string> discs) {
     if (!discs_.empty()) {
         if (!cdrom_->ok()) throw std::runtime_error("cannot open " + discs_.front());
         disc_loaded_ = true;
-        SG_LOG(Info, "machine", "CD-ROM: %s (%llu blocks)", discs_.front().c_str(),
+        VB_LOG(Info, "machine", "CD-ROM: %s (%llu blocks)", discs_.front().c_str(),
                static_cast<unsigned long long>(cdrom_->blocks()));
     }
     cdrom_->set_eject_callback([this] { next_disc(); });
@@ -46,7 +46,7 @@ bool Machine::eject_disc() {
     if (!cdrom_ || cdrom_->removal_prevented()) return false;
     cdrom_->eject();
     disc_loaded_ = false;
-    SG_LOG(Info, "machine", "CD-ROM: ejected");
+    VB_LOG(Info, "machine", "CD-ROM: ejected");
     return true;
 }
 
@@ -54,7 +54,7 @@ void Machine::force_eject_disc() {
     if (!cdrom_) return;
     cdrom_->eject();
     disc_loaded_ = false;
-    SG_LOG(Info, "machine", "CD-ROM: ejected (forced)");
+    VB_LOG(Info, "machine", "CD-ROM: ejected (forced)");
 }
 
 bool Machine::select_disc(std::size_t index) {
@@ -63,9 +63,9 @@ bool Machine::select_disc(std::size_t index) {
     const std::string& path = discs_[disc_];
     disc_loaded_ = cdrom_->change_medium(path);
     if (disc_loaded_)
-        SG_LOG(Info, "machine", "CD-ROM: %s (%llu blocks)", path.c_str(), static_cast<unsigned long long>(cdrom_->blocks()));
+        VB_LOG(Info, "machine", "CD-ROM: %s (%llu blocks)", path.c_str(), static_cast<unsigned long long>(cdrom_->blocks()));
     else
-        SG_LOG(Warn, "machine", "CD-ROM: cannot open %s, drive empty", path.c_str());
+        VB_LOG(Warn, "machine", "CD-ROM: cannot open %s, drive empty", path.c_str());
     return disc_loaded_;
 }
 
@@ -110,4 +110,4 @@ bool Machine::feed_serial(Z85230& scc, unsigned swap) {
     return false;
 }
 
-}  // namespace sg
+}  // namespace vb

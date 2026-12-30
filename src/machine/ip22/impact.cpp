@@ -13,7 +13,7 @@
 #include "machine/ip22/line_direction.h"
 #include "machine/ip22/plane_order.h"
 
-namespace sg::ip22 {
+namespace vb::ip22 {
 
 namespace {
 
@@ -189,13 +189,13 @@ void Impact::reset() {
 }
 
 void Impact::unknown(const char* what, u32 offset, u64 value) const {
-    SG_LOG(Debug, "impact", "%s %05x = %llx", what, offset, static_cast<unsigned long long>(value));
+    VB_LOG(Debug, "impact", "%s %05x = %llx", what, offset, static_cast<unsigned long long>(value));
 }
 
 void Impact::set_line(unsigned line, bool level) {
     if (line_[line] == level) return;
     line_[line] = level;
-    if (line != kIrqRetrace) SG_LOG(Debug, "impact", "interrupt line %u %s", line, level ? "raised" : "lowered");
+    if (line != kIrqRetrace) VB_LOG(Debug, "impact", "interrupt line %u %s", line, level ? "raised" : "lowered");
     set_irq(line, level);
 }
 
@@ -271,16 +271,16 @@ bool Impact::read(u32 offset, unsigned size, u64& value) {
         else value = rss_read(reg);
     } else unknown("read", offset, 0);
     if (offset >= kPriv && offset < kUserEnd)
-        SG_LOG(Trace, "impact", "read %05x = %08llx", offset, static_cast<unsigned long long>(value));
+        VB_LOG(Trace, "impact", "read %05x = %08llx", offset, static_cast<unsigned long long>(value));
     return true;
 }
 
 // A word for the user's command port: mostly a data word of the command
 // being collected. (Neither pixel data nor a context's image can be
 // due then: one follows a whole command, the other an emptied port.)
-SG_FORCEINLINE void Impact::user_word(u32 word) {
+VB_FORCEINLINE void Impact::user_word(u32 word) {
     FifoPort& p = user_port_;
-    if (SG_LIKELY(p.in_command)) {
+    if (VB_LIKELY(p.in_command)) {
         p.data[p.got++] = word;
         if (p.got < p.need) return;
         p.in_command = false;
@@ -295,7 +295,7 @@ bool Impact::write(u32 offset, unsigned size, u64 value) {
     // all of what a GL program writes.
     take_tail();
     offset &= kWindowMask;
-    if (SG_LIKELY((offset & ~0x4004u) == kUser + kUFifo0)) {
+    if (VB_LIKELY((offset & ~0x4004u) == kUser + kUFifo0)) {
         if (size == 8 && !(offset & 4)) {
             user_word(static_cast<u32>(value >> 32));
             user_word(static_cast<u32>(value));
@@ -348,7 +348,7 @@ bool Impact::write_other(u32 offset, unsigned size, u64 value) {
         const u32 hi = static_cast<u32>(value >> 32), lo = static_cast<u32>(value);
         if (offset >= kRss && offset < kRssEnd) {  // a register pair; any execute after the second
             const u32 reg = ((offset - kRss) & 0xFFF) / 4;
-            SG_LOG(Trace, "impact", "rss %03x pair%s = %08x %08x", reg, offset >= kRssExec ? " go" : "", hi, lo);
+            VB_LOG(Trace, "impact", "rss %03x pair%s = %08x %08x", reg, offset >= kRssExec ? " go" : "", hi, lo);
             rss_write(reg, hi, false);
             rss_write(reg + 1, lo, offset >= kRssExec);
             return true;
@@ -363,12 +363,12 @@ bool Impact::write_other(u32 offset, unsigned size, u64 value) {
     }
     const u32 v = static_cast<u32>(value);
     if (offset >= kPriv && offset < kUserEnd && (offset & 0xFFF) != 0x080 && (offset & 0xFFF) != 0x084)
-        SG_LOG(Trace, "impact", "write %05x = %08x", offset, v);
+        VB_LOG(Trace, "impact", "write %05x = %08x", offset, v);
     if (offset >= kUcode && offset < kUcode + 4 * kUcodeWords) ucode_[(offset - kUcode) / 4] = v & 0xFFFFFF;
     else if (offset >= kPriv && offset < kPriv + kPrivSize) priv_write(offset - kPriv, v);
     else if (offset >= kUser && offset < kUserEnd) user_write(offset - kUser, v);
     else if (offset >= kRss && offset < kRssEnd) {
-        SG_LOG(Trace, "impact", "rss %03x%s = %08x", ((offset - kRss) & 0xFFF) / 4, offset >= kRssExec ? " go" : "", v);
+        VB_LOG(Trace, "impact", "rss %03x%s = %08x", ((offset - kRss) & 0xFFF) / 4, offset >= kRssExec ? " go" : "", v);
         rss_write(((offset - kRss) & 0xFFF) / 4, v, offset >= kRssExec);
     } else unknown("write", offset, v);
     return true;
@@ -598,7 +598,7 @@ void Impact::user_write(u32 offset, u32 value) {
 // in whole words. A pixel data header (bit 31 set) announces a byte count
 // (19:0) starting at a byte offset (24:22) into its first word; the data
 // follows as whole doublewords and belongs to the command before it.
-SG_NOINLINE void Impact::fifo_push(FifoPort& port, u32 word) {
+VB_NOINLINE void Impact::fifo_push(FifoPort& port, u32 word) {
     if (ctx_words_) {  // a context switch's incoming image
         ctx_image_[kContextImageWords - ctx_words_] = word;
         if (--ctx_words_ == 0) load_context();
@@ -712,11 +712,11 @@ bool Impact::defer(const FifoPort& port, u32 cmd, const u32* data, unsigned word
 }
 
 void Impact::run_command(FifoPort& port, u32 cmd, const u32* data, unsigned words, unsigned bytes) {
-    SG_LOG(Trace, "impact", "cmd %04x [%u] %08x %08x", cmd, words, words ? data[0] : 0, words > 1 ? data[1] : 0);
+    VB_LOG(Trace, "impact", "cmd %04x [%u] %08x %08x", cmd, words, words ? data[0] : 0, words > 1 ? data[1] : 0);
     port.last_token = cmd;
     port.last_words = words;
     if (!direct_ && &port != &ge_port_ && defer(port, cmd, data, words, bytes)) return;
-    if (SG_LIKELY(cmd < 0x200)) {
+    if (VB_LIKELY(cmd < 0x200)) {
         ge_command(port, cmd, data, words, bytes);
         return;
     }
@@ -2325,4 +2325,4 @@ u32 Impact::cursor_shape() const {
     return hash;
 }
 
-}  // namespace sg::ip22
+}  // namespace vb::ip22

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "machine/ip22/impact_gpu.h"
 
-#ifdef SG_HAVE_VULKAN
+#ifdef VB_HAVE_VULKAN
 #include <cstring>
 
 #include "core/vulkan_card.h"
 
-namespace sg::ip22 {
+namespace vb::ip22 {
 
 namespace {
 
@@ -259,11 +259,11 @@ void ImpactGpu::cleared() {
     }
 }
 
-}  // namespace sg::ip22
+}  // namespace vb::ip22
 
 #else
 
-namespace sg::ip22 {
+namespace vb::ip22 {
 
 struct ImpactGpu::Card {};
 ImpactGpu::ImpactGpu(const Memory& memory) : memory_(memory) {}
@@ -282,6 +282,6 @@ void ImpactGpu::copy_back(const std::vector<unsigned>&, const std::vector<unsign
 void ImpactGpu::restart() {}
 void ImpactGpu::cleared() {}
 
-}  // namespace sg::ip22
+}  // namespace vb::ip22
 
 #endif

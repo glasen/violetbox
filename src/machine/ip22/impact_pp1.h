@@ -8,7 +8,7 @@
 
 #include "core/types.h"
 
-namespace sg::ip22::pp1 {
+namespace vb::ip22::pp1 {
 
 constexpr u64 kWord36 = (u64{1} << 36) - 1;
 
@@ -64,4 +64,4 @@ inline u64 format(unsigned type, bool dither, bool size36, int fx, int fy, u32 c
     }
 }
 
-}  // namespace sg::ip22::pp1
+}  // namespace vb::ip22::pp1

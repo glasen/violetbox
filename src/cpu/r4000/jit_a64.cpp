@@ -19,11 +19,11 @@
 #include "jit/a64_emitter.h"
 #include "jit/exec_buffer.h"
 
-namespace sg::mips {
+namespace vb::mips {
 
 namespace {
 
-using namespace sg::jit::a64;
+using namespace vb::jit::a64;
 using Site = Emitter::Site;
 
 // Callee-saved registers live across the whole function.
@@ -2009,6 +2009,6 @@ bool R4000::jit_compile(Block& b) {
     return true;
 }
 
-}  // namespace sg::mips
+}  // namespace vb::mips
 
 #endif

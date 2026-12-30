@@ -31,11 +31,11 @@
 #include "jit/exec_buffer.h"
 #include "jit/x64_emitter.h"
 
-namespace sg::mips {
+namespace vb::mips {
 
 namespace {
 
-using namespace sg::jit::x64;
+using namespace vb::jit::x64;
 
 // Registers live across the whole function (callee-saved). The mode at
 // entry is kept at [rsp].
@@ -3252,13 +3252,13 @@ bool R4000::jit_compile(Block& b) {
     return true;
 }
 
-}  // namespace sg::mips
+}  // namespace vb::mips
 
 #elif !defined(__aarch64__)  // no back end for this host (AArch64: jit_a64.cpp)
 
-namespace sg::mips {
+namespace vb::mips {
 bool R4000::jit_compile_supported() { return false; }
 bool R4000::jit_compile(Block&) { return false; }
-}  // namespace sg::mips
+}  // namespace vb::mips
 
 #endif

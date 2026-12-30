@@ -19,7 +19,7 @@
 #include "machine/ip19/venice_raster.h"
 #include "mem/bus.h"
 
-namespace sg::ip19 {
+namespace vb::ip19 {
 
 // The display board's sequencer, into which the driver loads a video format: kinds of line, with the places where signals
 // begin and end (in units of five pixels), and how many lines of which kind make a picture.
@@ -130,4 +130,4 @@ private:
     mutable CommandQueue queue_;  // (the last: its thread ends first)
 };
 
-}  // namespace sg::ip19
+}  // namespace vb::ip19

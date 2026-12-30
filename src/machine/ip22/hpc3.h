@@ -24,11 +24,11 @@
 #include "machine/ip22/ioc2.h"
 #include "mem/bus.h"
 
-namespace sg::net {
+namespace vb::net {
 class NetBackend;
 }
 
-namespace sg::ip22 {
+namespace vb::ip22 {
 
 class Hpc3 final : public Device {
 public:
@@ -173,4 +173,4 @@ private:
     std::unordered_map<u32, u32> written_;  // last word written by sub-word writes, per register
 };
 
-}  // namespace sg::ip22
+}  // namespace vb::ip22

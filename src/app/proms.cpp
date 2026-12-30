@@ -12,7 +12,7 @@
 
 #include "machine/ip19/roms.h"
 
-namespace sg::app {
+namespace vb::app {
 
 namespace {
 
@@ -262,4 +262,4 @@ bool select_prom(const Settings& s, PromImage& out, std::string& error) {
     return false;
 }
 
-}  // namespace sg::app
+}  // namespace vb::app

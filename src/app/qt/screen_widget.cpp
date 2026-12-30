@@ -9,7 +9,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace sg::app {
+namespace vb::app {
 
 namespace {
 
@@ -228,4 +228,4 @@ void ScreenWidget::focusOutEvent(QFocusEvent* event) {
     QOpenGLWidget::focusOutEvent(event);
 }
 
-}  // namespace sg::app
+}  // namespace vb::app

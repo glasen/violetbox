@@ -42,8 +42,8 @@ void on_stop_signal(int) { g_interrupted = 1; }
 void on_disc_signal(int) { g_next_disc = 1; }
 #endif
 
-void dump_state(sg::mips::R4000& cpu) {
-    using namespace sg::mips;
+void dump_state(vb::mips::R4000& cpu) {
+    using namespace vb::mips;
     std::fprintf(stderr, "pc=%016llx  cycles=%llu\n", static_cast<unsigned long long>(cpu.pc),
                  static_cast<unsigned long long>(cpu.cycles()));
     for (unsigned i = 0; i < 32; ++i) {
@@ -91,13 +91,13 @@ private:
 // blocked reading stdin would also hold up the C library's cleanup at exit).
 class TerminalInput {
 public:
-    explicit TerminalInput(sg::Machine& machine)
+    explicit TerminalInput(vb::Machine& machine)
         : thread_([this, &machine] {
 #if !defined(_WIN32)
               while (!stop_.load(std::memory_order_relaxed)) {
                   pollfd p{STDIN_FILENO, POLLIN, 0};
                   if (poll(&p, 1, 100) <= 0) continue;
-                  sg::u8 buf[256];
+                  vb::u8 buf[256];
                   const ssize_t n = read(STDIN_FILENO, buf, sizeof buf);
                   if (n <= 0) break;  // end of input
                   for (ssize_t i = 0; i < n; ++i) {
@@ -108,8 +108,8 @@ public:
 #else
               int c;
               while ((c = std::getchar()) != EOF) {  // detached: must not touch *this
-                  machine.serial_input(0, static_cast<sg::u8>(c));
-                  machine.serial_input(1, static_cast<sg::u8>(c));
+                  machine.serial_input(0, static_cast<vb::u8>(c));
+                  machine.serial_input(1, static_cast<vb::u8>(c));
               }
 #endif
           }) {
@@ -132,20 +132,20 @@ private:
 
 
 // Runs in 1 ms slices of guest time. Both serial ports use the terminal.
-void run_headless(sg::app::Session& session, unsigned long long max_cycles) {
+void run_headless(vb::app::Session& session, unsigned long long max_cycles) {
     auto* machine = session.machine();
     auto& cpu = machine->cpu();
-    const sg::u64 slice = static_cast<sg::u64>(machine->cycles_per_second() / 1000);
-    const sg::u64 start = cpu.cycles();
+    const vb::u64 slice = static_cast<vb::u64>(machine->cycles_per_second() / 1000);
+    const vb::u64 start = cpu.cycles();
     auto next_periodic = std::chrono::steady_clock::now() + std::chrono::seconds(1);
     while (!g_interrupted && !machine->powered_off()) {
-        const sg::u64 done = cpu.cycles() - start;
+        const vb::u64 done = cpu.cycles() - start;
         if (done >= max_cycles) break;
         if (g_next_disc) {
             g_next_disc = 0;
             machine->request_next_disc();
         }
-        session.run(std::min<sg::u64>(slice, max_cycles - done));
+        session.run(std::min<vb::u64>(slice, max_cycles - done));
         if (const auto now = std::chrono::steady_clock::now(); now >= next_periodic) {
             next_periodic = now + std::chrono::seconds(1);
             session.periodic();
@@ -156,16 +156,16 @@ void run_headless(sg::app::Session& session, unsigned long long max_cycles) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    sg::log::set_level(sg::log::Level::Warn);
+    vb::log::set_level(vb::log::Level::Warn);
 #if defined(SIGPIPE)
     // A write to a connection the far end has closed (a forwarded port's
     // client going away) is an error to handle, not the end of the machine.
     std::signal(SIGPIPE, SIG_IGN);
 #endif
 
-    sg::app::Options options;
+    vb::app::Options options;
     std::string error;
-    if (!sg::app::parse_options({argv + 1, argv + argc}, options, error)) {
+    if (!vb::app::parse_options({argv + 1, argv + argc}, options, error)) {
         std::fprintf(stderr, "error: %s\n", error.c_str());
         return 2;
     }
@@ -173,21 +173,21 @@ int main(int argc, char** argv) {
         std::fputs(options.print.c_str(), stdout);
         return 0;
     }
-    const sg::app::Settings& settings = options.settings;
+    const vb::app::Settings& settings = options.settings;
     // A machine described here needs its PROM: say so before anything starts.
-    if (sg::app::PromImage prom;
-        options.machine_given && settings.load_elf.empty() && !sg::app::select_prom(settings, prom, error)) {
+    if (vb::app::PromImage prom;
+        options.machine_given && settings.load_elf.empty() && !vb::app::select_prom(settings, prom, error)) {
         std::fprintf(stderr, "error: %s\n", error.c_str());
         return 2;
     }
-    sg::app::apply_log_level(settings.log);
+    vb::app::apply_log_level(settings.log);
 
     // The window runs in the background, leaving the terminal free, unless
     // its messages were asked for (--log).
     std::string log_file;
     if (!options.headless && !options.foreground) {
-        log_file = sg::app::user_log_file();
-        if (sg::app::detach_from_terminal(argc, argv, log_file) == sg::app::Detach::Parent) return 0;
+        log_file = vb::app::user_log_file();
+        if (vb::app::detach_from_terminal(argc, argv, log_file) == vb::app::Detach::Parent) return 0;
     }
 
     std::signal(SIGINT, on_stop_signal);
@@ -197,18 +197,18 @@ int main(int argc, char** argv) {
 #endif
 
     if (!options.headless) {
-        sg::app::WindowOptions window;
+        vb::app::WindowOptions window;
         window.settings_file = options.settings_file;
         window.power_on = options.machine_given;  // started with a machine described: power it on
         window.screenshot = options.screenshot;
         window.log_file = log_file;
-        const int rc = sg::app::run_window(settings, window, g_interrupted, g_next_disc);
+        const int rc = vb::app::run_window(settings, window, g_interrupted, g_next_disc);
         if (rc >= 0) return rc;
         std::fprintf(stderr, "note: no window could be opened; using the serial console\n");
     }
 
-    sg::app::Session session(settings);
-    session.set_serial_output([](unsigned, sg::u8 byte) {
+    vb::app::Session session(settings);
+    session.set_serial_output([](unsigned, vb::u8 byte) {
         std::fputc(byte, stdout);
         std::fflush(stdout);
     });
@@ -221,14 +221,14 @@ int main(int argc, char** argv) {
         RawTerminal terminal;
         TerminalInput input(machine);
         const bool sound = (settings.audio || settings.audio_in) && options.max_cycles == ~0ull;
-        const auto audio = sound ? sg::app::start_audio(machine, {settings.audio, settings.audio_in}) : nullptr;
+        const auto audio = sound ? vb::app::start_audio(machine, {settings.audio, settings.audio_in}) : nullptr;
         if (options.trace) {
             auto& cpu = machine.cpu();
             for (unsigned long long n = 0; n < options.max_cycles && !g_interrupted && !machine.powered_off(); ++n) {
-                sg::u32 inst = 0;
+                vb::u32 inst = 0;
                 const bool ok = cpu.debug_read32(cpu.pc, inst);
                 std::fprintf(stderr, "%016llx: %s\n", static_cast<unsigned long long>(cpu.pc),
-                             ok ? sg::mips::disassemble(inst, cpu.pc).c_str() : "<unreadable>");
+                             ok ? vb::mips::disassemble(inst, cpu.pc).c_str() : "<unreadable>");
                 machine.run(1);
             }
         } else {

@@ -2,7 +2,7 @@
 // The eight directions of a line, as the graphics boards and the X server number them.
 #pragma once
 
-namespace sg::ip22 {
+namespace vb::ip22 {
 
 // Counter-clockwise from the right, y going down: 0 right and a little up, 1 up and a little right, ...
 // 7 right and a little down. Where a line passes halfway between two pixels, one bit for each says which it takes.
@@ -11,4 +11,4 @@ constexpr unsigned line_direction(bool left, bool up, bool flat) {
     return up ? mirrored : 7 - mirrored;
 }
 
-}  // namespace sg::ip22
+}  // namespace vb::ip22

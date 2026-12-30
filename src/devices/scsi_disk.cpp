@@ -9,7 +9,7 @@
 
 #include "core/log.h"
 
-namespace sg {
+namespace vb {
 
 namespace {
 
@@ -328,7 +328,7 @@ ScsiTarget::Result ScsiDisk::command(const u8* cdb, unsigned length) {
             return r;
         }
         default:
-            SG_LOG(Debug, "scsi", "unsupported command %02x", op);
+            VB_LOG(Debug, "scsi", "unsupported command %02x", op);
             return check_condition(kSenseIllegalRequest, kAscInvalidOpcode);
     }
     return r;
@@ -367,4 +367,4 @@ u8 ScsiDisk::finish_data_out(const u8* cdb, const std::vector<u8>& data) {
     return kGood;
 }
 
-}  // namespace sg
+}  // namespace vb

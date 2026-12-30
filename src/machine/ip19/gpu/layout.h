@@ -2,11 +2,11 @@
 // What the drawing on the host's graphics card is told, in the layout that
 // both the C++ side and the shaders use: members of four bytes only. Pixels
 // count from the screen's upper left.
-#ifndef SG_VENICE_GPU_LAYOUT_H
-#define SG_VENICE_GPU_LAYOUT_H
+#ifndef VB_VENICE_GPU_LAYOUT_H
+#define VB_VENICE_GPU_LAYOUT_H
 #ifdef __cplusplus
 #include "core/types.h"
-namespace sg::ip19::gpu {
+namespace vb::ip19::gpu {
 using uint = u32;
 #endif
 
@@ -79,6 +79,6 @@ struct Item {
 };
 
 #ifdef __cplusplus
-}  // namespace sg::ip19::gpu
+}  // namespace vb::ip19::gpu
 #endif
 #endif

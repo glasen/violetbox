@@ -4,7 +4,7 @@
 
 #include "core/types.h"
 
-namespace sg::ip22 {
+namespace vb::ip22 {
 
 // Write masks name planes, in which green, red and blue take turns, the top bits first: of a 24-bit pixel plane 0 is green's
 // bit 7, plane 1 red's, plane 2 blue's, plane 3 green's bit 6. This makes a mask of pixel bits of one, red lowest, for pixels
@@ -33,4 +33,4 @@ static_assert(pixel_bits_of_planes(0x9246DB, 8, 8, 8) == 0x0FF0F0 && pixel_bits_
 static_assert(pixel_bits_of_planes(0x000410, 4, 4, 4) == 0x005 && pixel_bits_of_planes(0x492000, 4, 4, 4) == 0x00F000);
 static_assert(pixel_bits_of_planes(0x000082, 3, 3, 2) == 0x05 && pixel_bits_of_planes(0x000090, 1, 2, 1) == 0x60);
 
-}  // namespace sg::ip22
+}  // namespace vb::ip22

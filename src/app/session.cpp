@@ -14,7 +14,7 @@
 #include "net/slirp_backend.h"
 #include "net/tap_backend.h"
 
-namespace sg::app {
+namespace vb::app {
 
 bool create_blank_image(const std::string& path, u64 bytes, std::string& error) {
     std::error_code ec;
@@ -95,12 +95,12 @@ bool Session::power_on(std::string& error) {
             }
             machine = std::make_unique<ip19::Machine>(config);
         }
-        if (!prom.path.empty()) SG_LOG(Info, "session", "boot PROM: %s (%s)", prom.path.c_str(), prom.version.c_str());
+        if (!prom.path.empty()) VB_LOG(Info, "session", "boot PROM: %s (%s)", prom.path.c_str(), prom.version.c_str());
         machine->set_network(network.get());
         if (!s.nvram.empty()) {
             std::vector<u8> image(machine->nvram_size());
             if (load_file(s.nvram, image)) machine->load_nvram_image(image);
-            else SG_LOG(Warn, "session", "%s not found, starting with empty NVRAM", s.nvram.c_str());
+            else VB_LOG(Warn, "session", "%s not found, starting with empty NVRAM", s.nvram.c_str());
         }
         machine->set_serial_output(serial_out_);
         machine->reset();
@@ -129,7 +129,7 @@ bool Session::power_on(std::string& error) {
         return false;
     }
     share_error_.clear();
-    if (!share(share_error_)) SG_LOG(Warn, "session", "%s", share_error_.c_str());
+    if (!share(share_error_)) VB_LOG(Warn, "session", "%s", share_error_.c_str());
     if (on_hook_) on_hook_(*machine_);
     return true;
 }
@@ -202,13 +202,13 @@ void Session::save_nvram() {
         const std::vector<u8> mem = machine_->nvram_image();
         f.write(reinterpret_cast<const char*>(mem.data()), static_cast<std::streamsize>(mem.size()));
         if (!f) {
-            SG_LOG(Warn, "session", "cannot write %s", tmp.c_str());
+            VB_LOG(Warn, "session", "cannot write %s", tmp.c_str());
             return;
         }
     }
     std::error_code ec;
     std::filesystem::rename(tmp, path, ec);
-    if (ec) SG_LOG(Warn, "session", "cannot replace %s: %s", path.c_str(), ec.message().c_str());
+    if (ec) VB_LOG(Warn, "session", "cannot replace %s: %s", path.c_str(), ec.message().c_str());
 }
 
 bool Session::save_screenshot(const std::string& path) {
@@ -224,4 +224,4 @@ bool Session::save_screenshot(const std::string& path) {
     return static_cast<bool>(f);
 }
 
-}  // namespace sg::app
+}  // namespace vb::app

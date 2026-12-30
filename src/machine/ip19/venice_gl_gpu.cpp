@@ -9,7 +9,7 @@
 #include "core/log.h"
 #include "machine/ip19/venice_gl.h"
 
-namespace sg::ip19 {
+namespace vb::ip19 {
 
 static constexpr u32 kDepthBit = 1u << VeniceGpu::kDepths, kStencilBit = 1u << VeniceGpu::kStencils;
 
@@ -41,7 +41,7 @@ void VenicePlanes::show() const {
 VeniceGpu* VeniceGl::card() {
     if (everywhere_) return nullptr;  // (rare, and seldom much)
     if (planes_->gpu && planes_->gpu->failed()) {
-        SG_LOG(Error, "venice", "the graphics card (%s) stopped answering: drawing on the processor from here on", planes_->gpu->device().c_str());
+        VB_LOG(Error, "venice", "the graphics card (%s) stopped answering: drawing on the processor from here on", planes_->gpu->device().c_str());
         planes_->gpu.reset();
     }
     return planes_->gpu.get();
@@ -218,4 +218,4 @@ void VeniceGl::span_flush() {
     span_.clear();
 }
 
-}  // namespace sg::ip19
+}  // namespace vb::ip19

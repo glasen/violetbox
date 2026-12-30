@@ -3,7 +3,7 @@
 
 #if defined(_WIN32)
 
-namespace sg::net {
+namespace vb::net {
 struct NfsServer::State {};
 bool nfs_available() { return false; }
 NfsServer::NfsServer(Deliver) {}
@@ -15,7 +15,7 @@ bool NfsServer::share(const std::string& folder, bool, std::string& error) {
 }
 bool NfsServer::frame(const u8*, std::size_t) { return false; }
 std::vector<u8> NfsServer::call(u16, const std::vector<u8>&) { return {}; }
-}  // namespace sg::net
+}  // namespace vb::net
 
 #else
 
@@ -41,7 +41,7 @@ std::vector<u8> NfsServer::call(u16, const std::vector<u8>&) { return {}; }
 
 #include "core/log.h"
 
-namespace sg::net {
+namespace vb::net {
 
 namespace {
 
@@ -335,7 +335,7 @@ struct NfsServer::State {
             if (::fchmodat(p.dir.fd, p.name.c_str(), mode | 0600, 0) == 0) {
                 f = Fd(::openat(p.dir.fd, p.name.c_str(), flags));
                 const int e = errno;
-                if (::fchmodat(p.dir.fd, p.name.c_str(), mode, 0) != 0) SG_LOG(Warn, "share", "%s: its mode could not be put back", p.name.c_str());
+                if (::fchmodat(p.dir.fd, p.name.c_str(), mode, 0) != 0) VB_LOG(Warn, "share", "%s: its mode could not be put back", p.name.c_str());
                 errno = e;
             } else {
                 errno = EACCES;
@@ -910,7 +910,7 @@ struct NfsServer::State {
             case 1: {                     // MNT
                 std::string path = in.text(1024);
                 if (!in.ok) return false;
-                SG_LOG(Info, "share", "mount of \"%s\", version %u", path.c_str(), version);
+                VB_LOG(Info, "share", "mount of \"%s\", version %u", path.c_str(), version);
                 if (version != 3) {  // a handle for version 2 of NFS, which is not spoken here
                     o.word(kAcces);
                     return true;
@@ -1011,7 +1011,7 @@ struct NfsServer::State {
         o.word(good ? 0 : known ? 4 : 3);  // success, arguments that make no sense, no such procedure
         if (good) o.b.insert(o.b.end(), result.b.begin(), result.b.end());
         if (here == kNfs && good && result.b.size() >= 4)
-            SG_LOG(Debug, "share", "NFS procedure %u: %u", procedure, get32(result.b.data()));
+            VB_LOG(Debug, "share", "NFS procedure %u: %u", procedure, get32(result.b.data()));
         if (once) {
             answered.push_back({from, request, o.b});
             if (answered.size() > 64) answered.pop_front();
@@ -1171,7 +1171,7 @@ bool NfsServer::share(const std::string& folder, bool read_only, std::string& er
             error = "cannot share the folder " + folder + ": " + std::strerror(errno);
             return false;
         }
-        SG_LOG(Info, "share", "%s is 10.0.2.2:%s for the guest%s", folder.c_str(), kExport, read_only ? " (read-only)" : "");
+        VB_LOG(Info, "share", "%s is 10.0.2.2:%s for the guest%s", folder.c_str(), kExport, read_only ? " (read-only)" : "");
     }
     std::lock_guard<std::mutex> lock(s_->serve);
     s_->root = std::move(root);
@@ -1184,6 +1184,6 @@ bool NfsServer::frame(const u8* data, std::size_t length) { return s_->frame(dat
 
 std::vector<u8> NfsServer::call(u16 port, const std::vector<u8>& request) { return s_->call(port, request, 0); }
 
-}  // namespace sg::net
+}  // namespace vb::net
 
 #endif

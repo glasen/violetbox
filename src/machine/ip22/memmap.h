@@ -6,7 +6,7 @@
 
 #include "core/types.h"
 
-namespace sg::ip22 {
+namespace vb::ip22 {
 
 constexpr u32 kLowMemAlias = 0x00000000;      // first 512 KiB of bank 0 aliased here
 constexpr u32 kLowMemAliasSize = 0x00080000;
@@ -49,4 +49,4 @@ constexpr u32 kEisaIo = 0x00080000;
 constexpr u32 kEisaIoSize = 0x00020000;
 constexpr u64 kR4600ScControlSize = 0x80000000;
 
-}  // namespace sg::ip22
+}  // namespace vb::ip22

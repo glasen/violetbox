@@ -8,7 +8,7 @@
 #include "machine/ip19/venice_color.h"
 #include "machine/ip19/venice_gl.h"
 
-namespace sg::ip19 {
+namespace vb::ip19 {
 
 namespace {
 
@@ -370,4 +370,4 @@ bool VeniceGl::mode_command(u32 cmd, std::span<const u32> w) {
     }
 }
 
-}  // namespace sg::ip19
+}  // namespace vb::ip19

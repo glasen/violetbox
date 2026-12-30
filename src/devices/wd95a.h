@@ -22,7 +22,7 @@
 #include "core/types.h"
 #include "devices/scsi_disk.h"
 
-namespace sg {
+namespace vb {
 
 class Wd95a {
 public:
@@ -109,4 +109,4 @@ private:
     std::size_t data_at_ = 0;
 };
 
-}  // namespace sg
+}  // namespace vb

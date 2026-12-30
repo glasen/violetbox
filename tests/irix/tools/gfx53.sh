@@ -19,7 +19,7 @@ while True: c, _ = s.accept(); c.sendall(d); time.sleep(1); c.close()" $P "$SCRI
   x=(--expect 'onyx login: ' --send 'root\r' --expect '(vt100) ' --send '\r' --expect '# '
      --send "sleep 3 | telnet 10.0.2.2 $P | tr -d '\\015' | sed '1,/^Escape/d' > /tmp/s; sh /tmp/s\\r")
 fi
-timeout ${LIMIT:-170} "${SGBIN:-$repo/build/sg_ip19}" ${EXTRA:-} ${ROMS:+--roms "$ROMS" --io4-prom "${PROM:-4.21}"} --nvram "$R/gfx.nv" --disk "$R/gfx.img" ${DISKS:-} \
+timeout ${LIMIT:-170} "${VB_IP19:-$repo/build/vb_ip19}" ${EXTRA:-} ${ROMS:+--roms "$ROMS" --io4-prom "${PROM:-4.21}"} --nvram "$R/gfx.nv" --disk "$R/gfx.img" ${DISKS:-} \
   --graphics re2${GPU:+,gpu} --net user ${TRACE:+--debug trace} --seconds "$((${T[-1]%.*} + 1))" "${x[@]}" "${a[@]}" > "$R/gfx.out" 2> "$R/gfx.err"; echo "exit $?"; tr -d '\r' < "$R/gfx.out" | sed -n '/ 1#/,$p' > "$R/script.out"
 python3 - "$R" "${T[@]}" <<'P'
 import sys

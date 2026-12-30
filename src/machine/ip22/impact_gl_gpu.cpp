@@ -9,7 +9,7 @@
 #include "core/log.h"
 #include "machine/ip22/impact.h"
 
-namespace sg::ip22 {
+namespace vb::ip22 {
 
 namespace {
 
@@ -103,7 +103,7 @@ void Impact::own_pixels() {
 
 ImpactGpu* Impact::gpu() {
     if (gpu_ && gpu_->failed()) {
-        SG_LOG(Error, "impact", "the graphics card (%s) stopped answering: drawing on the processor from here on", gpu_->device().c_str());
+        VB_LOG(Error, "impact", "the graphics card (%s) stopped answering: drawing on the processor from here on", gpu_->device().c_str());
         own_pixels();
         gpu_.reset();
     }
@@ -310,4 +310,4 @@ void Impact::host_area(const StorePlan& plan, int x0, int x1, int y0, int y1) {
     }
 }
 
-}  // namespace sg::ip22
+}  // namespace vb::ip22

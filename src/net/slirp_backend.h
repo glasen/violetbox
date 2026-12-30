@@ -12,7 +12,7 @@
 
 #include "net/net_backend.h"
 
-namespace sg::net {
+namespace vb::net {
 
 struct PortForward {
     bool udp = false;
@@ -28,4 +28,4 @@ bool slirp_available();
 std::unique_ptr<NetBackend> make_slirp_backend(const std::vector<PortForward>& forwards, const std::string& install_folder,
                                                std::string& error);
 
-}  // namespace sg::net
+}  // namespace vb::net

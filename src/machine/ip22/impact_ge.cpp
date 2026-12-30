@@ -13,7 +13,7 @@
 #include <functional>
 #include <utility>
 
-namespace sg::ip22 {
+namespace vb::ip22 {
 
 namespace {
 
@@ -2790,4 +2790,4 @@ void ImpactGe::clear_zst(bool depth) {
     }
 }
 
-}  // namespace sg::ip22
+}  // namespace vb::ip22

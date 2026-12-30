@@ -32,7 +32,7 @@
 #include "firmware/volume.h"
 #include "mem/bus.h"
 
-namespace sg::firmware {
+namespace vb::firmware {
 
 class Arcs {
 public:
@@ -255,4 +255,4 @@ private:
     std::vector<Component> components_;
 };
 
-}  // namespace sg::firmware
+}  // namespace vb::firmware

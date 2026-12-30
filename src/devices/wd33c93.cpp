@@ -7,7 +7,7 @@
 
 #include "core/log.h"
 
-namespace sg {
+namespace vb {
 
 namespace {
 
@@ -150,7 +150,7 @@ void Wd33c93::issue_command(const u8* cdb, unsigned length) {
     std::copy(cdb, cdb + std::min<unsigned>(length, sizeof cdb_), cdb_);
     if (lun_) cdb_[1] = static_cast<u8>((cdb_[1] & 0x1F) | (lun_ << 5));
     ScsiTarget::Result r = target_->command(cdb_, length);
-    SG_LOG(Debug, "wd33c93", "cdb %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x: count %u, in %zu, out %u, status %02x",
+    VB_LOG(Debug, "wd33c93", "cdb %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x: count %u, in %zu, out %u, status %02x",
            cdb_[0], cdb_[1], cdb_[2], cdb_[3], cdb_[4], cdb_[5], cdb_[6], cdb_[7], cdb_[8], cdb_[9], transfer_count(),
            r.data_in.size(), r.data_out_length, r.status);
     target_status_ = r.status;
@@ -327,7 +327,7 @@ void Wd33c93::polled_data_done() {
 // stops when the target requests another phase. Only the data phases use
 // DMA; everything else goes through the data register.
 void Wd33c93::transfer_info() {
-    SG_LOG(Debug, "wd33c93", "transfer info: bus phase %u, count %u", bus_phase_, transfer_count());
+    VB_LOG(Debug, "wd33c93", "transfer info: bus phase %u, count %u", bus_phase_, transfer_count());
     pio_.clear();
     pio_pos_ = 0;
     aux_status_ |= kAuxBusy;
@@ -362,7 +362,7 @@ void Wd33c93::pio_consumed() {
 void Wd33c93::end_pio_out() {
     aux_status_ &= static_cast<u8>(~kAuxDbr);
     if (bus_phase_ == kBusMessageOut) {
-        for (u8 b : pio_) SG_LOG(Debug, "wd33c93", "message out %02x", b);
+        for (u8 b : pio_) VB_LOG(Debug, "wd33c93", "message out %02x", b);
         if (!receive_messages(pio_)) {
             release_bus();
             finish_in(kStatusDisconnect, 0.01);
@@ -435,7 +435,7 @@ void Wd33c93::negate_ack() {
 // register's frequency select (20 MHz on the Indy); 0 never times out. At
 // most a millisecond with quick selection timeouts.
 void Wd33c93::selection_timeout() {
-    SG_LOG(Debug, "wd33c93", "select target %u: no device", regs_[kDestinationId] & 7);
+    VB_LOG(Debug, "wd33c93", "select target %u: no device", regs_[kDestinationId] & 7);
     regs_[kCommandPhase] = 0;
     if (!regs_[kTimeout]) {
         aux_status_ |= kAuxBusy;  // selecting for ever
@@ -493,14 +493,14 @@ u8 Wd33c93::read_data() {
             break;
         default: v = regs_[reg]; break;
     }
-    SG_LOG(Trace, "wd33c93", "read %02x = %02x", reg, v);
+    VB_LOG(Trace, "wd33c93", "read %02x = %02x", reg, v);
     advance_address();
     return v;
 }
 
 void Wd33c93::write_data(u8 value) {
     const unsigned reg = address_;
-    SG_LOG(Trace, "wd33c93", "write %02x = %02x", reg, value);
+    VB_LOG(Trace, "wd33c93", "write %02x = %02x", reg, value);
     switch (reg) {
         case kCommand:
             regs_[kCommand] = value;
@@ -540,7 +540,7 @@ void Wd33c93::command(u8 cmd) {
     }
     aux_status_ &= static_cast<u8>(~kAuxLci);
     single_byte_ = (cmd & 0x80) != 0;  // SBT
-    SG_LOG(Debug, "wd33c93", "command %02x (dest %u, phase %02x)", cmd, regs_[kDestinationId] & 7, regs_[kCommandPhase]);
+    VB_LOG(Debug, "wd33c93", "command %02x (dest %u, phase %02x)", cmd, regs_[kDestinationId] & 7, regs_[kCommandPhase]);
     ScsiTarget* const dest = targets_[regs_[kDestinationId] & 7];
     switch (code) {
         case kCmdReset: {
@@ -613,7 +613,7 @@ void Wd33c93::command(u8 cmd) {
         default:
             if (level1) return;
             // Target-role and other commands the initiator cannot run here.
-            SG_LOG(Debug, "wd33c93", "command %02x invalid", cmd);
+            VB_LOG(Debug, "wd33c93", "command %02x invalid", cmd);
             finish_in(kStatusInvalidCommand, 0.01);
             return;
     }
@@ -621,9 +621,9 @@ void Wd33c93::command(u8 cmd) {
 
 void Wd33c93::complete(u8 status) {
     regs_[kScsiStatus] = status;
-    SG_LOG(Debug, "wd33c93", "interrupt %02x (phase %02x, count %u)", status, regs_[kCommandPhase], transfer_count());
+    VB_LOG(Debug, "wd33c93", "interrupt %02x (phase %02x, count %u)", status, regs_[kCommandPhase], transfer_count());
     aux_status_ = static_cast<u8>((aux_status_ & ~(kAuxBusy | kAuxCip)) | kAuxInt);
     if (irq_cb_) irq_cb_(true);
 }
 
-}  // namespace sg
+}  // namespace vb

@@ -36,7 +36,7 @@
 
 #include "core/types.h"
 
-namespace sg {
+namespace vb {
 
 class Pacer {
 public:
@@ -102,4 +102,4 @@ private:
     double cpi_ = 1.0;
 };
 
-}  // namespace sg
+}  // namespace vb

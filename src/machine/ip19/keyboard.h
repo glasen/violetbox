@@ -9,7 +9,7 @@
 #include "core/scheduler.h"
 #include "core/types.h"
 
-namespace sg::ip19 {
+namespace vb::ip19 {
 
 class Keyboard {
 public:
@@ -44,4 +44,4 @@ private:
     Timer key_timer_, mouse_timer_;
 };
 
-}  // namespace sg::ip19
+}  // namespace vb::ip19

@@ -15,7 +15,7 @@
 #include "app/qt/terminal_window_qt.h"
 #include "app/qt/window.h"
 
-namespace sg::app {
+namespace vb::app {
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -75,4 +75,4 @@ private:
     QTimer note_timer_;
 };
 
-}  // namespace sg::app
+}  // namespace vb::app

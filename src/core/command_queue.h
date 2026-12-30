@@ -21,7 +21,7 @@
 #include "core/store_port.h"
 #include "core/types.h"
 
-namespace sg {
+namespace vb {
 
 class CommandQueue {
 public:
@@ -40,7 +40,7 @@ public:
     void add(unsigned words) {
         if (!threaded_) return sink_(ring_.get(), words);
         tail_.at += words;
-        if (SG_UNLIKELY(tail_.at >= tail_.end)) hand_over();
+        if (VB_UNLIKELY(tail_.at >= tail_.end)) hand_over();
     }
     void drain() {
         if (head() != finished_) settle();
@@ -91,4 +91,4 @@ private:
     std::thread thread_;
 };
 
-}  // namespace sg
+}  // namespace vb

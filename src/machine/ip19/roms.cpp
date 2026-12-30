@@ -11,7 +11,7 @@
 #include <stdexcept>
 #include <string_view>
 
-namespace sg::ip19 {
+namespace vb::ip19 {
 
 namespace {
 
@@ -112,4 +112,4 @@ Roms find_roms(const std::string& folder, const std::string& io4_version, bool g
     return roms;
 }
 
-}  // namespace sg::ip19
+}  // namespace vb::ip19

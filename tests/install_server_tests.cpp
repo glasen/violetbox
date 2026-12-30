@@ -10,7 +10,7 @@
 #include "net/install_server.h"
 #include "test.h"
 
-using namespace sg;
+using namespace vb;
 namespace fs = std::filesystem;
 
 namespace {
@@ -37,7 +37,7 @@ u32 checksum(const Frame& f) {
 }
 
 struct Client {
-    fs::path root = fs::temp_directory_path() / "sg_install_test";
+    fs::path root = fs::temp_directory_path() / "vb_install_test";
     std::string big;
     std::vector<Frame> got;
     s64 now = 1000;

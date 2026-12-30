@@ -26,7 +26,7 @@
 #include "mem/bus.h"
 #include "net/net_backend.h"
 
-namespace sg::ip19 {
+namespace vb::ip19 {
 
 class Enet {
 public:
@@ -78,4 +78,4 @@ private:
     bool armed_ = false, event_ = false, loopback_ = false;
 };
 
-}  // namespace sg::ip19
+}  // namespace vb::ip19

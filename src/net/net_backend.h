@@ -15,7 +15,7 @@
 
 #include "core/types.h"
 
-namespace sg::net {
+namespace vb::net {
 
 class NetBackend {
 public:
@@ -45,4 +45,4 @@ private:
     std::atomic<bool> pending_{false};
 };
 
-}  // namespace sg::net
+}  // namespace vb::net

@@ -13,7 +13,7 @@
 
 #include "core/log.h"
 
-namespace sg::ip19 {
+namespace vb::ip19 {
 
 namespace {
 
@@ -202,7 +202,7 @@ void Machine::reset() {
     keyboard_.emplace(scheduler_, hz_, [this](u8 b) { return to_input_port(kKeyboardChannel, b); },
                       [this](u8 b) { return to_input_port(kMouseChannel, b); });
     if (std::string error; config_.graphics && config_.graphics_gpu && !venice_->use_gpu(error))
-        SG_LOG(Warn, "venice", "drawing on the processor: %s", error.c_str());
+        VB_LOG(Warn, "venice", "drawing on the processor: %s", error.c_str());
     audio_.emplace(scheduler_, hz_, bus_);
     set_audio(audio_sink_, audio_source_);
     buttons_ = 0;
@@ -537,7 +537,7 @@ u64 Machine::run(u64 cycles) {
         if (reset_pending_) {
             // IRIX tells the PROM why. A real Onyx shows the PROM's menu after a shutdown, until somebody turns the key; that is done here.
             u8& request = nvram_[kNvramRequest];
-            SG_LOG(Info, "ip19", "system reset, request %u", request);
+            VB_LOG(Info, "ip19", "system reset, request %u", request);
             if (request >= kHalt && request <= kRestart) {
                 request = 0;  // as the PROM leaves it
                 ++nvram_changes_;
@@ -571,7 +571,7 @@ void Machine::mouse_motion(int right, int up, unsigned buttons, int /*wheel*/) {
     buttons_ = buttons;
 }
 
-sg::Machine::Activity Machine::activity() const {
+vb::Machine::Activity Machine::activity() const {
     Activity a;
     for (const auto& d : disks_) a.disk += d->activity();
     a.cdrom = cdrom() ? cdrom()->activity() : 0;
@@ -1095,4 +1095,4 @@ void Machine::epc_changed(u32 before) {
     if (raised & 8) send_interrupt(static_cast<u32>(epc_regs_[kEpcVectorClock]));
 }
 
-}  // namespace sg::ip19
+}  // namespace vb::ip19

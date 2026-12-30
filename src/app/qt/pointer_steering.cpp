@@ -7,7 +7,7 @@
 #include <cstdlib>
 
 
-namespace sg::app {
+namespace vb::app {
 
 void PointerSteering::set_target(int x, int y)
 {
@@ -137,4 +137,4 @@ PointerSteering::movement PointerSteering::frame(GuestPointer const &pointer)
     return result;
 }
 
-}  // namespace sg::app
+}  // namespace vb::app

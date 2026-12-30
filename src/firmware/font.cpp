@@ -47,7 +47,7 @@
 // org.
 #include "firmware/font.h"
 
-namespace sg::firmware {
+namespace vb::firmware {
 
 // A row of a letter is a number, its leftmost pixel in bit 9.
 const u16 kFont[95][kFontHeight] = {
@@ -148,4 +148,4 @@ const u16 kFont[95][kFontHeight] = {
     {0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x0E2, 0x11C, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000},  // ~
 };
 
-}  // namespace sg::firmware
+}  // namespace vb::firmware

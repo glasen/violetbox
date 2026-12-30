@@ -6,19 +6,19 @@
 #include "core/log.h"
 #include "test.h"
 
-// sg_tests [NAME]: all tests, or those with NAME in their names. sg_tests 2/4:
+// vb_tests [NAME]: all tests, or those with NAME in their names. vb_tests 2/4:
 // every fourth from the second on, so that four parts can run at the same time.
 int main(int argc, char** argv) {
-    sg::log::set_level(sg::log::Level::Error);
+    vb::log::set_level(vb::log::Level::Error);
     int run = 0, failed = 0;
     unsigned part = 0, parts = 0, n = 0;
     const bool split = argc > 1 && std::sscanf(argv[1], "%u/%u", &part, &parts) == 2 && parts;
-    for (const auto& c : sg::test::registry()) {
+    for (const auto& c : vb::test::registry()) {
         if (split ? n++ % parts + 1 != part : argc > 1 && std::strstr(c.name, argv[1]) == nullptr) continue;
-        const int before = sg::test::failures();
+        const int before = vb::test::failures();
         c.fn();
         ++run;
-        const bool ok = sg::test::failures() == before;
+        const bool ok = vb::test::failures() == before;
         if (!ok) ++failed;
         std::printf("[%s] %s\n", ok ? " OK " : "FAIL", c.name);
     }

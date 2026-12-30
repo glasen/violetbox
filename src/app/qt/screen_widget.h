@@ -11,7 +11,7 @@
 
 #include "app/qt/emulation.h"
 
-namespace sg::app {
+namespace vb::app {
 
 class ScreenWidget : public QOpenGLWidget, private QOpenGLFunctions {
     Q_OBJECT
@@ -59,4 +59,4 @@ private:
     std::set<SDL_Scancode> keys_down_;
 };
 
-}  // namespace sg::app
+}  // namespace vb::app

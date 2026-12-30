@@ -36,7 +36,7 @@
 
 #include "core/worker_pool.h"
 
-namespace sg::ip22 {
+namespace vb::ip22 {
 
 namespace {
 
@@ -517,4 +517,4 @@ bool Gr2::render_full(std::vector<u32>& argb, unsigned& width, unsigned& height)
     return true;
 }
 
-}  // namespace sg::ip22
+}  // namespace vb::ip22

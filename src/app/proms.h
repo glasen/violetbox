@@ -10,7 +10,7 @@
 
 #include "app/settings.h"
 
-namespace sg::app {
+namespace vb::app {
 
 struct PromImage {
     std::string path;
@@ -37,4 +37,4 @@ bool prom_fits(const PromImage& p, const Settings& s, std::string& why);
 // was looked for, if there is none.
 bool select_prom(const Settings& s, PromImage& out, std::string& error);
 
-}  // namespace sg::app
+}  // namespace vb::app

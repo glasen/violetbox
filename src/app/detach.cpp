@@ -23,12 +23,12 @@
 extern char** environ;
 #endif
 
-namespace sg::app {
+namespace vb::app {
 
 namespace {
 
 // Set in the background copy's environment, so it knows not to start another.
-constexpr const char* kMarker = "SG_DETACHED";
+constexpr const char* kMarker = "VB_DETACHED";
 
 }  // namespace
 
@@ -160,4 +160,4 @@ Detach detach_from_terminal(int argc, char** argv, const std::string& log_path) 
 
 #endif
 
-}  // namespace sg::app
+}  // namespace vb::app

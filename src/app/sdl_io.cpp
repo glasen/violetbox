@@ -12,7 +12,7 @@
 #include "machine/ip19/ip19.h"
 #include "machine/ip22/indy.h"
 
-namespace sg::app {
+namespace vb::app {
 
 namespace {
 
@@ -231,7 +231,7 @@ public:
         const SDL_AudioSpec spec{SDL_AUDIO_S16, voices_, freq_};
         stream_ = SDL_OpenAudioDeviceStream(device, &spec, feed, user);
         if (!stream_) {
-            SG_LOG(Warn, "audio", "cannot open audio %s: %s", what, SDL_GetError());
+            VB_LOG(Warn, "audio", "cannot open audio %s: %s", what, SDL_GetError());
             return nullptr;
         }
         SDL_ResumeAudioStreamDevice(stream_);
@@ -255,7 +255,7 @@ class AudioOut final : public AudioOutput {
 public:
     AudioOut(Machine& machine, AudioOptions options) : machine_(machine) {
         if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
-            SG_LOG(Warn, "audio", "no audio: %s", SDL_GetError());
+            VB_LOG(Warn, "audio", "no audio: %s", SDL_GetError());
             return;
         }
         ok_ = true;
@@ -389,4 +389,4 @@ std::unique_ptr<AudioOutput> start_audio(Machine& machine, AudioOptions options)
     return std::make_unique<AudioOut>(machine, options);
 }
 
-}  // namespace sg::app
+}  // namespace vb::app

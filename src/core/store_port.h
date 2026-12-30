@@ -8,7 +8,7 @@
 
 #include "core/types.h"
 
-namespace sg {
+namespace vb {
 
 // Where a queue's next words go. Those that reach `end` have to be handed
 // over, so they are left to the queue itself.
@@ -27,4 +27,4 @@ struct StorePort {
     std::array<u8, 512> not_queued{};  // for each doubleword: the device takes the write itself
 };
 
-}  // namespace sg
+}  // namespace vb

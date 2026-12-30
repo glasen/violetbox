@@ -4,7 +4,7 @@
 
 #include <algorithm>
 
-namespace sg {
+namespace vb {
 
 Timer::~Timer() { cancel(); }
 
@@ -46,4 +46,4 @@ void Scheduler::run_due(u64 now) {
     }
 }
 
-}  // namespace sg
+}  // namespace vb

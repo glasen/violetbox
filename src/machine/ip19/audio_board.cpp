@@ -3,7 +3,7 @@
 
 #include <utility>
 
-namespace sg::ip19 {
+namespace vb::ip19 {
 
 namespace {
 constexpr u32 kVersion = 0x0000;     // bits 11:8
@@ -67,4 +67,4 @@ void AudioBoard::write(u32 off, unsigned size, u64 v) {
     else regs_[off & ~7u] = v;
 }
 
-}  // namespace sg::ip19
+}  // namespace vb::ip19

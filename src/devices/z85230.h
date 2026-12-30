@@ -37,7 +37,7 @@
 #include "core/scheduler.h"
 #include "core/types.h"
 
-namespace sg {
+namespace vb {
 
 class Z85230 {
 public:
@@ -129,4 +129,4 @@ private:
     IrqCallback irq_cb_;
 };
 
-}  // namespace sg
+}  // namespace vb

@@ -12,7 +12,7 @@
 #include "core/log.h"
 #include "net/net_backend.h"
 
-namespace sg::ip22 {
+namespace vb::ip22 {
 
 namespace {
 
@@ -674,7 +674,7 @@ u32 Hpc3::scsi_dma(unsigned ch, const u8* src, u8* dst, u32 length) {
         }
         if (d.bc == 0 && (d.flags & kDescEox)) d.active = false;  // end of the chain
     }
-    if (moved < length) SG_LOG(Debug, "hpc3", "SCSI DMA chain ended after %u of %u bytes", moved, length);
+    if (moved < length) VB_LOG(Debug, "hpc3", "SCSI DMA chain ended after %u of %u bytes", moved, length);
     return moved;
 }
 
@@ -909,7 +909,7 @@ u32 Hpc3::read_word(u32 offset) {
         default: {
             const auto it = regs_.find(offset);
             if (it != regs_.end()) return it->second;
-            SG_LOG(Debug, "hpc3", "read of unmodelled register +%05x", offset);
+            VB_LOG(Debug, "hpc3", "read of unmodelled register +%05x", offset);
             return 0;
         }
     }
@@ -940,10 +940,10 @@ void Hpc3::write_word(u32 offset, u32 value) {
         case kIntStat1:
         case kBeStat: return;
         default:
-            SG_LOG(Debug, "hpc3", "write to unmodelled register +%05x = %08x", offset, value);
+            VB_LOG(Debug, "hpc3", "write to unmodelled register +%05x = %08x", offset, value);
             regs_[offset] = value;
             return;
     }
 }
 
-}  // namespace sg::ip22
+}  // namespace vb::ip22

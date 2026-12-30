@@ -44,7 +44,7 @@
 #include "core/log.h"
 #include "machine/ip22/gr2_engine.h"
 
-namespace sg::ip22 {
+namespace vb::ip22 {
 
 namespace {
 
@@ -382,7 +382,7 @@ std::vector<u32> Gr2Engine::context_image() const {
 void Gr2Engine::restore_context() {
     const bool ours = restoring_.size() == kImageWords && restoring_[0] == kImageMagic && restoring_[1] == sizeof(GlState);
     if (!ours) {
-        SG_LOG(Info, "gr2", "a context image of %zu words is not one of ours", restoring_.size());
+        VB_LOG(Info, "gr2", "a context image of %zu words is not one of ours", restoring_.size());
         gl_ = GlState{};
         return;
     }
@@ -1658,4 +1658,4 @@ void Gr2Engine::dma_read() {
     read_to_dma(r);
 }
 
-}  // namespace sg::ip22
+}  // namespace vb::ip22

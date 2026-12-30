@@ -14,7 +14,7 @@
 
 #include "core/log.h"
 
-namespace sg::net {
+namespace vb::net {
 
 namespace fs = std::filesystem;
 
@@ -149,7 +149,7 @@ struct InstallServer::Tcp {
                 file.seekg(static_cast<std::streamoff>(p.at));
                 file.read(buf.data(), static_cast<std::streamsize>(n));
                 if (static_cast<std::size_t>(file.gcount()) != n) {  // it shrank: end the connection, not send rubbish
-                    SG_LOG(Error, "install", "cannot read %s", p.path.c_str());
+                    VB_LOG(Error, "install", "cannot read %s", p.path.c_str());
                     pieces.clear(), close_after = true;
                     return;
                 }
@@ -334,7 +334,7 @@ void InstallServer::bootp(const u8* p, std::size_t n) {
     if (n < 236 || p[0] != 1) return;
     const std::string file = text_at(p + 108, 128);
     const std::string found = file.empty() ? "" : resolve(file);
-    SG_LOG(Info, "install", "BOOTP: \"%s\"%s", file.c_str(), file.empty() || !found.empty() ? "" : " (not in the folder)");
+    VB_LOG(Info, "install", "BOOTP: \"%s\"%s", file.c_str(), file.empty() || !found.empty() ? "" : " (not in the folder)");
     std::vector<u8> r(300);
     std::copy_n(p, 236, r.begin());
     r[0] = 2;
@@ -357,7 +357,7 @@ void InstallServer::tftp_request(const u8* p, std::size_t n, u16 from, s64 now) 
     const std::string path = resolve(name);
     std::error_code ec;
     if (path.empty() || !fs::is_regular_file(path, ec)) {
-        SG_LOG(Warn, "install", "TFTP: no file \"%s\"", name.c_str());
+        VB_LOG(Warn, "install", "TFTP: no file \"%s\"", name.c_str());
         std::vector<u8> r = {0, 5, 0, 1};
         for (const char c : std::string("File not found")) r.push_back(static_cast<u8>(c));
         r.push_back(0);
@@ -369,7 +369,7 @@ void InstallServer::tftp_request(const u8* p, std::size_t n, u16 from, s64 now) 
     if (next_tftp_port_ < 40000) next_tftp_port_ = 40000;
     Tftp t;
     t.path = path, t.size = fs::file_size(path, ec), t.client_port = from, t.block = 1;
-    SG_LOG(Info, "install", "TFTP: %s, %llu bytes", name.c_str(), static_cast<unsigned long long>(t.size));
+    VB_LOG(Info, "install", "TFTP: %s, %llu bytes", name.c_str(), static_cast<unsigned long long>(t.size));
     tftp_[port] = t;
     tftp_block(port, now);
 }
@@ -489,7 +489,7 @@ bool InstallServer::tcp(const u8* p, std::size_t n, s64 now) {
         return true;
     }
     Tcp& c = *it->second;
-    if (n || (flags & ~kAck)) SG_LOG(Debug, "install", "TCP %u->%u flags %02x, %zu bytes, urgent %u", guest_port, port, flags, n, get16(p - header + 18));
+    if (n || (flags & ~kAck)) VB_LOG(Debug, "install", "TCP %u->%u flags %02x, %zu bytes, urgent %u", guest_port, port, flags, n, get16(p - header + 18));
     if (flags & kRst) {
         c.dead = true;
         tick(now);
@@ -547,7 +547,7 @@ bool InstallServer::tcp(const u8* p, std::size_t n, s64 now) {
         // A signal for the command that runs, here always an interrupt: what
         // it has still to read from a file is not wanted. inst does this to
         // go to another place in one.
-        SG_LOG(Debug, "install", "rsh: signal %d", p[n - 1]);
+        VB_LOG(Debug, "install", "rsh: signal %d", p[n - 1]);
         c.in.clear();
         std::erase_if(c.shell->main->pieces, [](const Tcp::Piece& piece) { return !piece.path.empty(); });
     }
@@ -838,11 +838,11 @@ void InstallServer::shell_input(Shell& s, s64 now) {
     }
     if (s.err && !s.err->open) return;
     const auto execute = [&](const std::string& line) {
-        SG_LOG(Info, "install", "rsh: %s", line.c_str());
+        VB_LOG(Info, "install", "rsh: %s", line.c_str());
         Runner r;
         r.resolve = [this](const std::string& p) { return resolve(p); };
         r.last = s.status;
-        if (!r.line(line)) SG_LOG(Warn, "install", "rsh: not understood: %s", line.c_str());
+        if (!r.line(line)) VB_LOG(Warn, "install", "rsh: not understood: %s", line.c_str());
         s.status = r.last;
         for (const Out& o : r.out) {
             if (o.path.empty()) c.write(o.bytes);
@@ -862,7 +862,7 @@ void InstallServer::shell_input(Shell& s, s64 now) {
         }
         c.in.erase(0, at);
         s.stage = 2;
-        SG_LOG(Info, "install", "rsh from %s as %s: \"%s\"", field[0].c_str(), field[1].c_str(), field[2].c_str());
+        VB_LOG(Info, "install", "rsh from %s as %s: \"%s\"", field[0].c_str(), field[1].c_str(), field[2].c_str());
         c.write(std::string(1, '\0'));
         const std::vector<Word> w = words_of(field[2]);
         std::string program;
@@ -891,4 +891,4 @@ void InstallServer::shell_input(Shell& s, s64 now) {
     if (s.err) tcp_push(*s.err, now);
 }
 
-}  // namespace sg::net
+}  // namespace vb::net

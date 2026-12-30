@@ -43,7 +43,7 @@
 #include "core/types.h"
 #include "machine/ip22/gr2_raster.h"
 
-namespace sg::ip22 {
+namespace vb::ip22 {
 
 // What the command engine shares with the host.
 struct Gr2Host {
@@ -371,4 +371,4 @@ private:
     bool restore_counted_ = false;
 };
 
-}  // namespace sg::ip22
+}  // namespace vb::ip22

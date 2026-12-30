@@ -11,7 +11,7 @@
 
 #include "core/types.h"
 
-namespace sg::firmware {
+namespace vb::firmware {
 
 // Reads `size` bytes at a byte offset; false past the end or on an error.
 using ReadAt = std::function<bool(u64 offset, u8* out, std::size_t size)>;
@@ -82,4 +82,4 @@ bool find_in_archive(const File& archive, const std::string& name, File& out);
 // The file system in a partition; null if it is neither EFS nor XFS.
 std::unique_ptr<FileSystem> open_file_system(ReadAt partition);
 
-}  // namespace sg::firmware
+}  // namespace vb::firmware

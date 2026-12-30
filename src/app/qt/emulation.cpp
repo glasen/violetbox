@@ -8,7 +8,7 @@
 #include <cstring>
 
 
-namespace sg::app {
+namespace vb::app {
 
 namespace {
 
@@ -442,4 +442,4 @@ void Emulation::status_frame(bool force) {
     emit status(s);
 }
 
-}  // namespace sg::app
+}  // namespace vb::app

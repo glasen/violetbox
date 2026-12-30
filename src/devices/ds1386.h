@@ -22,7 +22,7 @@
 
 #include "core/types.h"
 
-namespace sg {
+namespace vb {
 
 class Ds1386 {
 public:
@@ -79,4 +79,4 @@ private:
     u64 nvram_changes_ = 0;
 };
 
-}  // namespace sg
+}  // namespace vb

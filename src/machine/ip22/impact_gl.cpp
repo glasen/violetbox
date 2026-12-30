@@ -22,7 +22,7 @@
 #include "machine/ip22/impact_sampler.h"
 #include "machine/ip22/smooth_line.h"
 
-namespace sg::ip22 {
+namespace vb::ip22 {
 
 namespace {
 
@@ -45,7 +45,7 @@ bool compare(u32 func, double a, double b) {
 // precision the fraction left by the conversion is exact, where adding the
 // half first would not be).
 u32 pack(const float* c) {
-#if defined(SG_IMPACT_SSE2)
+#if defined(VB_IMPACT_SSE2)
     const __m128 x = _mm_mul_ps(_mm_min_ps(_mm_max_ps(_mm_loadu_ps(c), _mm_setzero_ps()), _mm_set1_ps(1.0f)), _mm_set1_ps(255.0f));
     __m128i v = _mm_cvttps_epi32(x);
     v = _mm_sub_epi32(v, _mm_castps_si128(_mm_cmpge_ps(_mm_sub_ps(x, _mm_cvtepi32_ps(v)), _mm_set1_ps(0.5f))));
@@ -1145,4 +1145,4 @@ void Impact::clear_zst(const GeDraw& d, u32 v, u32 m) {
     });
 }
 
-}  // namespace sg::ip22
+}  // namespace vb::ip22

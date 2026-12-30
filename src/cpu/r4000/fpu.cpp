@@ -27,7 +27,7 @@
 #pragma STDC FENV_ACCESS ON
 #endif
 
-namespace sg::mips {
+namespace vb::mips {
 
 namespace {
 
@@ -111,7 +111,7 @@ typename Traits<F>::Bits to_bits(F f) {
 // that produces or consumes it across the fenv calls. (MSVC honours fenv
 // ordering under /fp:strict.)
 template <typename T>
-SG_FORCEINLINE void fp_barrier(T& v) {
+VB_FORCEINLINE void fp_barrier(T& v) {
 #if defined(__GNUC__) || defined(__clang__)
     asm volatile("" : "+m"(v));
 #else
@@ -125,16 +125,16 @@ SG_FORCEINLINE void fp_barrier(T& v) {
 // that the arithmetic uses: the <cfenv> calls also manage the x87 unit and
 // cost several times the operation itself.
 #if (defined(__x86_64__) || defined(__aarch64__)) && (defined(__GNUC__) || defined(__clang__))
-#define SG_DIRECT_FENV 1
+#define VB_DIRECT_FENV 1
 #endif
 
-#if defined(SG_DIRECT_FENV) && defined(__x86_64__)
-SG_FORCEINLINE u32 get_fp_control() {
+#if defined(VB_DIRECT_FENV) && defined(__x86_64__)
+VB_FORCEINLINE u32 get_fp_control() {
     u32 v;
     asm volatile("stmxcsr %0" : "=m"(v));
     return v;
 }
-SG_FORCEINLINE void set_fp_control(u32 v) { asm volatile("ldmxcsr %0" : : "m"(v)); }
+VB_FORCEINLINE void set_fp_control(u32 v) { asm volatile("ldmxcsr %0" : : "m"(v)); }
 
 // The host's MXCSR with no exception flags and rounding to nearest, as the
 // emulator itself runs. Each guest operation starts from it with its own
@@ -159,7 +159,7 @@ R host_eval(u32 rm, int& flags, Op op, Args... args) {
             ((status & 0x20) ? FE_INEXACT : 0);
     return r;
 }
-#elif defined(SG_DIRECT_FENV) && defined(__aarch64__)
+#elif defined(VB_DIRECT_FENV) && defined(__aarch64__)
 // The host's FPCR with rounding to nearest, as the emulator itself runs; see
 // the x86-64 version. FPSR's cumulative flags are cleared before each
 // operation and not restored.
@@ -659,7 +659,7 @@ void R4000::fp_multiply_add(unsigned func, unsigned fr, unsigned ft, unsigned fs
 }
 
 u32 R4000::host_fp_control() {
-#if defined(SG_DIRECT_FENV) && defined(__x86_64__)
+#if defined(VB_DIRECT_FENV) && defined(__x86_64__)
     return kHostFpBase;
 #else
     return 0x1F80;  // MXCSR at reset
@@ -672,4 +672,4 @@ template void R4000::fp_compute<double>(unsigned, unsigned, unsigned, unsigned);
 template void R4000::fp_multiply_add<float>(unsigned, unsigned, unsigned, unsigned, unsigned);
 template void R4000::fp_multiply_add<double>(unsigned, unsigned, unsigned, unsigned, unsigned);
 
-}  // namespace sg::mips
+}  // namespace vb::mips

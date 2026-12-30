@@ -13,7 +13,7 @@
 #include "machine/machine.h"
 #include "net/net_backend.h"
 
-namespace sg::app {
+namespace vb::app {
 
 // Writes a file of `bytes` zero bytes (sparse where the file system allows),
 // for a blank disk or NVRAM image. Refuses to replace an existing file.
@@ -86,4 +86,4 @@ private:
     std::function<void(Machine&)> on_hook_, off_hook_;
 };
 
-}  // namespace sg::app
+}  // namespace vb::app

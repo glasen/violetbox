@@ -20,7 +20,7 @@
 #include <sys/mman.h>
 #endif
 
-namespace sg::jit {
+namespace vb::jit {
 
 #if defined(__linux__)
 namespace {
@@ -145,4 +145,4 @@ const void* ExecBuffer::add(const u8* code, std::size_t size, Area area) {
     return exec_ + start;
 }
 
-}  // namespace sg::jit
+}  // namespace vb::jit

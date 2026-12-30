@@ -9,8 +9,8 @@
 #include "store_port_write.h"
 #include "test.h"
 
-using namespace sg;
-using namespace sg::ip22;
+using namespace vb;
+using namespace vb::ip22;
 
 namespace {
 

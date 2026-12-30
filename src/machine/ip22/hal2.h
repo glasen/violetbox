@@ -15,7 +15,7 @@
 
 #include "core/types.h"
 
-namespace sg::ip22 {
+namespace vb::ip22 {
 
 class Hal2 {
 public:
@@ -61,4 +61,4 @@ private:
     std::function<void()> changed_;
 };
 
-}  // namespace sg::ip22
+}  // namespace vb::ip22

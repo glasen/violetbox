@@ -10,7 +10,7 @@
 
 #include "core/types.h"
 
-namespace sg::firmware {
+namespace vb::firmware {
 
 // The physical address of one in the unmapped segments: KSEG0 and KSEG1, sign-extended or not, and XKPHYS.
 std::optional<u64> physical_address(u64 address);
@@ -29,4 +29,4 @@ struct Program {
 // the address `top` (`relocated`); others stay where they were linked for.
 bool read_program(const std::vector<u8>& file, u64 top, Program& out, bool& relocated, std::string& error);
 
-}  // namespace sg::firmware
+}  // namespace vb::firmware

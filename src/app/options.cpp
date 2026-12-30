@@ -10,7 +10,7 @@
 #include "core/log.h"
 #include "cpu/r4000/r4000.h"
 
-namespace sg::app {
+namespace vb::app {
 
 namespace {
 
@@ -90,7 +90,7 @@ bool parse_debug(const std::string& list, Options& o, bool& any_clock, std::stri
 }  // namespace
 
 std::string help_text() {
-    return "Violetbox " SG_VERSION
+    return "Violetbox " VB_VERSION
            "\nusage: violetbox [options]\n"
            "Without options the window opens with the machine off and the last settings.\n"
            "\n"
@@ -193,7 +193,7 @@ bool parse_options(const std::vector<std::string>& args, Options& o, std::string
             continue;
         }
         if (a == "--version") {
-            o.print = "Violetbox " SG_VERSION "\n";
+            o.print = "Violetbox " VB_VERSION "\n";
             return true;
         }
         if (a == "--headless") {
@@ -304,4 +304,4 @@ bool parse_options(const std::vector<std::string>& args, Options& o, std::string
     return true;
 }
 
-}  // namespace sg::app
+}  // namespace vb::app

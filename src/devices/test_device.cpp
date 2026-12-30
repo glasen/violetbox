@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Andy Taylor
 #include "devices/test_device.h"
 
-namespace sg {
+namespace vb {
 
 u32 TestDevice::read_reg(u32 reg) {
     switch (reg) {
@@ -45,4 +45,4 @@ bool TestDevice::write(u32 offset, unsigned size, u64 value) {
     return true;
 }
 
-}  // namespace sg
+}  // namespace vb

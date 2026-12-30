@@ -51,7 +51,7 @@
 #include "machine/ip22/impact_te.h"
 #include "mem/bus.h"
 
-namespace sg::ip22 {
+namespace vb::ip22 {
 
 class Impact final : public GfxBoard, private ImpactRaster {
 public:
@@ -577,4 +577,4 @@ private:
     u32 unhandled_pp1_ = ~0u;  // the last PP1 fill mode logged as not drawn
 };
 
-}  // namespace sg::ip22
+}  // namespace vb::ip22

@@ -6,7 +6,7 @@
 #include <cstdarg>
 #include <cstdio>
 
-namespace sg::log {
+namespace vb::log {
 
 namespace {
 std::atomic<Level> g_level{Level::Info};
@@ -37,4 +37,4 @@ void write(Level level, const char* tag, const char* fmt, ...) {
     std::fprintf(stderr, "[%s] %s: %s\n", level_name(level), tag, buf);
 }
 
-}  // namespace sg::log
+}  // namespace vb::log

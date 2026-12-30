@@ -11,7 +11,7 @@
 
 #include "core/types.h"
 
-namespace sg {
+namespace vb {
 
 class Scheduler;
 
@@ -68,4 +68,4 @@ private:
     u64 next_ = kNever;
 };
 
-}  // namespace sg
+}  // namespace vb

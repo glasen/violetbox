@@ -49,9 +49,9 @@ tests/             unit tests with a small MIPS assembler; ip19_run.cpp, the Ony
 tests/irix/        test programs that run inside IRIX, for the X server, OpenGL and IRIS GL
 ```
 
-CMake builds these as three libraries: `sg_emu` (the machines), `sg_app` (settings
-and power control) and `sg_window`. The program is `violetbox`, the unit tests are
-`sg_tests`, and `sg_ip19` runs an Onyx by a script of keys, clicks and pictures.
+CMake builds these as three libraries: `vb_emu` (the machines), `vb_app` (settings
+and power control) and `vb_window`. The program is `violetbox`, the unit tests are
+`vb_tests`, and `vb_ip19` runs an Onyx by a script of keys, clicks and pictures.
 
 ## Machine and front end
 
@@ -229,10 +229,10 @@ writes are reported to the others.
 
 ## Tests
 
-`sg_tests` builds small machines and runs short programs on them. The same MIPS code runs
+`vb_tests` builds small machines and runs short programs on them. The same MIPS code runs
 with and without the block cache and the recompiler, and drawing with and without the
-thread; the results must be the same. `sg_ip19` starts a whole Onyx.
-The tests take two minutes one after the other; `sg_tests 1/4` to `4/4` can run at the
+thread; the results must be the same. `vb_ip19` starts a whole Onyx.
+The tests take two minutes one after the other; `vb_tests 1/4` to `4/4` can run at the
 same time.
 
 Whether a board draws what IRIX means is checked inside IRIX: see

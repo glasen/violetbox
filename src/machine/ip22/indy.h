@@ -22,7 +22,7 @@
 #include "machine/machine.h"
 #include "mem/bus.h"
 
-namespace sg::ip22 {
+namespace vb::ip22 {
 
 // The IP22 boards: the Indy ("Guinness", IP24 PROM) and the Indigo2
 // ("Full House"). They share the chipset; the Indigo2 adds an EISA bus, a
@@ -246,4 +246,4 @@ private:
     u64 timing_cpu_until_ = 0;
 };
 
-}  // namespace sg::ip22
+}  // namespace vb::ip22

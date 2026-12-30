@@ -17,9 +17,9 @@
 #include "mips_asm.h"
 #include "test.h"
 
-using namespace sg;
-using namespace sg::firmware;
-namespace as = sg::test::as;
+using namespace vb;
+using namespace vb::firmware;
+namespace as = vb::test::as;
 
 namespace {
 
@@ -311,7 +311,7 @@ Bytes disk(const Bytes& program = loader()) {
 
 // An Indy with the built-in PROM, without graphics.
 struct TestIndy {
-    std::string path = (std::filesystem::temp_directory_path() / ("sg_firmware_test" + std::to_string(std::random_device{}()) + ".img")).string();
+    std::string path = (std::filesystem::temp_directory_path() / ("vb_firmware_test" + std::to_string(std::random_device{}()) + ".img")).string();
     std::unique_ptr<ip22::Indy> indy;
     std::string out;
     explicit TestIndy(unsigned ram_mb = 32, bool graphics = false, const Bytes& image = disk(), const Bytes& cd = {}, u64 size = 0, const std::string& folder = "",
@@ -756,7 +756,7 @@ TEST(firmware_installs_from_cd) {
 TEST(firmware_installs_from_the_network) {
     namespace fs = std::filesystem;
     // Three folders: two with the tools ("sa" with the program that writes "hello"), one of them further down.
-    const fs::path top = fs::temp_directory_path() / ("sg_firmware_net" + std::to_string(std::random_device{}()));
+    const fs::path top = fs::temp_directory_path() / ("vb_firmware_net" + std::to_string(std::random_device{}()));
     const Bytes program = loader();
     Bytes archive(3 * kBlock + program.size());
     be32(archive, 0, 0xACED1234);
@@ -863,7 +863,7 @@ TEST(firmware_starts_64_bit_programs) {
 namespace {
 
 struct TestOnyx {
-    std::string path = (std::filesystem::temp_directory_path() / ("sg_firmware_onyx" + std::to_string(std::random_device{}()) + ".img")).string();
+    std::string path = (std::filesystem::temp_directory_path() / ("vb_firmware_onyx" + std::to_string(std::random_device{}()) + ".img")).string();
     std::unique_ptr<ip19::Machine> onyx;
     std::string out;
     explicit TestOnyx(ip19::Board board, unsigned processors = 1, bool graphics = false, const Bytes& image = disk()) {

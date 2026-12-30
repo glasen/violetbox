@@ -12,12 +12,12 @@
 
 #if defined(__SSE2__) || defined(_M_X64)
 #include <emmintrin.h>
-#define SG_IMPACT_SSE2 1
+#define VB_IMPACT_SSE2 1
 #endif
 
 #include "machine/ip22/impact_te.h"
 
-namespace sg::ip22 {
+namespace vb::ip22 {
 
 class ImpactSampler {
 public:
@@ -108,7 +108,7 @@ private:
         return (l.base + ((t << l.s_shift) + s) * cell_) & (ImpactTram::kNibbles - 1);
     }
 
-#if defined(SG_IMPACT_SSE2)
+#if defined(VB_IMPACT_SSE2)
     // A texel of 8-bit components, all four at once.
     __m128 fetch_bytes(const Level& l, long s, long t) const {
         s32 v;
@@ -161,7 +161,7 @@ private:
         float t00[4], t10[4], t01[4], t11[4];
         long s0 = i, s1 = i + 1, r0 = j, r1 = j + 1;
         const bool inside = axis(s0, l.s_mask, clamp_s_) & axis(s1, l.s_mask, clamp_s_) & axis(r0, l.t_mask, clamp_t_) & axis(r1, l.t_mask, clamp_t_);
-#if defined(SG_IMPACT_SSE2)
+#if defined(VB_IMPACT_SSE2)
         if (inside && bytes_) {
             const __m128 a1 = _mm_set1_ps(1 - a), a0 = _mm_set1_ps(a), b1 = _mm_set1_ps(1 - b), b0 = _mm_set1_ps(b);
             const __m128 p = _mm_mul_ps(_mm_mul_ps(fetch_bytes(l, s0, r0), a1), b1), q = _mm_mul_ps(_mm_mul_ps(fetch_bytes(l, s1, r0), a0), b1);
@@ -200,4 +200,4 @@ private:
     float env_a_ = 0;
 };
 
-}  // namespace sg::ip22
+}  // namespace vb::ip22

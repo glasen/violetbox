@@ -44,8 +44,8 @@
 #include "store_port_write.h"
 #include "test.h"
 
-using namespace sg;
-using namespace sg::ip22;
+using namespace vb;
+using namespace vb::ip22;
 
 namespace {
 
@@ -110,7 +110,7 @@ struct Rig {
         cmd(kFlush);
     }
     void replay(const char* name) {
-        std::ifstream f(std::string(SG_TEST_TRACES "/gr2_") + name + ".trace");
+        std::ifstream f(std::string(VB_TEST_TRACES "/gr2_") + name + ".trace");
         CHECK(f.good());
         for (std::string line; std::getline(f, line);) {
             if (line.empty() || line[0] == '#') continue;
@@ -431,7 +431,7 @@ TEST(gr2_thread_changes_nothing_the_processor_sees) {
     const auto next = [&random] { return random = random * 1103515245u + 12345u, random >> 16; };
     std::vector<std::pair<u32, u32>> words;
     for (const char* name : {"lit", "litlocal", "twoside", "fog"}) {
-        std::ifstream f(std::string(SG_TEST_TRACES "/gr2_") + name + ".trace");
+        std::ifstream f(std::string(VB_TEST_TRACES "/gr2_") + name + ".trace");
         for (std::string line; std::getline(f, line);) {
             if (line.empty() || line[0] == '#') continue;
             std::istringstream in(line);

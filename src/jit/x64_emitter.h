@@ -10,7 +10,7 @@
 
 #include "core/types.h"
 
-namespace sg::jit::x64 {
+namespace vb::jit::x64 {
 
 enum Reg : unsigned { rax, rcx, rdx, rbx, rsp, rbp, rsi, rdi, r8, r9, r10, r11, r12, r13, r14, r15 };
 
@@ -416,4 +416,4 @@ private:
     s64 far_ = 0;
 };
 
-}  // namespace sg::jit::x64
+}  // namespace vb::jit::x64

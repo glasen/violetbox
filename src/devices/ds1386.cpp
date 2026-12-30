@@ -5,7 +5,7 @@
 #include <cmath>
 #include <ctime>
 
-namespace sg {
+namespace vb {
 
 namespace {
 
@@ -254,4 +254,4 @@ void Ds1386::write(unsigned index, u8 value) {
     mem_[index] = value;
 }
 
-}  // namespace sg
+}  // namespace vb

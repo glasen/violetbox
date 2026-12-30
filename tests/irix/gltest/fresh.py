@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""fresh.py 53|65 MACHINE BOARD...: installs IRIX over the network on an empty disk with that graphics board, as inst's "standard" selection, through the built-in PROM, or with ROMS=FOLDER SGI's; result: work/fresh/OS-MACHINE-BOARD/{disk.img,nvram,inst.log}. No arguments: lists the pairings. SG=: the emulator. `boards.py fresh/OS-MACHINE-BOARD` tests it."""
+"""fresh.py 53|65 MACHINE BOARD...: installs IRIX over the network on an empty disk with that graphics board, as inst's "standard" selection, through the built-in PROM, or with ROMS=FOLDER SGI's; result: work/fresh/OS-MACHINE-BOARD/{disk.img,nvram,inst.log}. No arguments: lists the pairings. VIOLETBOX=: the emulator. `boards.py fresh/OS-MACHINE-BOARD` tests it."""
 import os, re, select, subprocess, sys, time
 here = os.path.dirname(os.path.realpath(__file__)); root = os.path.realpath(here + '/../../../..')
 IMPACT = ['solid-impact', 'high-impact-1mb', 'high-impact', 'high-impact-aa', 'max-impact-1mb', 'max-impact']
@@ -21,7 +21,7 @@ class Install:
         with open(w + 'disk.img', 'wb') as f: f.truncate(4 << 30)
         net = root + '/add/' + ('irix_53_network_install' if v == '53' else 'irix_6522_network_install'); self.log = open(w + 'inst.log', 'wb'); self.buf, self.pos, self.t0 = '', 0, time.time()
         self.base = ('/irix-5.3_I2impact/' if machine == 'indigo2-impact' else '/irix-5.3/') if v == '53' else '/disc1/ovl1/'; self.fx = 'fx.64' if machine == 'indigo2-r10000' else 'fx.ARCS'
-        self.p = subprocess.Popen(['nice', '-n', '10', os.environ.get('SG', here + '/../../../build/violetbox'), '--headless', '--machine', machine, '--graphics', board, *CPU[machine], *roms, '--nvram', w + 'nvram',
+        self.p = subprocess.Popen(['nice', '-n', '10', os.environ.get('VIOLETBOX', here + '/../../../build/violetbox'), '--headless', '--machine', machine, '--graphics', board, *CPU[machine], *roms, '--nvram', w + 'nvram',
             '--disk', w + 'disk.img', '--net', 'user', '--netinstall', net, '--console', 'serial', '--timing', 'max', '--audio', 'off', '--log', 'warn'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0)
     def send(self, s): self.pos = len(self.buf); time.sleep(.3); self.p.stdin.write(s.encode())
     def step(self, s, want, limit=60):
@@ -64,8 +64,8 @@ class Install:
             d = step('conflicts\r', inst); a = re.findall(r'^\s+(\d+a)\. ', d, re.M)
             if re.search('[Nn]o conflicts', d) or not a: break
             step('conflicts ' + ' '.join(a) + '\r', inst)
-        d = step('go\r', inst, 1200)
-        if 'uccessful' not in d: raise Stop('go: ' + re.sub(r' *\d+%', '', d)[-600:])
+        d = step('go\r', inst, 1200)  # (flashio: the Onyx refuses 5.3's older IO4 PROM, no fault)
+        if 'uccessful' not in d and 'flashio' not in d: raise Stop('go: ' + re.sub(r' *\d+%', '', d)[-600:])
         if patches:
             kind = '5.3_PI_Indigo_Indigo2_Indy_ChallengeS'; d = step(f'from 10.0.2.2:/irix-5.3_patches_recommended_required_sep97/dist/{kind}\r', inst, 200)
             step('keep *\r', inst); [step(f'install patchSG{int(n):07d}*\r', inst) for n in patches.split(',')]

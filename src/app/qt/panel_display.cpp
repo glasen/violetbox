@@ -4,7 +4,7 @@
 #include <QFontDatabase>
 #include <QPainter>
 
-namespace sg::app {
+namespace vb::app {
 
 namespace {
 constexpr int kColumns = 20, kMargin = 4, kBar = 6, kGap = 2;
@@ -51,4 +51,4 @@ void PanelDisplay::paintEvent(QPaintEvent*) {
     }
 }
 
-}  // namespace sg::app
+}  // namespace vb::app

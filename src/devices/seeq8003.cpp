@@ -4,7 +4,7 @@
 
 #include <algorithm>
 
-namespace sg {
+namespace vb {
 
 namespace {
 constexpr u8 kRxModeMask = 0xC0, kRxAny = 0x40, kRxBroadcast = 0x80, kRxMulticast = 0xC0;
@@ -110,4 +110,4 @@ void Seeq8003::update_irq() {
     }
 }
 
-}  // namespace sg
+}  // namespace vb

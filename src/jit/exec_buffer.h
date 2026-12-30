@@ -12,7 +12,7 @@
 
 #include "core/types.h"
 
-namespace sg::jit {
+namespace vb::jit {
 
 class ExecBuffer {
 public:
@@ -51,4 +51,4 @@ private:
     [[maybe_unused]] void* section_ = nullptr;  // Windows: the section behind both views
 };
 
-}  // namespace sg::jit
+}  // namespace vb::jit

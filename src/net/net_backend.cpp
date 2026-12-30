@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Andy Taylor
 #include "net/net_backend.h"
 
-namespace sg::net {
+namespace vb::net {
 
 bool NetBackend::receive(std::vector<u8>& frame) {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -20,4 +20,4 @@ void NetBackend::deliver(const u8* frame, std::size_t length) {
     pending_.store(true, std::memory_order_release);
 }
 
-}  // namespace sg::net
+}  // namespace vb::net

@@ -24,7 +24,7 @@
 #include "app/sdl_io.h"
 #include "app/session.h"
 
-namespace sg::app {
+namespace vb::app {
 
 // What the window shows about the machine, sent ten times a second.
 struct MachineStatus {
@@ -83,7 +83,7 @@ public:
 
 signals:
     void picture_ready();
-    void status(const sg::app::MachineStatus& status);
+    void status(const vb::app::MachineStatus& status);
     void serial_output(unsigned port, const QByteArray& bytes);
     void powered_on();
     void powered_off(bool by_itself);
@@ -143,6 +143,6 @@ private:
     u64 meter_instructions_ = 0, meter_ns_ = 0, next_status_ns_ = 0;
 };
 
-}  // namespace sg::app
+}  // namespace vb::app
 
-Q_DECLARE_METATYPE(sg::app::MachineStatus)
+Q_DECLARE_METATYPE(vb::app::MachineStatus)

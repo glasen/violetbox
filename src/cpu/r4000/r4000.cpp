@@ -21,7 +21,7 @@
 #include "jit/exec_buffer.h"
 #include "mem/bus.h"
 
-namespace sg::mips {
+namespace vb::mips {
 
 namespace {
 // Between a register's value and the word as big-endian memory holds it.
@@ -137,7 +137,7 @@ R4000::R4000(Bus& bus, const Options& options)
 R4000::~R4000() {
     bus_.remove_processor(this);
     if (jit_compiles_ || code_page_writes_)
-        SG_LOG(Info, "cpu", "recompiler: %llu translations, %llu reused, %llu code pages written, %llu buffer flushes",
+        VB_LOG(Info, "cpu", "recompiler: %llu translations, %llu reused, %llu code pages written, %llu buffer flushes",
                static_cast<unsigned long long>(jit_compiles_), static_cast<unsigned long long>(jit_reuses_),
                static_cast<unsigned long long>(code_page_writes_), static_cast<unsigned long long>(jit_buffer_flushes_));
 }
@@ -148,18 +148,18 @@ void R4000::set_jit(bool enabled) {
         jit_buf_ = std::make_unique<jit::ExecBuffer>(kJitBufferSize);
         if (!jit_buf_->ok() || !jit_compile_supported()) {
             jit_buf_.reset();
-            SG_LOG(Info, "cpu", "recompiler not available on this host: running the block cache");
+            VB_LOG(Info, "cpu", "recompiler not available on this host: running the block cache");
         } else {
 #if defined(__aarch64__)
-            SG_LOG(Info, "cpu", "recompiler on (AArch64)");
+            VB_LOG(Info, "cpu", "recompiler on (AArch64)");
 #else
-            SG_LOG(Info, "cpu", "recompiler on (x86-64)");
+            VB_LOG(Info, "cpu", "recompiler on (x86-64)");
 #endif
         }
     } else if (!enabled && jit_buf_) {
         jit_flush();
         jit_buf_.reset();
-        SG_LOG(Info, "cpu", "recompiler off");
+        VB_LOG(Info, "cpu", "recompiler off");
     }
 }
 
@@ -334,10 +334,10 @@ void R4000::soft_reset() {
 // Main loop
 // ---------------------------------------------------------------------------
 
-SG_FORCEINLINE void R4000::step_inline() {
+VB_FORCEINLINE void R4000::step_inline() {
     time_fp_ += weight_;
-    if (SG_UNLIKELY(time_fp_ >= timer_event_fp_)) timer_fire();
-    if (SG_UNLIKELY(waiting_)) {  // in WAIT: time passes, nothing runs
+    if (VB_UNLIKELY(time_fp_ >= timer_event_fp_)) timer_fire();
+    if (VB_UNLIKELY(waiting_)) {  // in WAIT: time passes, nothing runs
         idle_skipped_fp_ += weight_;
         if (cause_ & status_ & sr::IM_MASK) waiting_ = false;
         return;
@@ -347,13 +347,13 @@ SG_FORCEINLINE void R4000::step_inline() {
     in_delay_ = next_delay_;
     next_delay_ = false;
 
-    if (SG_UNLIKELY(interrupt_pending())) {
+    if (VB_UNLIKELY(interrupt_pending())) {
         take_interrupt();
         return;
     }
 
     u32 inst;
-    if (SG_UNLIKELY(!fetch(inst))) return;
+    if (VB_UNLIKELY(!fetch(inst))) return;
     pc = npc_;
     npc_ += 4;
     execute(inst);
@@ -377,16 +377,16 @@ void R4000::run_until(u64 cycle, const u64* deadline) {
     const u64* const limit = deadline ? deadline : &kNever;
     run_cycle_ = cycle, run_limit_ = limit;
     if (opts_.shared_memory) touch();  // others have had their turn: what a loop waits for may have come
-    if (SG_UNLIKELY(code_writes_waiting_.load(std::memory_order_acquire))) take_code_writes();
+    if (VB_UNLIKELY(code_writes_waiting_.load(std::memory_order_acquire))) take_code_writes();
     u64 n = 0;
     while (cycles() < cycle && cycles() < *limit) {
-        if (SG_UNLIKELY(waiting_)) {
+        if (VB_UNLIKELY(waiting_)) {
             wait_for_interrupt(std::min(cycle, *limit));
             continue;
         }
-        if (SG_LIKELY(block_cache_)) run_block(cycle, limit);
+        if (VB_LIKELY(block_cache_)) run_block(cycle, limit);
         else step_inline();
-        if (SG_UNLIKELY(idle_ready_)) {
+        if (VB_UNLIKELY(idle_ready_)) {
             idle_ready_ = false;
             if (!waiting_) skip_idle(std::min(cycle, *limit));
         }
@@ -638,14 +638,14 @@ void R4000::run_block(u64 cycle, const u64* limit) {
     const unsigned mode = mode_;
     const u64 vpage = pc >> 12;
     const FastEntry& fe = fast_[mode][static_cast<unsigned>(Access::Fetch)][vpage & (kFastEntries - 1)];
-    if (SG_UNLIKELY(fe.tag != (vpage | asid_tag_)) && !next_delay_ && !(pc & 3)) {
+    if (VB_UNLIKELY(fe.tag != (vpage | asid_tag_)) && !next_delay_ && !(pc & 3)) {
         // No translation at hand: if the fetch will succeed, get it now.
         u64 paddr;
         u8* host;
         if (translate<false>(pc, Access::Fetch, paddr) && !(paddr >= opts_.uncached_only_base && paddr < opts_.uncached_only_end))
             lookup_slow(pc, Access::Fetch, host, paddr);
     }
-    if (SG_UNLIKELY(next_delay_ || (pc & 3) || fe.tag != (vpage | asid_tag_) || fe.host == nullptr)) {
+    if (VB_UNLIKELY(next_delay_ || (pc & 3) || fe.tag != (vpage | asid_tag_) || fe.host == nullptr)) {
         step_inline();  // delay slot on a new page, misaligned or untranslated pc, uncached fetch
         return;
     }
@@ -682,11 +682,11 @@ void R4000::run_block(u64 cycle, const u64* limit) {
             if (blk->host != host) build_block(*blk, host, offset);
         }
         block_invalidated_ = false;
-        if (SG_UNLIKELY(blk->delay.test != DelayLoop::None) && !start && !(check_irq && interrupt_pending())) {
+        if (VB_UNLIKELY(blk->delay.test != DelayLoop::None) && !start && !(check_irq && interrupt_pending())) {
             check_irq = false;
             time_fp_ = run_delay_loop(*blk, time_fp_, safe);
         }
-        if (SG_UNLIKELY(blk->jit_addr64 != addr64_) && (blk->code || blk->other.code)) {
+        if (VB_UNLIKELY(blk->jit_addr64 != addr64_) && (blk->code || blk->other.code)) {
             blk->swap_modes();
             if (!blk->code) blk->runs = opts_.jit_threshold - 1;
         }
@@ -725,17 +725,17 @@ void R4000::run_block(u64 cycle, const u64* limit) {
                 // after every block.
                 io_ = false;
                 i = jit_enter_ ? jit_enter_(this, ipc, jit_budget0_, blk->code) : blk->code(this, ipc, jit_budget0_);
-                if (SG_UNLIKELY(jit_group_fail_ != nullptr)) jit_group_failed();
+                if (VB_UNLIKELY(jit_group_fail_ != nullptr)) jit_group_failed();
                 // It may have gone on into other blocks, in this page or others.
                 blk = jit_block_;
                 ipc = jit_entry_pc_ + 4 * u64{i};
                 // A region's other blocks run from the code alone: decoded again
                 // (the same, as the page is unchanged) if the slot holds another.
-                if (SG_UNLIKELY(blk->host != jit_block_host_))
+                if (VB_UNLIKELY(blk->host != jit_block_host_))
                     build_block(*blk, jit_block_host_, static_cast<u32>(jit_entry_pc_ & 0xFFF));
                 t = time_fp_;
                 first = false;
-                if (SG_UNLIKELY(io_)) {
+                if (VB_UNLIKELY(io_)) {
                     check_irq = true;
                     safe = safe_time();
                 }
@@ -746,7 +746,7 @@ void R4000::run_block(u64 cycle, const u64* limit) {
             }
         }
         for (; !leave && i < blk->count; ++i, ipc += 4) {
-            if (SG_UNLIKELY(t >= safe)) {
+            if (VB_UNLIKELY(t >= safe)) {
                 time_fp_ = t;
                 if (!first && !(cycles() < cycle && cycles() < *limit)) {
                     if (!synced) set_pc(ipc);
@@ -761,7 +761,7 @@ void R4000::run_block(u64 cycle, const u64* limit) {
                 t += weight_;
             }
             first = false;
-            if (SG_UNLIKELY(check_irq)) {
+            if (VB_UNLIKELY(check_irq)) {
                 check_irq = false;
                 if (interrupt_pending()) {
                     time_fp_ = t;
@@ -795,7 +795,7 @@ void R4000::run_block(u64 cycle, const u64* limit) {
             t = time_fp_;
             synced = true;
             bool moved = false;
-            if (SG_UNLIKELY(io_)) {  // a device or CP0 may have raised an interrupt or moved an event
+            if (VB_UNLIKELY(io_)) {  // a device or CP0 may have raised an interrupt or moved an event
                 check_irq = true;
                 safe = safe_time();
                 moved = fetch_moved(ipc, *blk);  // the rest of the block was fetched another way
@@ -1176,9 +1176,9 @@ void R4000::perf_tlb_refill() {
 
 void R4000::raise(Exc code, bool tlb_refill, bool xtlb, unsigned ce) { raise_inline(code, tlb_refill, xtlb, ce); }
 
-SG_FORCEINLINE void R4000::raise_inline(Exc code, bool tlb_refill, bool xtlb, unsigned ce) {
+VB_FORCEINLINE void R4000::raise_inline(Exc code, bool tlb_refill, bool xtlb, unsigned ce) {
     touch();
-    if (SG_UNLIKELY(perf_active_) && tlb_refill) perf_tlb_refill();
+    if (VB_UNLIKELY(perf_active_) && tlb_refill) perf_tlb_refill();
     if (exception_hook) [[unlikely]]
         exception_hook(static_cast<unsigned>(code), cur_pc_, status_);
     const bool exl = (status_ & sr::EXL) != 0;
@@ -1225,8 +1225,8 @@ void R4000::tlb_exception(Exc code, u64 vaddr, Access acc, bool refill, bool xtl
 
 void R4000::update_mode() { update_mode_inline(); }
 
-SG_FORCEINLINE void R4000::update_mode_inline() {
-    if (SG_UNLIKELY(perf_active_)) {  // count what went before in the old mode
+VB_FORCEINLINE void R4000::update_mode_inline() {
+    if (VB_UNLIKELY(perf_active_)) {  // count what went before in the old mode
         perf_sync();
         update_ip7();
         reschedule_timer();
@@ -1415,7 +1415,7 @@ bool R4000::translate(u64 vaddr, Access acc, u64& paddr) {
     return false;
 }
 
-SG_FORCEINLINE unsigned R4000::tlb_find(u64 vaddr) const {
+VB_FORCEINLINE unsigned R4000::tlb_find(u64 vaddr) const {
     const u64 asid = entryhi_ & 0xFF;
     for (u64 left = tlb_slots_[tlb_slot(vaddr)] | tlb_large_; left; left &= left - 1) {
         const unsigned i = static_cast<unsigned>(std::countr_zero(left));
@@ -1479,7 +1479,7 @@ bool R4000::lookup_slow(u64 vaddr, Access acc, u8*& host, u64& paddr) {
     tlb_match_ = nullptr;
     if (!translate<true>(vaddr, acc, paddr)) return false;
     bool watched_page = false;
-    if (SG_UNLIKELY(watch_) && acc != Access::Fetch && (paddr & ~u64{0xFFF}) == (watch_addr_ & ~u64{0xFFF})) {
+    if (VB_UNLIKELY(watch_) && acc != Access::Fetch && (paddr & ~u64{0xFFF}) == (watch_addr_ & ~u64{0xFFF})) {
         watched_page = true;
         if ((paddr & ~u64{7}) == watch_addr_ && (watch_ & (acc == Access::Store ? 1u : 2u))) {
             // Postponed while EXL or ERL is set: the access completes and the
@@ -1493,7 +1493,7 @@ bool R4000::lookup_slow(u64 vaddr, Access acc, u8*& host, u64& paddr) {
             }
         }
     }
-    if (SG_UNLIKELY(paddr >= opts_.uncached_only_base && paddr < opts_.uncached_only_end)) {
+    if (VB_UNLIKELY(paddr >= opts_.uncached_only_base && paddr < opts_.uncached_only_end)) {
         const unsigned alg = cache_algorithm(vaddr);
         if (alg != 2 && alg != 7) {  // cached: refused by the system (no soft-TLB entry, so every access asks)
             touch();
@@ -1504,14 +1504,14 @@ bool R4000::lookup_slow(u64 vaddr, Access acc, u8*& host, u64& paddr) {
     const u64 ppage = paddr & ~u64{0xFFF};
     const bool is_store = acc == Access::Store;
     host = is_store ? bus_.host_write_ptr(ppage) : bus_.host_read_ptr(ppage);
-    if (SG_UNLIKELY(uncached_store_check_) && is_store && host) {
+    if (VB_UNLIKELY(uncached_store_check_) && is_store && host) {
         const unsigned alg = cache_algorithm(vaddr);
         if (alg == 2 || alg == 7) {  // uncached: reported each time, so no soft-TLB entry
             if (uncached_store_hook) uncached_store_hook(paddr);
             watched_page = true;
         }
     }
-    if (SG_UNLIKELY(watched_page)) {  // no soft-TLB entry: every access comes back here
+    if (VB_UNLIKELY(watched_page)) {  // no soft-TLB entry: every access comes back here
         if (is_store) store_code_ = host ? bus_.code_flag(host) : nullptr;
         return true;
     }
@@ -1521,7 +1521,7 @@ bool R4000::lookup_slow(u64 vaddr, Access acc, u8*& host, u64& paddr) {
 
 // Enters a translation just made in the soft TLB (`tlb_match_`: the TLB
 // entry it came from, if any).
-SG_FORCEINLINE void R4000::fill_fast(u64 vaddr, Access acc, u8* host, u64 ppage) {
+VB_FORCEINLINE void R4000::fill_fast(u64 vaddr, Access acc, u8* host, u64 ppage) {
     FastEntry& e = fast_[mode_][static_cast<unsigned>(acc)][(vaddr >> 12) & (kFastEntries - 1)];
     if (vaddr >= 0x80000000ull && vaddr < k32BitCompatBase) wide_cached_ |= 1u << mode_;
     if (tlb_match_) {
@@ -1571,9 +1571,9 @@ void R4000::refill_done() {
 // On success `host` is the host pointer to the 4 KiB page (nullptr for MMIO)
 // and `paddr` the full physical address.
 template <R4000::Access A>
-SG_FORCEINLINE bool R4000::lookup(u64 vaddr, u8*& host, u64& paddr) {
+VB_FORCEINLINE bool R4000::lookup(u64 vaddr, u8*& host, u64& paddr) {
     const FastEntry& e = fast_[mode_][static_cast<unsigned>(A)][(vaddr >> 12) & (kFastEntries - 1)];
-    if (SG_LIKELY((e.tag & ~kFastNoHost) == ((vaddr >> 12) | asid_tag_))) {
+    if (VB_LIKELY((e.tag & ~kFastNoHost) == ((vaddr >> 12) | asid_tag_))) {
         host = e.host;
         paddr = e.ppage | (vaddr & 0xFFF);
         if constexpr (A == Access::Store) store_code_ = e.code;  // (of a host page)
@@ -1601,9 +1601,9 @@ bool R4000::debug_read32(u64 vaddr, u32& value) const {
 // ---------------------------------------------------------------------------
 
 template <typename T>
-SG_FORCEINLINE bool R4000::phys_read(u64 paddr, T& out, Access acc) {
+VB_FORCEINLINE bool R4000::phys_read(u64 paddr, T& out, Access acc) {
     if (acc != Access::Load || !bus_.read_is_pure(paddr, sizeof(T))) touch();
-    if (SG_LIKELY(bus_.read<T>(paddr, out))) {
+    if (VB_LIKELY(bus_.read<T>(paddr, out))) {
         if (bus_.read_stall) {  // an uncached read across a slower bus: the pipeline waits
             time_fp_ += u64{bus_.read_stall} << kCycleFracBits;
             bus_.read_stall = 0;
@@ -1619,9 +1619,9 @@ SG_FORCEINLINE bool R4000::phys_read(u64 paddr, T& out, Access acc) {
 }
 
 template <typename T>
-SG_FORCEINLINE bool R4000::phys_write(u64 paddr, T value) {
+VB_FORCEINLINE bool R4000::phys_write(u64 paddr, T value) {
     touch();
-    if (SG_LIKELY(bus_.write<T>(paddr, value))) {
+    if (VB_LIKELY(bus_.write<T>(paddr, value))) {
         if (!io_quiet()) io_ = true;
         return true;
     }
@@ -1630,15 +1630,15 @@ SG_FORCEINLINE bool R4000::phys_write(u64 paddr, T value) {
     return false;
 }
 
-SG_FORCEINLINE bool R4000::fetch(u32& inst) {
-    if (SG_UNLIKELY(pc & 3)) {
+VB_FORCEINLINE bool R4000::fetch(u32& inst) {
+    if (VB_UNLIKELY(pc & 3)) {
         address_error(pc, Access::Fetch);
         return false;
     }
     u8* host;
     u64 paddr;
-    if (SG_UNLIKELY(!lookup<Access::Fetch>(pc, host, paddr))) return false;
-    if (SG_LIKELY(host != nullptr)) {
+    if (VB_UNLIKELY(!lookup<Access::Fetch>(pc, host, paddr))) return false;
+    if (VB_LIKELY(host != nullptr)) {
         inst = load_be<u32>(host + (pc & 0xFFF));
         return true;
     }
@@ -1646,15 +1646,15 @@ SG_FORCEINLINE bool R4000::fetch(u32& inst) {
 }
 
 template <typename T>
-SG_FORCEINLINE bool R4000::load(u64 vaddr, T& out) {
-    if (SG_UNLIKELY(vaddr & (sizeof(T) - 1))) {
+VB_FORCEINLINE bool R4000::load(u64 vaddr, T& out) {
+    if (VB_UNLIKELY(vaddr & (sizeof(T) - 1))) {
         address_error(vaddr, Access::Load);
         return false;
     }
     u8* host;
     u64 paddr;
-    if (SG_UNLIKELY(!lookup<Access::Load>(vaddr, host, paddr))) return false;
-    if (SG_LIKELY(host != nullptr)) {
+    if (VB_UNLIKELY(!lookup<Access::Load>(vaddr, host, paddr))) return false;
+    if (VB_LIKELY(host != nullptr)) {
         out = load_be<T>(host + (vaddr & 0xFFF));
         return true;
     }
@@ -1662,19 +1662,19 @@ SG_FORCEINLINE bool R4000::load(u64 vaddr, T& out) {
 }
 
 template <typename T>
-SG_FORCEINLINE bool R4000::store(u64 vaddr, T value) {
-    if (SG_UNLIKELY(vaddr & (sizeof(T) - 1))) {
+VB_FORCEINLINE bool R4000::store(u64 vaddr, T value) {
+    if (VB_UNLIKELY(vaddr & (sizeof(T) - 1))) {
         address_error(vaddr, Access::Store);
         return false;
     }
     u8* host;
     u64 paddr;
-    if (SG_UNLIKELY(!lookup<Access::Store>(vaddr, host, paddr))) return false;
-    if (SG_LIKELY(host != nullptr)) {
+    if (VB_UNLIKELY(!lookup<Access::Store>(vaddr, host, paddr))) return false;
+    if (VB_LIKELY(host != nullptr)) {
         u8* const p = host + (vaddr & 0xFFF);
         if (log_stores_) log_store(p, sizeof(T));
         store_be<T>(p, value);
-        if (SG_UNLIKELY(*store_code_)) bus_.code_written(host);  // decoded code lives here
+        if (VB_UNLIKELY(*store_code_)) bus_.code_written(host);  // decoded code lives here
         return true;
     }
     return phys_write<T>(paddr, value);
@@ -1707,7 +1707,7 @@ bool R4000::store_conditional(u64 vaddr, T value, bool& stored) {
     u8* const p = host + (vaddr & 0xFFF);
     T expected = byte_order<T>(static_cast<T>(llvalue_));
     stored = std::atomic_ref<T>(*reinterpret_cast<T*>(p)).compare_exchange_strong(expected, byte_order<T>(value));
-    if (stored && SG_UNLIKELY(*store_code_)) bus_.code_written(host);
+    if (stored && VB_UNLIKELY(*store_code_)) bus_.code_written(host);
     return true;
 }
 
@@ -1728,7 +1728,7 @@ bool R4000::merge_store(u64 vaddr, T value, T keep_mask) {
         } else {
             store_be<T>(p, static_cast<T>((load_be<T>(p) & keep_mask) | value));
         }
-        if (SG_UNLIKELY(*store_code_)) bus_.code_written(host);
+        if (VB_UNLIKELY(*store_code_)) bus_.code_written(host);
         return true;
     }
     T old;
@@ -1740,7 +1740,7 @@ bool R4000::merge_store(u64 vaddr, T value, T keep_mask) {
 // Instruction execution
 // ---------------------------------------------------------------------------
 
-#define SG_REQUIRE_64BIT()      \
+#define VB_REQUIRE_64BIT()      \
     if (!ops64_enabled()) {     \
         raise(Exc::RI);         \
         return;                 \
@@ -1807,7 +1807,7 @@ void R4000::execute(u32 inst) {
         case 0x16: branch_likely(static_cast<s64>(r[rs]) <= 0, btarget); break;           // BLEZL
         case 0x17: branch_likely(static_cast<s64>(r[rs]) > 0, btarget); break;            // BGTZL
         case 0x18: {                                                                      // DADDI
-            SG_REQUIRE_64BIT();
+            VB_REQUIRE_64BIT();
             const u64 res = r[rs] + simm;
             if (((r[rs] ^ res) & (simm ^ res)) >> 63) {
                 raise(Exc::Ov);
@@ -1817,11 +1817,11 @@ void R4000::execute(u32 inst) {
             break;
         }
         case 0x19:  // DADDIU
-            SG_REQUIRE_64BIT();
+            VB_REQUIRE_64BIT();
             r[rt] = r[rs] + simm;
             break;
         case 0x1A: {  // LDL
-            SG_REQUIRE_64BIT();
+            VB_REQUIRE_64BIT();
             const u64 va = effective_address(r[rs], simm);
             const unsigned sh = 8 * (va & 7);
             u64 d;
@@ -1830,7 +1830,7 @@ void R4000::execute(u32 inst) {
             break;
         }
         case 0x1B: {  // LDR
-            SG_REQUIRE_64BIT();
+            VB_REQUIRE_64BIT();
             const u64 va = effective_address(r[rs], simm);
             const unsigned sh = 8 * (7 - (va & 7));
             u64 d;
@@ -1884,7 +1884,7 @@ void R4000::execute(u32 inst) {
             break;
         }
         case 0x27: {  // LWU
-            SG_REQUIRE_64BIT();
+            VB_REQUIRE_64BIT();
             u32 v;
             if (load<u32>(effective_address(r[rs], simm), v)) r[rt] = v;
             break;
@@ -1899,14 +1899,14 @@ void R4000::execute(u32 inst) {
         }
         case 0x2B: store<u32>(effective_address(r[rs], simm), static_cast<u32>(r[rt])); break;  // SW
         case 0x2C: {                                                           // SDL
-            SG_REQUIRE_64BIT();
+            VB_REQUIRE_64BIT();
             const u64 va = effective_address(r[rs], simm);
             const unsigned sh = 8 * (va & 7);
             merge_store<u64>(va, r[rt] >> sh, ~(~u64{0} >> sh));
             break;
         }
         case 0x2D: {  // SDR
-            SG_REQUIRE_64BIT();
+            VB_REQUIRE_64BIT();
             const u64 va = effective_address(r[rs], simm);
             const unsigned sh = 8 * (7 - (va & 7));
             merge_store<u64>(va, r[rt] << sh, ~(~u64{0} << sh));
@@ -1933,7 +1933,7 @@ void R4000::execute(u32 inst) {
             break;
         }
         case 0x34: {  // LLD
-            SG_REQUIRE_64BIT();
+            VB_REQUIRE_64BIT();
             const u64 va = effective_address(r[rs], simm);
             u64 v;
             if (!load<u64>(va, v)) return;
@@ -1947,7 +1947,7 @@ void R4000::execute(u32 inst) {
             break;
         }
         case 0x37: {  // LD
-            SG_REQUIRE_64BIT();
+            VB_REQUIRE_64BIT();
             u64 v;
             if (load<u64>(effective_address(r[rs], simm), v)) r[rt] = v;
             break;
@@ -1962,7 +1962,7 @@ void R4000::execute(u32 inst) {
             }
             break;
         case 0x3C:  // SCD
-            SG_REQUIRE_64BIT();
+            VB_REQUIRE_64BIT();
             if (llbit_) {
                 bool stored;
                 if (!store_conditional<u64>(effective_address(r[rs], simm), r[rt], stored)) return;
@@ -1972,7 +1972,7 @@ void R4000::execute(u32 inst) {
             }
             break;
         case 0x3F:  // SD
-            SG_REQUIRE_64BIT();
+            VB_REQUIRE_64BIT();
             store<u64>(effective_address(r[rs], simm), r[rt]);
             break;
 
@@ -2070,15 +2070,15 @@ void R4000::execute_special(u32 inst) {
         case 0x12: r[rd] = lo; break;        // MFLO
         case 0x13: lo = r[rs]; break;        // MTLO
         case 0x14:                           // DSLLV
-            SG_REQUIRE_64BIT();
+            VB_REQUIRE_64BIT();
             r[rd] = r[rt] << (r[rs] & 63);
             break;
         case 0x16:  // DSRLV
-            SG_REQUIRE_64BIT();
+            VB_REQUIRE_64BIT();
             r[rd] = r[rt] >> (r[rs] & 63);
             break;
         case 0x17:  // DSRAV
-            SG_REQUIRE_64BIT();
+            VB_REQUIRE_64BIT();
             r[rd] = static_cast<u64>(static_cast<s64>(r[rt]) >> (r[rs] & 63));
             break;
         case 0x18: {  // MULT
@@ -2096,15 +2096,15 @@ void R4000::execute_special(u32 inst) {
         case 0x1A: div32(r[rs], r[rt], hi, lo); break;   // DIV
         case 0x1B: divu32(r[rs], r[rt], hi, lo); break;  // DIVU
         case 0x1C:  // DMULT
-            SG_REQUIRE_64BIT();
+            VB_REQUIRE_64BIT();
             mul_s64(static_cast<s64>(r[rs]), static_cast<s64>(r[rt]), hi, lo);
             break;
         case 0x1D:  // DMULTU
-            SG_REQUIRE_64BIT();
+            VB_REQUIRE_64BIT();
             mul_u64(r[rs], r[rt], hi, lo);
             break;
         case 0x1E: {  // DDIV
-            SG_REQUIRE_64BIT();
+            VB_REQUIRE_64BIT();
             const s64 n = static_cast<s64>(r[rs]), d = static_cast<s64>(r[rt]);
             if (d == 0) {
                 lo = n >= 0 ? ~u64{0} : 1;
@@ -2119,7 +2119,7 @@ void R4000::execute_special(u32 inst) {
             break;
         }
         case 0x1F:  // DDIVU
-            SG_REQUIRE_64BIT();
+            VB_REQUIRE_64BIT();
             if (r[rt] == 0) {
                 lo = ~u64{0};
                 hi = r[rs];
@@ -2155,7 +2155,7 @@ void R4000::execute_special(u32 inst) {
         case 0x2A: r[rd] = static_cast<s64>(r[rs]) < static_cast<s64>(r[rt]); break;           // SLT
         case 0x2B: r[rd] = r[rs] < r[rt]; break;                                               // SLTU
         case 0x2C: {                                                                           // DADD
-            SG_REQUIRE_64BIT();
+            VB_REQUIRE_64BIT();
             const u64 res = r[rs] + r[rt];
             if (((r[rs] ^ res) & (r[rt] ^ res)) >> 63) {
                 raise(Exc::Ov);
@@ -2165,11 +2165,11 @@ void R4000::execute_special(u32 inst) {
             break;
         }
         case 0x2D:  // DADDU
-            SG_REQUIRE_64BIT();
+            VB_REQUIRE_64BIT();
             r[rd] = r[rs] + r[rt];
             break;
         case 0x2E: {  // DSUB
-            SG_REQUIRE_64BIT();
+            VB_REQUIRE_64BIT();
             const u64 res = r[rs] - r[rt];
             if (((r[rs] ^ r[rt]) & (r[rs] ^ res)) >> 63) {
                 raise(Exc::Ov);
@@ -2179,7 +2179,7 @@ void R4000::execute_special(u32 inst) {
             break;
         }
         case 0x2F:  // DSUBU
-            SG_REQUIRE_64BIT();
+            VB_REQUIRE_64BIT();
             r[rd] = r[rs] - r[rt];
             break;
         case 0x30: if (static_cast<s64>(r[rs]) >= static_cast<s64>(r[rt])) raise(Exc::Tr); break;  // TGE
@@ -2189,27 +2189,27 @@ void R4000::execute_special(u32 inst) {
         case 0x34: if (r[rs] == r[rt]) raise(Exc::Tr); break;                                      // TEQ
         case 0x36: if (r[rs] != r[rt]) raise(Exc::Tr); break;                                      // TNE
         case 0x38:                                                                                 // DSLL
-            SG_REQUIRE_64BIT();
+            VB_REQUIRE_64BIT();
             r[rd] = r[rt] << sa;
             break;
         case 0x3A:  // DSRL
-            SG_REQUIRE_64BIT();
+            VB_REQUIRE_64BIT();
             r[rd] = r[rt] >> sa;
             break;
         case 0x3B:  // DSRA
-            SG_REQUIRE_64BIT();
+            VB_REQUIRE_64BIT();
             r[rd] = static_cast<u64>(static_cast<s64>(r[rt]) >> sa);
             break;
         case 0x3C:  // DSLL32
-            SG_REQUIRE_64BIT();
+            VB_REQUIRE_64BIT();
             r[rd] = r[rt] << (sa + 32);
             break;
         case 0x3E:  // DSRL32
-            SG_REQUIRE_64BIT();
+            VB_REQUIRE_64BIT();
             r[rd] = r[rt] >> (sa + 32);
             break;
         case 0x3F:  // DSRA32
-            SG_REQUIRE_64BIT();
+            VB_REQUIRE_64BIT();
             r[rd] = static_cast<u64>(static_cast<s64>(r[rt]) >> (sa + 32));
             break;
         default: raise(Exc::RI); return;
@@ -2299,7 +2299,7 @@ struct R4000::Ops {
     static u64 zimm(const Op& o) { return o.inst & 0xFFFF; }
     static u64 btarget(const R4000& c, const Op& o) { return c.cur_pc_ + 4 + (simm(o) << 2); }
     static bool require64(R4000& c) {
-        if (SG_LIKELY(c.ops64_enabled())) return true;
+        if (VB_LIKELY(c.ops64_enabled())) return true;
         c.raise(Exc::RI);
         return false;
     }
@@ -2674,7 +2674,7 @@ void R4000::execute_cop0(u32 inst) {
     switch (f_rs(inst)) {
         case 0x00: gpr[rt] = sext32(cp0_read(rd)); break;  // MFC0
         case 0x01:                                          // DMFC0
-            SG_REQUIRE_64BIT();
+            VB_REQUIRE_64BIT();
             gpr[rt] = cp0_read(rd);
             break;
         case 0x04:                                          // MTC0
@@ -2682,7 +2682,7 @@ void R4000::execute_cop0(u32 inst) {
             io_ = io_ && !io_quiet();
             break;
         case 0x05:                                          // DMTC0
-            SG_REQUIRE_64BIT();
+            VB_REQUIRE_64BIT();
             cp0_write(rd, gpr[rt]);
             io_ = io_ && !io_quiet();
             break;
@@ -2710,7 +2710,7 @@ void R4000::execute_cop0(u32 inst) {
                         return;
                 }
             }
-            SG_LOG(Warn, "cpu", "unimplemented COP0 op %08x @ %016llx", inst,
+            VB_LOG(Warn, "cpu", "unimplemented COP0 op %08x @ %016llx", inst,
                    static_cast<unsigned long long>(cur_pc_));
             raise(Exc::RI);
             return;
@@ -2792,7 +2792,7 @@ void R4000::cp0_write(unsigned reg, u64 v) {
             const u32 old = status_;
             status_ = (status_ & ~kStatusWriteMask) | (v32 & kStatusWriteMask);
             if (const u32 cleared = old & ~status_ & (sr::KX | sr::SX | sr::UX)) narrow_addressing(cleared);
-            if ((old ^ status_) & sr::RE) SG_LOG(Warn, "cpu", "reverse-endian user mode not supported");
+            if ((old ^ status_) & sr::RE) VB_LOG(Warn, "cpu", "reverse-endian user mode not supported");
             update_mode();
             break;
         }
@@ -2837,7 +2837,7 @@ void R4000::cp0_write(unsigned reg, u64 v) {
 
 void R4000::tlb_write(unsigned index) {
     if (index >= tlb_entries_) {
-        SG_LOG(Warn, "cpu", "TLB write to invalid index %u", index);
+        VB_LOG(Warn, "cpu", "TLB write to invalid index %u", index);
         return;
     }
     TlbEntry& e = tlb_[index];
@@ -3272,6 +3272,6 @@ void R4000::cache_op_r10k(unsigned op, u64 vaddr, u64 paddr) {
     }
 }
 
-#undef SG_REQUIRE_64BIT
+#undef VB_REQUIRE_64BIT
 
-}  // namespace sg::mips
+}  // namespace vb::mips

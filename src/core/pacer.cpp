@@ -7,7 +7,7 @@
 #include <cmath>
 #include <thread>
 
-namespace sg {
+namespace vb {
 
 namespace {
 
@@ -132,4 +132,4 @@ double Pacer::cpu_speed() const {
     return 1.0 / std::clamp(hz_ / speed_rate_, kMinCpi, kMaxCpi);
 }
 
-}  // namespace sg
+}  // namespace vb

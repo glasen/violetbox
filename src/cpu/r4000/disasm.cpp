@@ -5,7 +5,7 @@
 #include <cstdarg>
 #include <cstdio>
 
-namespace sg::mips {
+namespace vb::mips {
 
 namespace {
 
@@ -19,7 +19,7 @@ constexpr const char* kCp0[32] = {"Index",    "Random",  "EntryLo0", "EntryLo1",
                                   "$21",      "$22",      "$23",     "$24",      "$25",     "ECC",      "CacheErr",
                                   "TagLo",    "TagHi",    "ErrorEPC", "$31"};
 
-std::string fmt(const char* f, ...) SG_PRINTF(1, 2);
+std::string fmt(const char* f, ...) VB_PRINTF(1, 2);
 std::string fmt(const char* f, ...) {
     char buf[128];
     va_list ap;
@@ -239,4 +239,4 @@ std::string disassemble(u32 i, u64 pc) {
     return fmt(".word 0x%08x", i);
 }
 
-}  // namespace sg::mips
+}  // namespace vb::mips

@@ -7,7 +7,7 @@
 
 #include "core/log.h"
 
-namespace sg {
+namespace vb {
 
 Pit8254::Pit8254(Scheduler& scheduler, double cpu_hz, std::array<double, 3> clock_hz)
     : scheduler_(scheduler), cpu_hz_(cpu_hz), clock_hz_(clock_hz) {
@@ -130,7 +130,7 @@ void Pit8254::load_count(unsigned c, u16 raw) {
             set_out(c, true);
             break;
     }
-    if (k.bcd) SG_LOG(Warn, "pit", "BCD counting not modelled (counter %u)", c);
+    if (k.bcd) VB_LOG(Warn, "pit", "BCD counting not modelled (counter %u)", c);
     schedule_next(c);
 }
 
@@ -370,4 +370,4 @@ void Pit8254::write(unsigned reg, u8 value) {
     }
 }
 
-}  // namespace sg
+}  // namespace vb

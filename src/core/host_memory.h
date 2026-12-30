@@ -11,7 +11,7 @@
 
 #include "core/types.h"
 
-namespace sg {
+namespace vb {
 
 class HostMemory {
 public:
@@ -48,4 +48,4 @@ struct LargePageAllocator {
     friend bool operator==(const LargePageAllocator&, const LargePageAllocator&) { return true; }
 };
 
-}  // namespace sg
+}  // namespace vb

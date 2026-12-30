@@ -15,7 +15,7 @@
 #include "core/store_port.h"
 #include "core/types.h"
 
-namespace sg {
+namespace vb {
 
 class Device {
 public:
@@ -137,10 +137,10 @@ public:
     void map_high_device(u64 base, u64 size, Device* device) { high_.push_back({base, size, device}); }
 
     template <typename T>
-    SG_FORCEINLINE bool read(u64 paddr, T& out) {
-        if (SG_LIKELY((paddr >> 32) == 0)) {
+    VB_FORCEINLINE bool read(u64 paddr, T& out) {
+        if (VB_LIKELY((paddr >> 32) == 0)) {
             const Page& p = pages_[paddr >> kPageShift];
-            if (SG_LIKELY(p.host != nullptr)) {
+            if (VB_LIKELY(p.host != nullptr)) {
                 out = load_be<T>(p.host + (paddr & kPageMask));
                 return true;
             }
@@ -152,19 +152,19 @@ public:
     }
 
     template <typename T>
-    SG_FORCEINLINE bool write(u64 paddr, T value) {
-        if (SG_LIKELY((paddr >> 32) == 0)) {
+    VB_FORCEINLINE bool write(u64 paddr, T value) {
+        if (VB_LIKELY((paddr >> 32) == 0)) {
             const Page& p = pages_[paddr >> kPageShift];
-            if (SG_LIKELY(p.host != nullptr && p.writable)) {
+            if (VB_LIKELY(p.host != nullptr && p.writable)) {
                 u8* const h = p.host + (paddr & kPageMask);
                 store_be<T>(h, value);
-                if (SG_UNLIKELY(p.code[(paddr & kPageMask) >> kCodePageShift]))
+                if (VB_UNLIKELY(p.code[(paddr & kPageMask) >> kCodePageShift]))
                     code_written(h - (paddr & ((u64{1} << kCodePageShift) - 1)));
                 return true;
             }
             // (Not by way of write_slow: a GL program writes little else.)
             if (p.device) {
-                if (SG_UNLIKELY(!p.device->write(static_cast<u32>(paddr) - p.device_base, sizeof(T), value))) write_error(paddr, sizeof(T));
+                if (VB_UNLIKELY(!p.device->write(static_cast<u32>(paddr) - p.device_base, sizeof(T), value))) write_error(paddr, sizeof(T));
                 return true;
             }
         }
@@ -219,4 +219,4 @@ private:
     }
 };
 
-}  // namespace sg
+}  // namespace vb

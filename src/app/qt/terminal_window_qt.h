@@ -11,7 +11,7 @@
 
 #include "app/terminal.h"
 
-namespace sg::app {
+namespace vb::app {
 
 class TerminalView : public QWidget {
     Q_OBJECT
@@ -70,4 +70,4 @@ private:
     TerminalView* view_;
 };
 
-}  // namespace sg::app
+}  // namespace vb::app

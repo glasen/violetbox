@@ -21,7 +21,7 @@
 #include "devices/pit8254.h"
 #include "devices/z85230.h"
 
-namespace sg::ip22 {
+namespace vb::ip22 {
 
 class Ioc2 {
 public:
@@ -143,4 +143,4 @@ private:
     std::function<void()> power_off_;
 };
 
-}  // namespace sg::ip22
+}  // namespace vb::ip22

@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <cstring>
 
-namespace sg::firmware {
+namespace vb::firmware {
 
 namespace {
 
@@ -402,4 +402,4 @@ std::unique_ptr<FileSystem> open_file_system(ReadAt partition) {
     return Efs::open(partition);
 }
 
-}  // namespace sg::firmware
+}  // namespace vb::firmware

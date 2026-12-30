@@ -15,10 +15,10 @@
 #include <stdlib.h>
 #endif
 
-namespace sg {
+namespace vb {
 
 template <typename T>
-SG_FORCEINLINE T byteswap(T v) {
+VB_FORCEINLINE T byteswap(T v) {
     static_assert(std::is_unsigned_v<T>, "byteswap requires an unsigned integer type");
     if constexpr (sizeof(T) == 1) {
         return v;
@@ -45,7 +45,7 @@ SG_FORCEINLINE T byteswap(T v) {
 }
 
 template <typename T>
-SG_FORCEINLINE T load_be(const void* p) {
+VB_FORCEINLINE T load_be(const void* p) {
     T v;
     std::memcpy(&v, p, sizeof(T));
     if constexpr (std::endian::native == std::endian::little) v = byteswap(v);
@@ -53,9 +53,9 @@ SG_FORCEINLINE T load_be(const void* p) {
 }
 
 template <typename T>
-SG_FORCEINLINE void store_be(void* p, T v) {
+VB_FORCEINLINE void store_be(void* p, T v) {
     if constexpr (std::endian::native == std::endian::little) v = byteswap(v);
     std::memcpy(p, &v, sizeof(T));
 }
 
-}  // namespace sg
+}  // namespace vb

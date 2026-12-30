@@ -27,7 +27,7 @@
 #include "core/types.h"
 #include "machine/ip22/gpu/layout.h"
 
-namespace sg::ip22 {
+namespace vb::ip22 {
 
 class ImpactGpu {
 public:
@@ -122,4 +122,4 @@ private:
     std::vector<unsigned> pages_up_, zst_up_;
 };
 
-}  // namespace sg::ip22
+}  // namespace vb::ip22

@@ -35,7 +35,7 @@
 
 #include <algorithm>
 
-namespace sg::ip22 {
+namespace vb::ip22 {
 
 namespace {
 
@@ -416,7 +416,7 @@ void Gr2Raster::plain_span() {
     u32* const depths = z_.data() + offset(0, y);
     const u8* dither[4] = {};
     if (kDithered)
-        for (int k = 0; k < 4; ++k) dither[k] = sg::ip22::kDithered[kBayer[k][y & 3]].data();
+        for (int k = 0; k < 4; ++k) dither[k] = vb::ip22::kDithered[kBayer[k][y & 3]].data();
     u64 drawn = 0;
     for (int x = first; x <= last; ++x, z += dz, r += dr, g += dg, b += db) {
         if (kDepth) {
@@ -588,4 +588,4 @@ void Gr2Raster::copy_gl(int sx, int sy, int w, int h, int dx, int dy, unsigned z
     }
 }
 
-}  // namespace sg::ip22
+}  // namespace vb::ip22

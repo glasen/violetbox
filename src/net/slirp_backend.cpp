@@ -5,7 +5,7 @@
 #include "net/install_server.h"
 #include "net/nfs_server.h"
 
-#if defined(SG_HAVE_SLIRP)
+#if defined(VB_HAVE_SLIRP)
 
 #if defined(_WIN32)
 #include <winsock2.h>
@@ -34,21 +34,21 @@
 // former. On Unix both take plain file descriptors.
 #if defined(SLIRP_CHECK_VERSION)
 #if SLIRP_CHECK_VERSION(4, 9, 0)
-#define SG_SLIRP_SOCKETS 1
+#define VB_SLIRP_SOCKETS 1
 #endif
 #endif
-#if defined(_WIN32) && !defined(SG_SLIRP_SOCKETS)
+#if defined(_WIN32) && !defined(VB_SLIRP_SOCKETS)
 #error "user-mode networking on Windows needs libslirp 4.9 or later"
 #endif
 
-namespace sg::net {
+namespace vb::net {
 
 namespace {
 
 // What libslirp's polling hands over, and the loop's own wake-up channel: a
 // pipe on Unix, a connected pair of loopback UDP sockets on Windows (whose
 // WSAPoll takes only sockets).
-#if defined(SG_SLIRP_SOCKETS)
+#if defined(VB_SLIRP_SOCKETS)
 using PollHandle = slirp_os_socket;
 #else
 using PollHandle = int;
@@ -74,7 +74,7 @@ public:
         if (!make_wake(error)) return false;
 
         SlirpConfig cfg{};
-#if defined(SG_SLIRP_SOCKETS)
+#if defined(VB_SLIRP_SOCKETS)
         cfg.version = 6;
 #else
         cfg.version = 4;
@@ -122,7 +122,7 @@ public:
             cb.notify = [](void* opaque) { static_cast<SlirpBackend*>(opaque)->wake(); };
             // Every socket is polled each time round the loop, so there is
             // nothing to do when libslirp registers one.
-#if defined(SG_SLIRP_SOCKETS)
+#if defined(VB_SLIRP_SOCKETS)
             cb.register_poll_socket = [](slirp_os_socket, void*) {};
             cb.unregister_poll_socket = [](slirp_os_socket, void*) {};
 #else
@@ -248,7 +248,7 @@ private:
             fds.assign(1, pollfd{wake_[0], POLLIN, 0});
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-#if defined(SG_SLIRP_SOCKETS)
+#if defined(VB_SLIRP_SOCKETS)
                 slirp_pollfds_fill_socket(
 #else
                 slirp_pollfds_fill(
@@ -330,16 +330,16 @@ std::unique_ptr<NetBackend> make_slirp_backend(const std::vector<PortForward>& f
     return backend;
 }
 
-}  // namespace sg::net
+}  // namespace vb::net
 
 #else
 
-namespace sg::net {
+namespace vb::net {
 bool slirp_available() { return false; }
 std::unique_ptr<NetBackend> make_slirp_backend(const std::vector<PortForward>&, const std::string&, std::string& error) {
     error = "this build has no user-mode networking (libslirp was not found)";
     return nullptr;
 }
-}  // namespace sg::net
+}  // namespace vb::net
 
 #endif

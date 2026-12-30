@@ -7,10 +7,10 @@
 
 #include "core/types.h"
 
-namespace sg::mips {
+namespace vb::mips {
 
 std::string disassemble(u32 inst, u64 pc);
 const char* gpr_name(unsigned reg);
 const char* cp0_name(unsigned reg);
 
-}  // namespace sg::mips
+}  // namespace vb::mips

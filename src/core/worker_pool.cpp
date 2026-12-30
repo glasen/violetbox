@@ -4,7 +4,7 @@
 
 #include <algorithm>
 
-namespace sg {
+namespace vb {
 
 WorkerPool::WorkerPool(unsigned threads) {
     for (unsigned i = 0; i < threads; ++i) threads_.emplace_back([this] { loop(); });
@@ -79,4 +79,4 @@ void WorkerPool::loop() {
     }
 }
 
-}  // namespace sg
+}  // namespace vb

@@ -19,7 +19,7 @@
 #include "mips_asm.h"
 #include "test.h"
 
-using namespace sg;
+using namespace vb;
 
 namespace {
 
@@ -1462,7 +1462,7 @@ TEST(ip19_venice_iris_gl_text_and_pixels) {
 // The folder with all ROMs: each file is known by its contents, the newest IO4 PROM wins, and what is missing is named.
 TEST(ip19_roms_are_found_by_contents) {
     namespace fs = std::filesystem;
-    const fs::path dir = fs::temp_directory_path() / "sg_ip19_roms_test";
+    const fs::path dir = fs::temp_directory_path() / "vb_ip19_roms_test";
     fs::remove_all(dir);
     fs::create_directories(dir);
     const auto save = [&](const char* name, const std::vector<u8>& d) {
@@ -1557,7 +1557,7 @@ TEST(ip19_cd_drive_takes_the_discs_of_its_set) {
     const auto dir = std::filesystem::temp_directory_path();
     ip19::Config c = empty_machine();
     c.cdrom_drive = true;
-    for (const char* name : {"sg_ip19_a.img", "sg_ip19_b.img"}) {
+    for (const char* name : {"vb_ip19_a.img", "vb_ip19_b.img"}) {
         c.cdroms.push_back((dir / name).string());
         std::ofstream(c.cdroms.back(), std::ios::binary) << std::string(4096, 'x');
     }
@@ -1620,7 +1620,7 @@ TEST(ip19_bus_clock_counter_starts_at_a_reset) {
 
 namespace {
 
-using namespace sg::test::as;
+using namespace vb::test::as;
 
 // A program for a machine's processors, all of which start it together: s0 is the processor's number, s1 the address of `shared`, a place in memory.
 struct Program {

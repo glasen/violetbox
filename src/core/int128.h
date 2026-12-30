@@ -6,7 +6,7 @@
 
 #include "core/types.h"
 
-namespace sg {
+namespace vb {
 
 inline void mul_u64(u64 a, u64 b, u64& hi, u64& lo) {
 #if defined(__SIZEOF_INT128__)
@@ -30,4 +30,4 @@ inline void mul_s64(s64 a, s64 b, u64& hi, u64& lo) {
     if (b < 0) hi -= static_cast<u64>(a);
 }
 
-}  // namespace sg
+}  // namespace vb

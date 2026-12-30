@@ -28,7 +28,7 @@
 
 #include "core/types.h"
 
-namespace sg::ip22 {
+namespace vb::ip22 {
 
 // A vertex in window coordinates: x, y relative to the window's lower left
 // (y up), z in depth buffer units (0 .. 2^24 - 1); colour 0..1 RGBA (or an
@@ -533,4 +533,4 @@ private:
     bool histogram_read_ = false;  // by the host, the first engine's
 };
 
-}  // namespace sg::ip22
+}  // namespace vb::ip22

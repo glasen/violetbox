@@ -12,7 +12,7 @@
 #include "machine/ip19/venice_color.h"
 #include "machine/ip19/venice_gl.h"
 
-namespace sg::ip19 {
+namespace vb::ip19 {
 
 namespace {
 
@@ -686,4 +686,4 @@ void VeniceGl::copy_texture(std::span<const u32> w) {
     texture = std::move(image);
 }
 
-}  // namespace sg::ip19
+}  // namespace vb::ip19

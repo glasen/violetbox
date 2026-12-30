@@ -16,7 +16,7 @@
 
 #include "core/types.h"
 
-namespace sg::jit::a64 {
+namespace vb::jit::a64 {
 
 // General registers. 31 is the zero register in most operand positions and
 // the stack pointer in a few (address bases, ADD/SUB immediate).
@@ -396,4 +396,4 @@ private:
     std::vector<Literal> literals_;
 };
 
-}  // namespace sg::jit::a64
+}  // namespace vb::jit::a64

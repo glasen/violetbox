@@ -12,7 +12,7 @@
 
 #include "core/types.h"
 
-namespace sg {
+namespace vb {
 
 class Kbc8042 {
 public:
@@ -82,4 +82,4 @@ private:
     IrqCallback irq_cb_;
 };
 
-}  // namespace sg
+}  // namespace vb

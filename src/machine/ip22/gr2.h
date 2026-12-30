@@ -47,7 +47,7 @@
 #include "machine/ip22/gr2_engine.h"
 #include "machine/ip22/gr2_raster.h"
 
-namespace sg::ip22 {
+namespace vb::ip22 {
 
 class Gr2 final : public GfxBoard {
 public:
@@ -167,4 +167,4 @@ private:
     bool convert_all_ = true;  // for more than the rows drawn to
 };
 
-}  // namespace sg::ip22
+}  // namespace vb::ip22

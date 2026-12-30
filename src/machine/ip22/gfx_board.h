@@ -11,7 +11,7 @@
 #include "machine/machine.h"
 #include "mem/bus.h"
 
-namespace sg::ip22 {
+namespace vb::ip22 {
 
 class GfxBoard : public Device, public Display {
 public:
@@ -45,4 +45,4 @@ private:
     std::function<void(u64)> stall_;
 };
 
-}  // namespace sg::ip22
+}  // namespace vb::ip22

@@ -20,7 +20,7 @@
 #include "devices/scsi_disk.h"
 #include "machine/ip22/hpc3.h"
 
-namespace sg {
+namespace vb {
 
 class Z85230;
 namespace net { class NetBackend; }
@@ -193,4 +193,4 @@ private:
     std::atomic<bool> disc_change_{false};  // host asked for the next disc
 };
 
-}  // namespace sg
+}  // namespace vb

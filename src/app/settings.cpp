@@ -16,7 +16,7 @@
 #include <shlobj.h>
 #endif
 
-namespace sg::app {
+namespace vb::app {
 
 const std::vector<CpuModel>& cpu_models() {
     // R4000 and R4400 share the pipeline; the R4000 has 8 KiB primary caches.
@@ -465,7 +465,7 @@ std::string file_in(const std::string& folder, const char* name) {
     if (folder.empty()) return name;
     std::error_code ec;
     std::filesystem::create_directories(folder, ec);
-    if (ec) SG_LOG(Warn, "settings", "cannot make %s: %s", folder.c_str(), ec.message().c_str());
+    if (ec) VB_LOG(Warn, "settings", "cannot make %s: %s", folder.c_str(), ec.message().c_str());
     return (std::filesystem::path(folder) / name).string();
 }
 
@@ -497,7 +497,7 @@ bool load_settings(const std::string& path, Settings& s, std::string& error) {
         const auto eq = line.find('=');
         std::string why;
         if (eq == std::string::npos || !set_option(loaded, line.substr(0, eq), line.substr(eq + 1), why)) {
-            SG_LOG(Warn, "settings", "%s:%u: %s", path.c_str(), number, why.empty() ? "not key=value" : why.c_str());
+            VB_LOG(Warn, "settings", "%s:%u: %s", path.c_str(), number, why.empty() ? "not key=value" : why.c_str());
         }
     }
     s = std::move(loaded);
@@ -538,4 +538,4 @@ bool save_settings(const std::string& path, const Settings& s, std::string& erro
     return true;
 }
 
-}  // namespace sg::app
+}  // namespace vb::app

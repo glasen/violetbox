@@ -4,7 +4,7 @@
 
 #include "core/log.h"
 
-namespace sg {
+namespace vb {
 
 Eeprom93Cxx::Eeprom93Cxx(unsigned words, unsigned addr_bits) : words_(words, 0xFFFF), addr_bits_(addr_bits) {}
 
@@ -146,4 +146,4 @@ void Eeprom93Cxx::execute_protect() {
     state_ = State::Idle;
 }
 
-}  // namespace sg
+}  // namespace vb

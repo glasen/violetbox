@@ -6,7 +6,7 @@
 #include <cstdio>
 #include <vector>
 
-namespace sg::test {
+namespace vb::test {
 
 struct Case {
     const char* name;
@@ -27,18 +27,18 @@ struct Registrar {
     Registrar(const char* name, void (*fn)()) { registry().push_back({name, fn}); }
 };
 
-}  // namespace sg::test
+}  // namespace vb::test
 
 #define TEST(name)                                                        \
     static void name();                                                   \
-    static const ::sg::test::Registrar name##_registrar(#name, name);     \
+    static const ::vb::test::Registrar name##_registrar(#name, name);     \
     static void name()
 
 #define CHECK(cond)                                                                   \
     do {                                                                              \
         if (!(cond)) {                                                                \
             std::fprintf(stderr, "  %s:%d: CHECK(%s) failed\n", __FILE__, __LINE__, #cond); \
-            ++::sg::test::failures();                                                 \
+            ++::vb::test::failures();                                                 \
         }                                                                             \
     } while (0)
 
@@ -50,6 +50,6 @@ struct Registrar {
             std::fprintf(stderr, "  %s:%d: CHECK_EQ(%s, %s) failed: 0x%llx != 0x%llx\n", __FILE__, \
                          __LINE__, #a, #b, static_cast<unsigned long long>(va_),                \
                          static_cast<unsigned long long>(vb_));                                 \
-            ++::sg::test::failures();                                                           \
+            ++::vb::test::failures();                                                           \
         }                                                                                       \
     } while (0)

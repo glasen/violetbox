@@ -14,7 +14,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace sg::app {
+namespace vb::app {
 
 TerminalView::TerminalView(Terminal& terminal, Send send, QWidget* parent)
     : QWidget(parent), terminal_(terminal), send_(std::move(send)) {
@@ -202,4 +202,4 @@ void QtTerminalWindow::hideEvent(QHideEvent* event) {
     emit visibility_changed(false);
 }
 
-}  // namespace sg::app
+}  // namespace vb::app

@@ -29,7 +29,7 @@ onyx/work/                        what the tests write
 ```
 
 The scripts need Python 3 with Pillow (`compare.py` NumPy as well), the emulator in `build/`
-(or `SG=`, for the Onyx's tests `SGBIN=`), and some gigabytes of disk space for each machine, as they work on copies.
+(or `VIOLETBOX=`, for the Onyx's tests `VB_IP19=`), and some gigabytes of disk space for each machine, as they work on copies.
 
 ## Building the programs
 

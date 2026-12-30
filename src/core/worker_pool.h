@@ -12,7 +12,7 @@
 #include <thread>
 #include <vector>
 
-namespace sg {
+namespace vb {
 
 class WorkerPool {
 public:
@@ -44,4 +44,4 @@ private:
     bool quit_ = false;
 };
 
-}  // namespace sg
+}  // namespace vb

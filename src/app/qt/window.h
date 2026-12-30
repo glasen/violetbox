@@ -6,7 +6,7 @@
 
 #include "app/settings.h"
 
-namespace sg::app {
+namespace vb::app {
 
 struct WindowOptions {
     // Where the Settings dialog saves; empty: the user's settings file, which
@@ -23,4 +23,4 @@ struct WindowOptions {
 int run_window(Settings settings, const WindowOptions& options, volatile std::sig_atomic_t& stop,
                volatile std::sig_atomic_t& next_disc);
 
-}  // namespace sg::app
+}  // namespace vb::app

@@ -17,7 +17,7 @@
 #include "machine/ip22/plane_order.h"
 #include "machine/ip22/memmap.h"
 
-namespace sg::ip22 {
+namespace vb::ip22 {
 
 namespace {
 
@@ -259,7 +259,7 @@ bool Newport::write(u32 offset, unsigned size, u64 value) {
     u32 reg;
     bool go;
     if (!decode(offset, reg, go)) return false;
-    if (SG_LIKELY(!display_register(reg & (size == 8 ? ~7u : ~3u)))) {
+    if (VB_LIKELY(!display_register(reg & (size == 8 ? ~7u : ~3u)))) {
         u32* const c = fifo_->claim();
         c[0] = size << 16 | offset;
         if (size == 8) c[1] = static_cast<u32>(value >> 32), c[2] = static_cast<u32>(value);
@@ -605,7 +605,7 @@ void Newport::draw() {
                 case 2:
                 case 3: draw_line(); return;
                 case 4: draw_aline(); return;
-                default: SG_LOG(Debug, "newport", "invalid address mode %u", (drawmode0_ >> 2) & 7); return;
+                default: VB_LOG(Debug, "newport", "invalid address mode %u", (drawmode0_ >> 2) & 7); return;
             }
         case 3: scr2scr(); return;
     }
@@ -2580,4 +2580,4 @@ bool Newport::Slot::read_is_pure(u32 offset, unsigned size) const {
     return true;
 }
 
-}  // namespace sg::ip22
+}  // namespace vb::ip22

@@ -7,7 +7,7 @@
 
 #include "core/types.h"
 
-namespace sg::ip19 {
+namespace vb::ip19 {
 
 inline u32 pack_color(const float* c) {
     u32 v = 0;
@@ -20,4 +20,4 @@ inline std::array<float, 4> unpack_color(u32 v) {
     return {part(0), part(8), part(16), part(24)};
 }
 
-}  // namespace sg::ip19
+}  // namespace vb::ip19

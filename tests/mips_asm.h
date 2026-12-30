@@ -5,7 +5,7 @@
 
 #include "core/types.h"
 
-namespace sg::test::as {
+namespace vb::test::as {
 
 enum Reg : unsigned {
     zero, at, v0, v1, a0, a1, a2, a3, t0, t1, t2, t3, t4, t5, t6, t7,
@@ -62,4 +62,4 @@ constexpr u32 TLBP = 0x42000008;
 constexpr u32 TLBWR = 0x42000006;
 constexpr u32 ERET = 0x42000018;
 
-}  // namespace sg::test::as
+}  // namespace vb::test::as

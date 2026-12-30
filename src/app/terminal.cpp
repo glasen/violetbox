@@ -4,7 +4,7 @@
 
 #include <algorithm>
 
-namespace sg::app {
+namespace vb::app {
 
 namespace {
 
@@ -320,4 +320,4 @@ void Terminal::csi(char final) {
     }
 }
 
-}  // namespace sg::app
+}  // namespace vb::app

@@ -12,7 +12,7 @@
 #include "firmware/font.h"
 #include "machine/machine.h"
 
-namespace sg::firmware {
+namespace vb::firmware {
 
 class Screen final : public Display {
 public:
@@ -81,4 +81,4 @@ private:
     int pointer_x_ = kWidth / 2, pointer_y_ = kHeight / 2;
 };
 
-}  // namespace sg::firmware
+}  // namespace vb::firmware

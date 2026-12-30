@@ -16,7 +16,7 @@
 #include <cstring>
 #include <thread>
 
-namespace sg::net {
+namespace vb::net {
 
 namespace {
 
@@ -86,16 +86,16 @@ std::unique_ptr<NetBackend> make_tap_backend(const std::string& name, std::strin
     return backend;
 }
 
-}  // namespace sg::net
+}  // namespace vb::net
 
 #else
 
-namespace sg::net {
+namespace vb::net {
 bool tap_available() { return false; }
 std::unique_ptr<NetBackend> make_tap_backend(const std::string&, std::string& error) {
     error = "TAP networking is only available on Linux";
     return nullptr;
 }
-}  // namespace sg::net
+}  // namespace vb::net
 
 #endif
