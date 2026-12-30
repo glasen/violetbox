@@ -118,6 +118,7 @@ private:
     u32 host_color(u32* alpha = nullptr);
     u32 blend(u32 src, int px, int py) const;
     u32 default_color(u32 colour) const;
+    u32 clear_color() const;
     u32 shaded_color(int x, int y) const;
     u32 reduce_rgb(u32 c, int x, int y) const;  // 8-8-8 to the stored depth
     u32 background_colour(int x, int y) const;  // COLORBACK for opaque patterns

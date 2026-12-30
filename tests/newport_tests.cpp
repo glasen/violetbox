@@ -406,6 +406,18 @@ TEST(newport_rgb24_fast_clear_takes_an_rgb_colour) {
     t.w(kDrawMode0 | kGo, 2u | (1u << 2) | (1u << 5) | (1u << 8) | (1u << 9));  // DRAW BLOCK
     CHECK_EQ(read24(t, 20, 20), 0xC06030u);
     CHECK_EQ(read24(t, 23, 21), 0xC06030u);
+    // At the smaller depths the upper bits of each colour are what is stored
+    // (glClear without dithering on the 8-bit board: 4 bits a pixel).
+    const u32 want[3] = {0xA, 0xD9, 0xC63};  // 1-2-1, 2-3-3 and 4-4-4 bits of B-G-R
+    for (u32 depth = 0; depth < 3; ++depth) {
+        t.w(kDrawMode1, (kRgb24 & ~(3u << 3)) | (depth << 3) | (1u << 17));
+        t.w(0x01C, 0xC06030);
+        t.w(kXYStartI, (20u << 16) | 20u);
+        t.w(kXYEndI, (23u << 16) | 21u);
+        t.w(kDrawMode0 | kGo, 2u | (1u << 2) | (1u << 5) | (1u << 8) | (1u << 9));
+        const u32 mask = depth == 0 ? 0xF : depth == 1 ? 0xFF : 0xFFF;
+        CHECK_EQ(read24(t, 20, 20) & mask, want[depth]);
+    }
 }
 
 TEST(newport_blend_source_alpha_over_frame_buffer_and_colorback) {
@@ -650,12 +662,12 @@ TEST(newport_fractional_line_ends) {
     }
 }
 
-// The line stipple repeats each bit LSREPEAT times and wraps after LSLENGTH
-// bits (17 here), most significant first.
+// The line stipple shows each bit LSREPEAT + 1 times (SGI's OpenGL writes a
+// factor less one) and wraps after LSLENGTH bits (17 here), most significant first.
 TEST(newport_line_stipple_repeat_and_length) {
     Rig t;
     line_mode(t, 9);
-    t.w(0x008, (0u << 24) | (2u << 8) | 2u);  // LSMODE: length 17, repeat 2, count 2
+    t.w(0x008, (0u << 24) | (1u << 8) | 1u);  // LSMODE: length 17, each bit twice
     t.w(0x00C, 0xA0000000u);                  // LSPATTERN: 1 0 1 0 0 ...
     t.w(kXYStartI, (0u << 16) | 4u);
     t.w(kXYEndI, (39u << 16) | 4u);

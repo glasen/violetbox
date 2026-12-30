@@ -581,21 +581,27 @@ void Newport::iterate_shade() {
     }
 }
 
-// COLORVRAM is an 8-8-8 B-G-R colour in RGB mode (the REX3 takes it in for
-// the DRAWDEPTH and RGBMODE set when it is written, as its specification
-// asks): IRIX clears its windows' backgrounds with greys such as 0xC1C1C1.
-u32 Newport::default_color(u32 src) const {
-    const unsigned depth = (drawmode1_ >> 3) & 3;
-    u32 c = fastclear_ ? colorvram_ : src;
-    switch (depth) {
+u32 Newport::default_color(u32 c) const {
+    switch ((drawmode1_ >> 3) & 3) {
         case 0: return (c & 0xF) * 0x11111111u;
         case 1: return (c & 0xFF) * 0x01010101u;
-        case 2:
-            if ((drawmode1_ & kDm1RgbMode) && fastclear_)
-                c = ((colorvram_ & 0xF00000) >> 12) | ((colorvram_ & 0xF000) >> 8) | ((colorvram_ & 0xF0) >> 4);
-            c &= 0xFFF;
-            return c | (c << 12);
+        case 2: return (c & 0xFFF) * 0x1001u;
         default: return c & 0xFFFFFF;
+    }
+}
+
+// COLORVRAM is an 8-8-8 B-G-R colour in RGB mode at every depth (the REX3
+// takes it in for the DRAWDEPTH and RGBMODE set when it is written, as its
+// specification asks), of which the pixel's bits are the upper ones: IRIX
+// clears its windows' backgrounds with greys such as 0xC1C1C1.
+u32 Newport::clear_color() const {
+    const u32 c = colorvram_;
+    if (!(drawmode1_ & kDm1RgbMode)) return default_color(c);
+    switch ((drawmode1_ >> 3) & 3) {
+        case 0: return default_color((c >> 20 & 8) | (c >> 13 & 6) | (c >> 7 & 1));
+        case 1: return default_color((c >> 16 & 0xC0) | (c >> 10 & 0x38) | (c >> 5 & 7));
+        case 2: return default_color((c >> 12 & 0xF00) | (c >> 8 & 0xF0) | (c >> 4 & 0xF));
+        default: return default_color(c);
     }
 }
 
@@ -636,7 +642,8 @@ u32 Newport::reduce_rgb(u32 c, int x, int y) const {
 
 // COLORBACK is ABGR8888 in RGB mode, an index otherwise.
 u32 Newport::background_colour(int x, int y) const {
-    if ((drawmode1_ & kDm1RgbMode) && !fastclear_) return reduce_rgb(colorback_, x, y);
+    if (fastclear_) return clear_color();
+    if (drawmode1_ & kDm1RgbMode) return reduce_rgb(colorback_, x, y);
     return default_color(colorback_);
 }
 
@@ -687,7 +694,7 @@ u32 Newport::source_color(int x, int y) {
     };
     if (fastclear_) {
         src_alpha_ = iterated_alpha();  // for the alpha test
-        return default_color(colorvram_);
+        return clear_color();
     }
     u32 host_alpha = 0xFF, colour;
     if (drawmode0_ & kDm0ColorHost) {
@@ -1152,7 +1159,7 @@ void Newport::draw_row(const Paint& p, int x, int y, int dx, int n, u32 pattern,
     // The colour of the pixel at column c; dithering looks at window positions.
     auto colour = [&](int c) {
         const int wx = x + (c - px0);
-        if (fastclear_) return default_color(colorvram_);
+        if (fastclear_) return clear_color();
         const u32 v = shaded_color(wx, y);
         return reduce ? reduce_rgb(v, wx, y) : v;
     };
@@ -1449,16 +1456,16 @@ void Newport::line_setup(bool fractional) {
 }
 
 // One step of the line stipple: LSPATTERN's top LSLENGTH bits rotate one
-// place each LSREPEAT pixels (LSRCOUNT counting them down).
+// place each LSREPEAT + 1 pixels (LSRCOUNT counting them down).
 void Newport::advance_line_stipple() {
-    u32 count = lsmode_ & 0xFF;
-    if (count == 0 || --count == 0) {
-        const unsigned length = ((lsmode_ >> 24) & 0xF) + 17, low = 32 - length;
-        const u32 top = ~0u << low;
-        lspattern_ = ((lspattern_ << 1) & top) | ((lspattern_ >> 31) << low) | (lspattern_ & ~top);
-        count = (lsmode_ >> 8) & 0xFF;
+    if (const u32 count = lsmode_ & 0xFF) {
+        lsmode_ = (lsmode_ & ~0xFFu) | (count - 1);
+        return;
     }
-    lsmode_ = (lsmode_ & ~0xFFu) | count;
+    const unsigned length = ((lsmode_ >> 24) & 0xF) + 17, low = 32 - length;
+    const u32 top = ~0u << low;
+    lspattern_ = ((lspattern_ << 1) & top) | ((lspattern_ >> 31) << low) | (lspattern_ & ~top);
+    lsmode_ = (lsmode_ & ~0xFFu) | (lsmode_ >> 8 & 0xFF);
 }
 
 void Newport::draw_line() {
