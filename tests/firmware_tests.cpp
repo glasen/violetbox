@@ -236,7 +236,7 @@ struct TestIndy {
     std::string path = (std::filesystem::temp_directory_path() / ("sg_firmware_test" + std::to_string(std::random_device{}()) + ".img")).string();
     std::unique_ptr<ip22::Indy> indy;
     std::string out;
-    explicit TestIndy(unsigned ram_mb = 32, bool graphics = false, const Bytes& image = disk(), const Bytes& cd = {}, u64 size = 0) {
+    explicit TestIndy(unsigned ram_mb = 32, bool graphics = false, const Bytes& image = disk(), const Bytes& cd = {}, u64 size = 0, const std::string& folder = "") {
         if (!cd.empty()) std::ofstream(path + ".cd", std::ios::binary).write(reinterpret_cast<const char*>(cd.data()), static_cast<std::streamsize>(cd.size()));
         std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(image.data()), static_cast<std::streamsize>(image.size()));
         if (size) std::filesystem::resize_file(path, size);
@@ -244,7 +244,7 @@ struct TestIndy {
         c.graphics = graphics, c.ram_mb = ram_mb, c.cpu_hz = 100e6, c.disk_image = path, c.console = graphics ? 'g' : 'd';
         if (!cd.empty()) c.cdrom_images = {path + ".cd"};
         indy = std::make_unique<ip22::Indy>(c);
-        indy->use_builtin_prom();
+        indy->use_builtin_prom(folder);
         indy->rtc().power_on();
         indy->set_serial_output([this](unsigned channel, u8 b) {
             if (channel == 1) out.push_back(static_cast<char>(b));
@@ -523,7 +523,7 @@ TEST(firmware_labels_a_new_disk) {
     for (const u64 size : {u64{300} << 20, u64{4} << 30, u64{3000} << 30}) {
         const Bytes b = new_volume_header(size);
         VolumeHeader h;
-        CHECK(b.size() == kBlock && read_volume_header(over(b), h) && h.partitions.size() == 16 && h.programs.empty());
+        CHECK(b.size() == kBlock && read_volume_header(over(b), h) && h.partitions.size() == 16 && h.programs.size() == 1);
         if (h.partitions.size() != 16) continue;
         const auto &root = h.partitions[0], &swap = h.partitions[1], &header = h.partitions[8], &whole = h.partitions[10];
         CHECK(header.offset == 0 && swap.offset == header.size && root.offset == swap.offset + swap.size);
@@ -601,4 +601,69 @@ TEST(firmware_installs_from_cd) {
         m.type("boot dksc(0,4,8)(sashARCS)\r");
         CHECK(m.until("hello"));
     }
+}
+
+TEST(firmware_installs_from_the_network) {
+    namespace fs = std::filesystem;
+    // Three folders: two with the tools ("sa" with the program that writes "hello"), one of them further down.
+    const fs::path top = fs::temp_directory_path() / ("sg_firmware_net" + std::to_string(std::random_device{}()));
+    const Bytes program = loader();
+    Bytes archive(3 * kBlock + program.size());
+    be32(archive, 0, 0xACED1234);
+    chars(archive, 32, "sashARCS"), be32(archive, 48, 3), be32(archive, 52, static_cast<u32>(program.size()));
+    chars(archive, 56, "mr"), be32(archive, 72, 1), be32(archive, 76, 700);
+    chars(archive, 80, "damaged"), be32(archive, 96, 0x7FFFFFFF), be32(archive, 100, 0xFFFFFFFF);
+    copy(archive, 3 * kBlock, program);
+    chars(archive, kBlock, "miniroot");
+    const auto store = [](const fs::path& path, const Bytes& b) {
+        fs::create_directories(path.parent_path());
+        std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(b.data()), static_cast<std::streamsize>(b.size()));
+    };
+    store(top / "one" / "disc" / "dist" / "sa", archive);
+    store(top / "two" / "sa", archive);
+    store(top / "three" / "dist" / "eoe", archive);
+    store(top / "one" / "prog", program);
+    {
+        const auto file = File([&](u64 at, u8* out, std::size_t n) { return over(archive)(at, out, n); }, archive.size(), {{0, 0, archive.size()}});
+        File f;
+        Bytes got;
+        CHECK(find_in_archive(file, "mr", f) && f.size() == 700 && f.read_all(got) && std::memcmp(got.data(), "miniroot", 8) == 0);
+        CHECK(!find_in_archive(file, "none", f) && !find_in_archive(file, "damaged", f) && !find_in_archive(File(Bytes(kBlock)), "mr", f));
+    }
+    {
+        TestIndy m(32, false, Bytes(kBlock), {}, 300u << 20, top.string());
+        CHECK(m.until("(press Esc"));
+        m.type("\x1B");
+        CHECK(m.until(">> "));
+        m.type("install\r");
+        CHECK(m.until("1  /two\r\n") && m.until("2  /one/disc/dist\r\n") && m.until(">> ") && m.seen.find("three") == std::string::npos);
+        m.type("install 3\r");
+        CHECK(m.until("from what?") && m.until(">> "));
+        m.type("install 2\r");
+        CHECK(m.until("hello") && m.until(">> "));
+        m.type("printenv tapedevice\r");
+        CHECK(m.until("=network(0)bootp()10.0.2.2:/one/disc/dist/sa\r\n") && m.until(">> "));
+        m.type("boot bootp()10.0.2.2:/one/prog\r");
+        CHECK(m.until("hello") && m.until(">> "));
+        for (const char* path : {"bootp()10.0.2.3:/one/prog", "bootp()/one/none", "bootp()/one/disc/dist/sa(none)", "bootp()/../secret"}) {
+            m.type(std::string("boot ") + path + "\r");
+            CHECK(m.until("Cannot start") && m.until(">> "));
+        }
+    }
+    {
+        // On the screen: choose the second, by way of "Back".
+        TestIndy m(32, true, disk(), {}, 0, top.string());
+        m.indy->run(1000000);
+        m.press("\x1B");
+        m.indy->run(1000000);
+        m.press("23");  // Install System, Back
+        m.indy->run(1000000);
+        m.press("2");
+        m.indy->run(1000000);
+        CHECK(m.screen() != nullptr);
+        m.click(800, 280 + 84 + 30);  // (these are wider)
+        CHECK(m.shows("hello"));
+    }
+    std::error_code ec;
+    fs::remove_all(top, ec);
 }

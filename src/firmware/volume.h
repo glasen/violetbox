@@ -76,6 +76,9 @@ protected:
     virtual u64 root() const = 0;
     virtual bool node(u64 inode, Node& out) const = 0;
 };
+// A file in an archive of installation tools ("sa": a table of up to 20 files,
+// then the files); false if it is none, or lacks the file.
+bool find_in_archive(const File& archive, const std::string& name, File& out);
 // The file system in a partition; null if it is neither EFS nor XFS.
 std::unique_ptr<FileSystem> open_file_system(ReadAt partition);
 

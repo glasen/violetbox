@@ -58,6 +58,10 @@ public:
         std::string graphics;  // the board's name; empty: none
         std::vector<Setting> settings;
         std::vector<Drive> drives;
+        // The server on the network, 10.0.2.2: a path's file on the host (empty: there is none), and
+        // the folders with installation tools. Not set: no server.
+        std::function<std::string(const std::string&)> network_file;
+        std::function<std::vector<std::string>()> distributions;
         std::function<u8(unsigned)> read_nvram;
         std::function<void(unsigned, u8)> write_nvram;
         std::function<void()> finish_nvram;  // after changes (its checksum)
@@ -99,10 +103,15 @@ private:
         std::string name;
     };
     struct Device {
-        enum class Kind { None, Console, Disk } kind = Kind::None;
+        enum class Kind { None, Console, Disk, Network } kind = Kind::None;
         const Drive* drive = nullptr;
         unsigned partition = 0;
         std::string file;
+    };
+    // What IRIX can be installed from.
+    struct Source {
+        std::string name, tools;  // the CD's volume header, or the archive on the network
+        std::string loader;
     };
     struct Running {
         std::array<u64, 32> registers{};  // of the program that started this one
@@ -150,6 +159,7 @@ private:
     static bool parse(const std::string& path, std::vector<std::pair<std::string, unsigned>>& parts, std::string& rest);
     u32 find_device(const std::string& path, Device& out) const;
     u32 open_file(const std::string& path, bool directory, Open& out) const;
+    u32 open_network_file(const std::string& path, Open& out) const;
     static ReadAt reader(ScsiDisk& disk, u64 base, u64 size);
 
     // Programs
@@ -172,10 +182,13 @@ private:
     // After power-on, with the settings that ask for it: the menu, or the monitor on the serial console.
     void wait_for_user();
     void enter_menu();
+    void choose_source(std::vector<Source> sources);
+    void show_menu(std::vector<std::string> items);
     void draw_menu();
     void choose(std::size_t item);
     void autoboot();
-    std::string install();  // from CD; returns what is wrong, if it cannot start
+    std::vector<Source> sources() const;
+    std::string install(const Source& source);  // returns what is wrong, if it cannot start
     void enter_monitor();
     void monitor_key(u8 c);
     void command(const std::string& line);
@@ -197,7 +210,9 @@ private:
     bool shift_ = false, control_ = false, caps_ = false, extended_ = false;
     std::vector<u8> packet_;   // from the mouse
     bool button_ = false, clicked_ = false;
-    std::size_t chosen_ = 0;   // in the menu
+    std::vector<std::string> items_;  // of the menu
+    std::vector<Source> sources_;     // which it lets choose from, if there are any
+    std::size_t chosen_ = 0;
     u64 autoboot_at_ = 0;
     u8 last_put_ = 0;
     u32 read_done_ = 0;  // of a console read that waits

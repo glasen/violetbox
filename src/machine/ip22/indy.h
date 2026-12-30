@@ -81,7 +81,8 @@ public:
     bool load_prom(const std::string& path, std::string& error);
     void load_prom_image(const u8* data, std::size_t size);
     // The built-in PROM instead of an image (see firmware/arcs.h); the Indy only.
-    void use_builtin_prom();
+    // It can also install from this folder, which the network serves (--netinstall).
+    void use_builtin_prom(const std::string& install_folder = "");
 
     void reset() override;
     // Loads a static big-endian MIPS ELF executable into memory and starts

@@ -364,6 +364,9 @@ std::vector<u8> new_volume_header(u64 size) {
     put16(28, cylinders & 0xFFFF), b[35] = static_cast<u8>(cylinders >> 16);
     put16(32, kHeads), put16(38, kTrack), put16(40, kSector);
     put32(68, blocks);
+    // One (empty) file: IRIX 5.3's dvhtool damages a header that has none, as it sorts the list of files.
+    std::memcpy(&b[72], "violet", 6);
+    put32(80, 2), put32(84, kSector);
     const auto partition = [&](unsigned n, u32 first, u32 count, u32 type) { put32(312 + n * 12, count), put32(316 + n * 12, first), put32(320 + n * 12, type); };
     partition(0, kHeader + swap, blocks - kHeader - swap, kXfs);
     partition(1, kHeader, swap, kRaw);
@@ -373,6 +376,25 @@ std::vector<u8> new_volume_header(u64 size) {
     for (std::size_t at = 0; at < kSector; at += 4) sum += be32(&b[at]);
     put32(504, 0u - sum);
     return b;
+}
+
+bool find_in_archive(const File& archive, const std::string& name, File& out) {
+    constexpr std::size_t kTable = 32, kEntry = 24, kName = 16, kEntries = 20;
+    u8 b[kSector];
+    std::size_t got = 0;
+    if (!archive.read(0, b, sizeof b, got) || got != sizeof b || be32(b) != 0xACED1234) return false;
+    for (std::size_t i = 0; i < kEntries; ++i) {
+        const u8* const e = b + kTable + i * kEntry;
+        const std::string found(reinterpret_cast<const char*>(e), static_cast<std::size_t>(std::find(e, e + kName, u8{0}) - e));
+        const u64 at = u64{be32(e + kName)} * kSector, size = be32(e + kName + 4);
+        if (found.empty() || found != name || at > archive.size() || size > archive.size() - at) continue;
+        out = File([archive](u64 offset, u8* to, std::size_t count) {
+            std::size_t n = 0;
+            return archive.read(offset, to, count, n) && n == count;
+        }, size, {{0, at, size}});
+        return true;
+    }
+    return false;
 }
 
 std::unique_ptr<FileSystem> open_file_system(ReadAt partition) {

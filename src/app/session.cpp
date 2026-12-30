@@ -79,7 +79,7 @@ bool Session::power_on(std::string& error) {
                 if (!read_prom(prom, image, error)) return false;
                 indy->load_prom_image(image.data(), image.size());
             } else if (s.load_elf.empty() && s.builtin_prom()) {
-                indy->use_builtin_prom();
+                indy->use_builtin_prom(s.net == "user" ? s.net_install : "");
             }
             indy->rtc().power_on();  // the clock follows the host's (UTC)
             machine = std::move(indy);

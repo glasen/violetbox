@@ -190,6 +190,25 @@ std::string InstallServer::resolve(const std::string& path) const {
     return end.first == root.end() ? p.string() : "";
 }
 
+std::vector<std::string> InstallServer::distributions() const {
+    constexpr int kDeepest = 3;  // such as disc1/overlay/dist
+    std::vector<std::string> found;
+    std::error_code ec;
+    const std::function<void(const std::string&, int)> search = [&](const std::string& path, int depth) {
+        const std::string folder = resolve(path), tools = resolve(path + "/sa");
+        if (!tools.empty() && fs::is_regular_file(tools, ec)) return found.push_back(path);
+        if (folder.empty() || depth == kDeepest) return;
+        for (fs::directory_iterator i(folder, ec), end; !ec && i != end; i.increment(ec))
+            if (std::error_code none; i->is_directory(none)) search(path + "/" + i->path().filename().string(), depth + 1);
+        ec.clear();
+    };
+    search("", 0);
+    // Whole systems first: patches lie deeper.
+    const auto place = [](const std::string& path) { return std::pair(std::count(path.begin(), path.end(), '/'), path); };
+    std::sort(found.begin(), found.end(), [&](const auto& a, const auto& b) { return place(a) < place(b); });
+    return found;
+}
+
 // --- Frames ---------------------------------------------------------------
 
 void InstallServer::send_ip(u8 protocol, const std::vector<u8>& segment, bool broadcast) {

@@ -244,7 +244,7 @@ what that machine can be fitted with and whether its PROM is there):
 | `--headless` | no window: both serial ports use the terminal |
 | `--screenshot FILE` | save the screen as a PPM picture at the end |
 | `--log LEVEL` | `error`, `warn`, `info`, `debug` or `trace`; the messages stay on the terminal |
-| `--debug LIST` | settings for work on the emulator, separated by commas (`--help debug` lists them): the unfinished built-in PROM, which starts an Indy without a PROM dump, but cannot install over the network yet (`prom=builtin`), turning the speed-ups off (`no-jit`, `no-block-cache`, `no-idle-skip`), clocks no such machine shipped with (`any-clock`), running a bare-metal MIPS program instead of the PROM (`elf=FILE`), with a test device in GIO expansion slot 0 (`test-device`), and so on |
+| `--debug LIST` | settings for work on the emulator, separated by commas (`--help debug` lists them): the unfinished built-in PROM, which starts an Indy without a PROM dump (`prom=builtin`), turning the speed-ups off (`no-jit`, `no-block-cache`, `no-idle-skip`), clocks no such machine shipped with (`any-clock`), running a bare-metal MIPS program instead of the PROM (`elf=FILE`), with a test device in GIO expansion slot 0 (`test-device`), and so on |
 
 ### The Onyx
 
@@ -365,7 +365,9 @@ ISO 9660, so a raw dump of the disc is used as it is. To install:
 With the built-in PROM (`--debug prom=builtin`, Indy only) step 2 is not
 needed: *Install System* in its menu, or `install` in its command monitor,
 labels a disk that is entirely empty by itself. The system's partition is
-marked as XFS; for an IRIX without XFS label the disk with `fx`.
+marked as XFS; for an IRIX without XFS label the disk with `fx`. If there is
+more than one IRIX to install, on the CD and in the folder of
+[`--netinstall`](#installing-irix-over-the-network), it asks which.
 
 For a set of discs, such as IRIX 6.5, give `--cdrom` once for each disc, in
 the order the installer reads them (Installation Tools first). When the
@@ -438,6 +440,11 @@ each (their `dist`, and `stand` from the Installation Tools), here
    `go`. IRIX 6.5's SNMP package reports that `/etc/init.d/snmp` is not
    found on a new disk; choose `continue`.
 5. `quit`, and let it restart the system.
+
+The built-in PROM (`--debug prom=builtin`) needs neither step 1 nor 2: its
+*Install System* finds the folders with installation tools (those with
+a file `sa`, up to three levels down) and labels an empty disk. It reads only what
+`--netinstall` serves, not files from other servers.
 
 IRIX's installer has no NFS client (it is a product of its own), so it reads
 the distributions through `rsh`, as it does from a real server.

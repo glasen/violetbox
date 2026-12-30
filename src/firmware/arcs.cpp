@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 
 #include "core/log.h"
 #include "firmware/program.h"
@@ -45,12 +46,15 @@ constexpr u32 kRestartBlock = 0x1100, kSaveArea = 512;  // in the same page; pro
 constexpr u32 kPage = 4096, kStack = 0x10000;
 constexpr u32 kSector = 512;
 constexpr const char* kInstaller = "sashARCS";
+constexpr const char* kServer = "10.0.2.2";
+constexpr const char* kNoSource = "There is no CD with IRIX's installation tools in the drive, and no folder with them on the network.";
 
 // Keys that are no characters
 enum Key : u8 { kUp = 0x80, kDown };
 constexpr Screen::Box kStopButton{140, 420, 440, 60};
-constexpr const char* kMenu[] = {"Start System", "Install System", "Command Monitor", "Restart", "Switch Off"};
-constexpr Screen::Box menu_button(std::size_t n) { return {140, 280 + static_cast<int>(n) * 84, 440, 60}; }
+constexpr const char* kMainMenu[] = {"Start System", "Install System", "Command Monitor", "Restart", "Switch Off"};
+constexpr std::size_t kMostSources = 7;  // in the menu, whose last item leads back
+constexpr Screen::Box menu_button(std::size_t n, bool wide) { return {140, 280 + static_cast<int>(n) * 84, wide ? 900 : 440, 60}; }
 
 // ARCS component classes and types
 enum Class : u32 { kSystemClass, kProcessorClass, kCacheClass, kMemoryClass, kAdapterClass, kControllerClass, kPeripheralClass };
@@ -150,12 +154,13 @@ void Arcs::service() {
             return;
         case Task::Menu: {
             const auto c = next_key();
-            const std::size_t items = std::size(kMenu);
+            const std::size_t items = items_.size();
             if (std::exchange(clicked_, false)) {
                 for (std::size_t n = 0; n < items; ++n)
-                    if (menu_button(n).holds(screen_.pointer_x(), screen_.pointer_y())) return choose(n);
+                    if (menu_button(n, !sources_.empty()).holds(screen_.pointer_x(), screen_.pointer_y())) return choose(n);
             }
             if (!c) return;
+            if (*c == 0x1B && !sources_.empty()) return enter_menu();
             if (*c >= '1' && *c < '1' + items) return choose(*c - std::size_t{'1'});
             if (*c == '\r') return choose(chosen_);
             if (*c == kUp || *c == kDown) {
@@ -484,6 +489,17 @@ u32 Arcs::find_device(const std::string& path, Device& out) const {
         out.kind = Device::Kind::Console;
         return out.file.empty() ? kOk : kInvalid;
     }
+    if (parts[0].first == "network" || parts[0].first == "bootp") {
+        // "network(0)bootp()10.0.2.2:/folder/file"; without a name it is the server too.
+        if (!host_.network_file || parts[0].second != 0) return kNoDevice;
+        const std::size_t colon = out.file.find(':');
+        if (colon != std::string::npos) {
+            if (colon && out.file.substr(0, colon) != kServer) return kNoDevice;
+            out.file.erase(0, colon + 1);
+        }
+        out.kind = Device::Kind::Network;
+        return kOk;
+    }
     if (parts[0] != std::pair<std::string, unsigned>{"scsi", 0}) return kNoDevice;
     for (const auto& [name, number] : parts) {
         if (name == "disk" || name == "cdrom") {
@@ -500,11 +516,36 @@ u32 Arcs::find_device(const std::string& path, Device& out) const {
     return kOk;
 }
 
+// "folder/file", or "folder/sa(member)" for a file in an archive.
+u32 Arcs::open_network_file(const std::string& path, Open& out) const {
+    std::string name = path, member;
+    if (const std::size_t at = path.rfind('('); at != std::string::npos && path.back() == ')') {
+        name = path.substr(0, at), member = path.substr(at + 1, path.size() - at - 2);
+    }
+    const std::string file = host_.network_file(name);
+    const auto stream = std::make_shared<std::ifstream>(file, std::ios::binary | std::ios::ate);
+    if (file.empty() || !*stream) return kNoEntry;
+    const std::streamoff size = stream->tellg();
+    if (size < 0) return kIoError;
+    out.kind = Open::Kind::File;
+    out.type = kNetworkPeripheral;
+    out.file = File([stream](u64 offset, u8* to, std::size_t count) {
+        stream->clear();
+        stream->seekg(static_cast<std::streamoff>(offset));
+        return bool(stream->read(reinterpret_cast<char*>(to), static_cast<std::streamsize>(count)));
+    }, static_cast<u64>(size), {{0, 0, static_cast<u64>(size)}});
+    out.name = member.empty() ? name.substr(name.rfind('/') + 1) : member;
+    if (member.empty()) return kOk;
+    const File archive = std::move(out.file);
+    return find_in_archive(archive, member, out.file) ? kOk : kNoEntry;
+}
+
 // Finds a file, or a directory, or the whole partition where the path names no file.
 u32 Arcs::open_file(const std::string& path, bool directory, Open& out) const {
     Device d;
     if (const u32 error = find_device(path, d)) return error;
     if (d.kind == Device::Kind::Console) return kOk;
+    if (d.kind == Device::Kind::Network) return directory ? u32{kNotDirectory} : open_network_file(d.file, out);
     ScsiDisk& disk = *d.drive->disk;
     const u64 bytes = disk.host_size();
     out.disk = &disk;
@@ -1109,24 +1150,58 @@ void Arcs::open_window() {
 void Arcs::wait_for_user() { graphical_ ? enter_menu() : enter_monitor(); }
 
 void Arcs::enter_menu() {
+    sources_.clear();
+    show_menu({std::begin(kMainMenu), std::end(kMainMenu)});
+}
+
+void Arcs::choose_source(std::vector<Source> sources) {
+    if (sources.size() > kMostSources) {
+        sources.resize(kMostSources);
+        notice_ = "There are more: \"install\" in the command monitor lists them.";
+    }
+    std::vector<std::string> names;
+    for (const Source& s : sources) names.push_back(s.name.size() > 38 ? s.name.substr(0, 35) + "..." : s.name);
+    names.push_back("Back");
+    sources_ = std::move(sources);
+    show_menu(std::move(names));
+}
+
+void Arcs::show_menu(std::vector<std::string> items) {
     task_ = Task::Menu;
+    items_ = std::move(items);
     chosen_ = 0;
     clicked_ = false;
     take_screen();
-    screen_.text(140, 280 + static_cast<int>(std::size(kMenu)) * 84 + 20, std::exchange(notice_, {}), 1, 0xFFFFFFFF);
+    if (!sources_.empty()) screen_.text(140, 240, "Install IRIX from:", 1, 0xFFFFFFFF);
+    screen_.text(140, 280 + static_cast<int>(items_.size()) * 84 + 20, std::exchange(notice_, {}), 1, 0xFFFFFFFF);
     draw_menu();
 }
 
 void Arcs::draw_menu() {
-    for (std::size_t n = 0; n < std::size(kMenu); ++n) screen_.button(menu_button(n), format("%u  %s", static_cast<unsigned>(n + 1), kMenu[n]), n == chosen_);
+    for (std::size_t n = 0; n < items_.size(); ++n)
+        screen_.button(menu_button(n, !sources_.empty()), format("%u  %s", static_cast<unsigned>(n + 1), items_[n].c_str()), n == chosen_);
 }
 
 void Arcs::choose(std::size_t item) {
     task_ = Task::None;
+    const auto install_from = [this](const Source& source) {
+        if (notice_ = install(source); !notice_.empty()) enter_menu();
+    };
+    if (!sources_.empty()) {
+        if (item >= sources_.size()) return enter_menu();
+        return install_from(Source(sources_[item]));
+    }
     switch (item) {
         case 0: autoboot(); break;
         case 1:
-            if (notice_ = install(); !notice_.empty()) enter_menu();
+            if (std::vector<Source> all = sources(); all.size() > 1) {
+                choose_source(std::move(all));
+            } else if (all.empty()) {
+                notice_ = kNoSource;
+                enter_menu();
+            } else {
+                install_from(all[0]);
+            }
             break;
         case 2: enter_monitor(); break;
         case 3: stay_ = true, host_.restart(); break;
@@ -1146,15 +1221,24 @@ void Arcs::autoboot() {
     }
 }
 
-// The CD's own loader does it: it copies the installer to the disk's swap partition and starts it.
-std::string Arcs::install() {
-    std::string cd;
-    for (const Drive& d : host_.drives) {
-        const std::string path = format("scsi(0)cdrom(%u)rdisk(0)partition(8)", d.id);
+std::vector<Arcs::Source> Arcs::sources() const {
+    std::vector<Source> all;
+    const auto add = [&](const std::string& name, const std::string& tools, const std::string& loader) {
         Open o;
-        if (d.cdrom && cd.empty() && open_file(path + kInstaller, false, o) == kOk) cd = path;
-    }
-    if (cd.empty()) return "There is no CD with IRIX's installation tools in the drive.";
+        if (open_file(loader, false, o) == kOk) all.push_back({name, tools, loader});
+    };
+    for (const Drive& d : host_.drives)
+        if (const std::string cd = format("scsi(0)cdrom(%u)rdisk(0)partition(8)", d.id); d.cdrom) add("CD-ROM", cd, cd + kInstaller);
+    if (host_.distributions)
+        for (const std::string& path : host_.distributions()) {
+            const std::string archive = std::string("network(0)bootp()") + kServer + ":" + path + "/sa";
+            add(path.empty() ? "Network" : path, archive, archive + "(" + kInstaller + ")");
+        }
+    return all;
+}
+
+// IRIX's own loader does it: it copies the installer to the disk's swap partition and starts it.
+std::string Arcs::install(const Source& source) {
     Device target;
     if (find_device(*environment("SystemPartition"), target) || target.kind != Device::Kind::Disk || !target.drive->disk->host_writable())
         return "There is no disk to install on.";
@@ -1168,8 +1252,8 @@ std::string Arcs::install() {
         if (std::any_of(start.begin(), start.end(), [](u8 b) { return b != 0; })) return "The disk is neither empty nor IRIX's. Label it with fx to use it.";
         if (!disk.host_write(0, first.data(), first.size())) return "The disk cannot be written to.";
     }
-    define("tapedevice", cd);
-    if (const u32 error = run({cd + kInstaller, "OSLoadOptions=mini"})) return "The CD's installation tools do not start: " + std::string(explain(error)) + ".";
+    define("tapedevice", source.tools);
+    if (const u32 error = run({source.loader, "OSLoadOptions=mini"})) return "The installation tools do not start: " + std::string(explain(error)) + ".";
     return {};
 }
 
@@ -1233,7 +1317,7 @@ void Arcs::command(const std::string& line) {
             "  exit                  back to the menu (on the screen)\n"
             "  hinv                  the hardware\n"
             "  init                  restart the PROM\n"
-            "  install               install IRIX from CD\n"
+            "  install [NUMBER]      install IRIX, from CD or the network\n"
             "  ls PATH               a directory, such as dksc(0,1,0)/\n"
             "  off                   switch the machine off\n"
             "  printenv [NAME]       the settings\n"
@@ -1261,7 +1345,15 @@ void Arcs::command(const std::string& line) {
         task_ = Task::None;
         host_.restart();
     } else if (name == "install") {
-        if (const std::string problem = install(); !problem.empty()) say(problem + "\n");
+        const std::vector<Source> all = sources();
+        const std::size_t n = words.empty() ? 1 : std::strtoul(words[0].c_str(), nullptr, 10);
+        if (all.empty()) return say(std::string(kNoSource) + "\n");
+        if ((words.empty() && all.size() > 1) || n < 1 || n > all.size()) {
+            say("Install IRIX from what? Type \"install\" and the number.\n");
+            for (std::size_t i = 0; i < all.size(); ++i) say(format("  %u  %s\n", static_cast<unsigned>(i + 1), all[i].name.c_str()));
+        } else if (const std::string problem = install(all[n - 1]); !problem.empty()) {
+            say(problem + "\n");
+        }
     } else if (name == "ls" && words.size() == 1) {
         Open o;
         if (const u32 error = open_file(words[0], true, o)) return say(words[0] + ": " + explain(error) + "\n");

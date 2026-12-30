@@ -34,6 +34,8 @@ public:
     // The file or folder a guest's path names, or empty if there is none or
     // it lies outside the folder served.
     std::string resolve(const std::string& path) const;
+    // The paths of what can be installed from: the folders with the installation tools ("sa") in them.
+    std::vector<std::string> distributions() const;
 
 private:
     struct Tcp;

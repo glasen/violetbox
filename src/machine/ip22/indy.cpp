@@ -18,6 +18,7 @@
 
 #include "core/log.h"
 #include "machine/ip22/memmap.h"
+#include "net/install_server.h"
 
 namespace sg::ip22 {
 
@@ -304,7 +305,7 @@ void Indy::load_prom_image(const u8* data, std::size_t size) {
     std::memcpy(prom_.get(), data, size < kPromMaxSize ? size : kPromMaxSize);
 }
 
-void Indy::use_builtin_prom() {
+void Indy::use_builtin_prom(const std::string& install_folder) {
     if (config_.board != Board::Indy) throw std::invalid_argument("the built-in PROM is for the Indy only");
     using Setting = firmware::Arcs::Setting;
     firmware::Arcs::Host h;
@@ -360,6 +361,11 @@ void Indy::use_builtin_prom() {
         kbc.write_command(0xD4), kbc.write_data(0xF4);  // the mouse reports
         while (kbc.read_status() & 1) kbc.read_data();
     };
+    if (!install_folder.empty()) {
+        const auto server = std::make_shared<net::InstallServer>(install_folder, nullptr);
+        h.network_file = [server](const std::string& path) { return server->resolve(path); };
+        h.distributions = [server] { return server->distributions(); };
+    }
     h.restart = [this] { reset_pending_ = true; };
     h.power_off = [this] { powered_off_ = true; };
     firmware_ = std::make_unique<firmware::Arcs>(cpu_, bus_, std::span<u8>(prom_.get(), kPromMaxSize), std::move(h));
