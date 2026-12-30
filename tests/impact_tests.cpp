@@ -537,6 +537,34 @@ void arm(Rig& t, int x, int y, int w, int h, unsigned type, u32 xfrmode) {
 }
 }  // namespace
 
+// The upper half of the window is the user's command port again; a
+// doubleword, or a word with bit 6 set, starts the command the address names.
+TEST(impact_command_addresses) {
+    for (bool ports : {false, true}) {
+        Rig t;
+        t.ports = ports;
+        auto answer = [&] {
+            CHECK(t.r(kFlagSet) & (1u << 17));
+            t.w(kFlagClear, 1u << 17);
+            return t.r(0x70014);
+        };
+        const u32 one = 0x3F800000;
+        t.w(0xD1050, 0x4A);  // command A2 with three words: the projection matrix's first element
+        CHECK(!(t.r(kFlagSet) & (1u << 17)));
+        t.w(kFifo, 1);
+        t.w(kFifo, 1);
+        CHECK_EQ(answer(), one);
+        t.w64(0xD1010, 0x4B00000001ull);  // the first two in one store
+        t.w(kFifo, 1);
+        CHECK_EQ(answer(), 0u);
+        t.w(0xF1330, 0xA20C);  // a word with bit 6 clear: like any other
+        t.w(0xF0148, 0x4A);    // data the command still waits for
+        t.w(0xD1050, 1);
+        t.w(kFifo, 1);
+        CHECK_EQ(answer(), one);
+    }
+}
+
 // PIO: a write transfer takes doublewords through char_h:char_l (each line
 // in a fresh doubleword); a read gives them back through char_h's execute
 // alias (high half) and char_l.

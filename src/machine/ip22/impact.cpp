@@ -24,6 +24,7 @@ constexpr u32 kPriv = 0x50000, kPrivSize = 0x10000;
 constexpr u32 kDcb = 0x60000, kDcbTiming = 0x68000, kDcbEnd = 0x70000;
 constexpr u32 kUser = 0x70000, kUserEnd = 0x7C000;
 constexpr u32 kRss = 0x7C000, kRssExec = 0x7D000, kRssEnd = 0x7E000;
+constexpr u32 kCommands = 0x80000;
 
 // HQ3 privileged registers (offsets from 0x50000)
 constexpr u32 kHqFlagSet = 0x08, kHqFlagClear = 0x0C, kHqFlagEnSet = 0x10, kHqFlagEnClear = 0x14;
@@ -305,6 +306,19 @@ bool Impact::write(u32 offset, unsigned size, u64 value) {
             offer_tail();
             return true;
         }
+    }
+    if (offset >= kCommands && size >= 4) {
+        // The same port, but a doubleword, or a word with bit 6 set, starts a
+        // command that the address names: its number in 18:12 and 3, 4 less
+        // its data words in 5:4 (IRIX 5.3's GL library; 6.5's writes the
+        // command words themselves).
+        const FifoPort& p = user_port_;
+        if ((size == 8 || (offset & 0x40)) && !p.in_command && !p.pixel_words && !ctx_words_)
+            user_word(((offset >> 11 & 0xFE) | (offset >> 3 & 1)) << 8 | (4 - (offset >> 4 & 3)) * 4);
+        if (size == 8) user_word(static_cast<u32>(value >> 32));
+        user_word(static_cast<u32>(value));
+        offer_tail();
+        return true;
     }
     return write_other(offset, size, value);
 }

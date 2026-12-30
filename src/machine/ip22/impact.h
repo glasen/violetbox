@@ -14,6 +14,7 @@
 //   0x68000-0x6803F   DCB per-device timing registers
 //   0x70000-0x7BFFF   HQ3 user registers: status, flags, command FIFO port
 //   0x7C000-0x7CFFF   raster (RSS) registers; at +0x1000 a write also executes
+//   0x80000-0xFFFFF   the user's command FIFO port again, the address naming the command
 //
 // Drawing arrives as command FIFO words: commands from 0x1000 up write
 // raster registers (0x400 = execute after the write); lower ones go to the
