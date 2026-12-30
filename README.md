@@ -241,6 +241,10 @@ It starts with the built-in PROM. To use SGI's, `--roms` needs these files, unde
   is used, which starts both systems; `--debug prom=3.14` takes another;
 - only for IO4 PROMs before version 4.00: the graphics board's ROM, IRIX 5.3's `GE10prom.u`.
 
+Installing IRIX on the Onyx with the built-in PROM ends with an error from `flashio`: IRIX
+wants to update the IO4 board's PROM and finds the one there newer. That is harmless;
+go on with `quit`.
+
 The Onyx has a key switch, not
 a power button: shut IRIX down (`init 0`, or *System > Shut Down System* on the desktop), and the machine
 goes off when it has finished. (A real one then waits in the PROM's menu for somebody to turn the key. To
