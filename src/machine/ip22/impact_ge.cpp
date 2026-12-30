@@ -43,7 +43,7 @@ enum : u32 {
     kUpdateRasterPos = 0x0D6, kLoadRasterPosInfo = 0x0D7, kBlendColour = 0x0D9, kSwapTmesh = 0x0DC,
     kLmcColourOn = 0x0DD, kLmcColourOff = 0x0DE, kIrisNormal = 0x0DF, kPolygonOffset = 0x0E7, kPolygonOffsetModes = 0x0E8,
     kGetMaterial = 0x0EE, kGetLight = 0x0EF, kBitmapRows = 0x090, kGeneralBitmap = 0x091, kBitmapMove = 0x092,
-    kBitmap = 0x094, kRssRegShadow = 0x07C, kRssRegSet = 0x07F, kPixelState = 0x080, kSendPixels = 0x08D,
+    kBitmap = 0x094, kRssRegShadow = 0x07C, kRssRegSet = 0x07F, kPixelState = 0x080, kSendPixels = 0x08D, kCopyBlock53 = 0x08E,
     kInitColourTable = 0x089, kImageRect53 = 0x087, kNoPipeline53 = 0x088, kTlNoTable = 0x09B, kTlSubloadEnd = 0x09C, kWriteDmaGeSetup = 0x09D,
     kInitPixelStateEram = 0x0CD, kSaveRss = 0x0D2, kRestoreRss = 0x0D3, kGetPixels = 0x0DB, kSaveTexmode = 0x0E9,
     kRestoreTexmode = 0x0EA, kRssRegShadowIdx = 0x0EC, kTexGeniv = 0x05A, kTexGenPlaneHeader = 0x05B,
@@ -922,6 +922,25 @@ bool ImpactGe::run_token(u32 cmd, const u32* d, unsigned n) {
             std::copy(d, d + 8, s.send_pixels.begin());
             s.send_pixels_pending = 1;
             break;
+        case kCopyBlock53: {
+            // glCopyPixels on High and Solid IMPACT: a strip of the read buffer
+            // through the pixel pipeline to the raster position. The source's
+            // corner (14, 15), width and height less one (21, 22), the
+            // strip's place in the image (24, 25), words a row (6 + 7, a GE's each), the
+            // elements' type (4) and the transfer mode (19).
+            if (n < 34) return false;
+            const u32 w = d[21] + 1, h = d[22] + 1;
+            s.pix.eram_shift = 0x40;
+            pix_write(kPixElementType - s.pix.eram_shift, d[4]);
+            s.tl_rect = {d[24], d[25], d[21], d[22], h << 16 | (w & 0xFFFF)};
+            s.pixel_in_window = 0;
+            s.xfrmode = d[19];
+            read_block(d[14] << 16 | d[15], (d[14] + d[21]) << 16 | (d[15] + d[22]), true);
+            const std::vector<u32> strip = raster_.ge_read_words();
+            s.send_pixels = {d[6], d[7], 0, h, 0, 1, kCopyPixels53, 0};
+            draw_pixels(strip.data(), static_cast<unsigned>(strip.size()), true);
+            break;
+        }
         case kWriteDmaGeSetup:
             // An image (or texels) by host DMA in one transfer: the image
             // rectangle's transfer size gives its rows and width.
@@ -1854,8 +1873,12 @@ void ImpactGe::end_bracket() {
 // 3) or stencil (SAVE_RSS's planes). GET_PIXELS' word bit 1 asks for a PIO
 // read.
 void ImpactGe::get_pixels(bool pio) {
-    State& s = s_;
-    s.pixel_op = 2;
+    s_.pixel_op = 2;
+    read_block(s_.pixel_block[0], s_.pixel_block[1], pio);
+}
+
+void ImpactGe::read_block(u32 start, u32 end, bool pio) {
+    const State& s = s_;
     const u32 p = s.pixel_planes;
     const bool stencil = (p & 0x1C00000) == 0x1800000 || (p & 0x1C0000) == 0x180000;
     const bool depth = !stencil && ((s.xfrmode >> 4) & 0xF) == 2 && (s.xfrmode & 0xF) == 3;
@@ -1865,7 +1888,7 @@ void ImpactGe::get_pixels(bool pio) {
     const bool pairs = rgb12_pair() || ci_pair();
     const u32 drb = pairs ? w : (w & ~0x3FFu) | (second && b ? b : a);
     if (!bracket_) raster_.ge_bracket(true, &draw()), bracket_ = true;
-    raster_.ge_read_pixels(draw(), s.pixel_block[0], s.pixel_block[1], s.xfrmode, pio, drb, from & 4 ? 4 : pairs && second,
+    raster_.ge_read_pixels(draw(), start, end, s.xfrmode, pio, drb, from & 4 ? 4 : pairs && second,
                            stencil ? 2 : depth ? 1 : 0);
 }
 

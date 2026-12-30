@@ -244,6 +244,7 @@ private:
     void ge_rss_write(u32 reg, u32 value) override { rss_write(reg, value, false); }
     void ge_read_pixels(const GeDraw& d, u32 block_start, u32 block_end, u32 xfrmode, bool pio, u32 drb, u32 field,
                         unsigned zst) override;
+    std::vector<u32> ge_read_words() override;
     void ge_clear_colour(const GeDraw& d, u32 colour) override;
     void ge_clear_zst(const GeDraw& d, bool depth, u32 value, u32 mask) override;
     void ge_read_data(const u32* words, unsigned n) override;

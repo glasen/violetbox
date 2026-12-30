@@ -953,6 +953,18 @@ void Impact::ge_read_pixels(const GeDraw& d, u32 block_start, u32 block_end, u32
     block();
 }
 
+std::vector<u32> Impact::ge_read_words() {
+    std::vector<u32> out;
+    xfer_.width = static_cast<unsigned>(std::abs(xfer_.x1 - xfer_.x0) + 1);  // (the host's transfer size is of its own transfers)
+    while (xfer_.armed && xfer_.line < xfer_.lines) {
+        std::vector<u8> l = transfer_line_out();
+        l.resize((l.size() + 3) / 4 * 4);
+        for (std::size_t i = 0; i < l.size(); i += 4) out.push_back(u32{l[i]} << 24 | u32{l[i + 1]} << 16 | u32{l[i + 2]} << 8 | l[i + 3]);
+    }
+    xfer_ = {};
+    return out;
+}
+
 // A texture readback: its rows go to the host's DMA reads.
 void Impact::ge_tex_read(const GeTexture& t, u32 xfrmode, bool raw, unsigned rows, unsigned w) {
     settle_pixels();

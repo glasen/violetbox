@@ -149,6 +149,8 @@ public:
     // the depth / stencil buffer; the host's DMA or PIO reads follow.
     virtual void ge_read_pixels(const GeDraw& d, u32 block_start, u32 block_end, u32 xfrmode, bool pio, u32 drb, u32 field,
                                 unsigned zst) = 0;
+    // The block armed so, for the GE itself: its rows in whole words.
+    virtual std::vector<u32> ge_read_words() = 0;
     // A clear of the window cut to the scissor box: colour buffer (`colour`
     // as 8-8-8-8 or an index, through d's plane masks), or depth / stencil.
     virtual void ge_clear_colour(const GeDraw& d, u32 colour) = 0;
@@ -480,6 +482,7 @@ private:
     void bitmap_rows(const u32* words, unsigned n);
     void draw_pixels(const u32* words, unsigned n, bool seen);
     void get_pixels(bool pio);
+    void read_block(u32 start, u32 end, bool pio);
     bool pipeline(const std::vector<u8>& bytes, unsigned out_w, unsigned out_h, unsigned sent_rows, unsigned sent_stride,
                   unsigned out_comps, std::vector<std::vector<double>>& rows);
     u32 pix_read(u32 addr) const;

@@ -1321,8 +1321,18 @@ TEST(impact_gl_as_irix53_sends_it) {
     tok(t, 0x03B, {0xFFFFFFFF, 0, 0xFFFFFFFF, 0});  // COLOR_MASK: red and blue
     CHECK_EQ(state(0x236), 0x492492u | 0x924924u);
 
-    // The library names the window's pages: front and back stay apart.
     tok(t, 0x03B, {0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF});
+    // glCopyPixels: two pixels from the corner to the raster position and one on.
+    tok(t, 0x08E, {0, 0, 0, 0, 1, 0, 2, 0, 0, 1, 0x22, 0, 0x99, 0, 0, 0, 0, 5, 0x18, 0xC10080, 0x4009, 1, 0, 1, 1, 0, 0, 2, 0x18, 0xC10080, 0x4001, 1, 0, 1});
+    CHECK_EQ(gl_pixel(t, 33, 32), 0x332211u);
+    CHECK_EQ(gl_pixel(t, 34, 32), 0xCCBBAAu);
+
+    // The same with two GEs, each with one of the two words.
+    tok(t, 0x08E, {0, 0, 0, 0, 1, 0, 1, 1, 0, 1, 0x22, 0, 0x99, 0, 0, 0, 0, 5, 0x18, 0xC10080, 0x4009, 1, 0, 1, 0, 0, 0, 2, 0x18, 0xC10080, 0x4001, 1, 0, 1});
+    CHECK_EQ(gl_pixel(t, 32, 32), 0x332211u);
+    CHECK_EQ(gl_pixel(t, 33, 32), 0xCCBBAAu);
+
+    // The library names the window's pages: front and back stay apart.
     tok(t, 0x07C, {2, 7});
     t.w(kFifo, 0x80000000u | 28);  // (the fill mode draws into B and reads it)
     for (u32 v : {0x0C000161u, 0x0C412203u, 0x1FAu, 0x0C00016Du, 0xC8240u, 0x248u, 0x111u}) t.w(kFifo, v);
@@ -1959,6 +1969,7 @@ struct TriangleList final : ImpactRaster {
     void ge_bracket(bool, const GeDraw*) override {}
     void ge_rss_write(u32, u32) override {}
     void ge_read_pixels(const GeDraw&, u32, u32, u32, bool, u32 pages, u32 field, unsigned) override { read = {pages, field}; }
+    std::vector<u32> ge_read_words() override { return {}; }
     void ge_clear_colour(const GeDraw&, u32) override {}
     void ge_clear_zst(const GeDraw&, bool, u32, u32) override {}
     void ge_tex_load(const GeTexLoad&, unsigned, const u8*, unsigned) override {}
