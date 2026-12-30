@@ -19,12 +19,17 @@ OpenGL and IRIS GL programs.
     <td align="center"><sub>IRIX 6.5.22 on the R10000 Indigo², Maximum IMPACT</sub></td>
     <td align="center"><sub>IRIX 5.3 on the Indy: IRIS GL demos</sub></td>
   </tr>
+</table>
+
+<table>
   <tr>
-    <td><img src="docs/screenshots/indy-prom-menu.png" alt="The System Maintenance Menu of the Indy's boot PROM"></td>
-    <td><img src="docs/screenshots/irix53-login.png" alt="The graphical login of IRIX 5.3"></td>
+    <td width="33%"><img src="docs/screenshots/onyx-builtin-prom.png" alt="The menu of Violetbox's built-in PROM on an Onyx with four R10000 processors, RealityEngine2 and 256 MB"></td>
+    <td width="33%"><img src="docs/screenshots/indy-prom-menu.png" alt="The System Maintenance Menu of the Indy's boot PROM"></td>
+    <td width="33%"><img src="docs/screenshots/irix53-login.png" alt="The graphical login of IRIX 5.3"></td>
   </tr>
   <tr>
-    <td align="center"><sub>The Indy's boot PROM</sub></td>
+    <td align="center"><sub>The built-in PROM on the largest Onyx</sub></td>
+    <td align="center"><sub>SGI's PROM of the Indy, from a dump</sub></td>
     <td align="center"><sub>The login of IRIX 5.3</sub></td>
   </tr>
 </table>
@@ -45,17 +50,14 @@ the Qt window and a faster processor emulation.
 
 ## Quick start
 
-Violetbox does not include any SGI software: you need a dump of the machine's
-boot PROM and, for IRIX, your own installation CDs.
+All you need for IRIX is your own installation CDs. Violetbox has its own boot
+PROM, so no dump of SGI's is needed.
 
-1. [Build it](#building) and start it once. It makes the folder
-   `~/.local/share/violetbox`.
-2. Put your PROM dump in its `roms` folder, under any name. Violetbox
-   recognises it and picks the right one for each machine.
-3. Open *Machine > Settings*: choose the machine, make a new NVRAM and a new
-   blank disk image (4 GB suits both versions of IRIX), and power on. To see the
-   PROM's menu, this is all you need.
-4. Install IRIX, either [from CD images](#installing-irix-on-a-new-disk) or
+1. [Build it](#building) and start it.
+2. Open *Machine > Settings*: choose the machine, make a new NVRAM and a new
+   blank disk image (4 GB suits both versions of IRIX), and power on. The PROM's
+   menu appears.
+3. Install IRIX, either [from CD images](#installing-irix-on-a-new-disk) or
    [over the network](#installing-irix-over-the-network) from a folder with
    the CDs' contents, which saves changing discs.
 
@@ -149,18 +151,19 @@ libslirp or Vulkan was not found.
 
 ## Running
 
-Violetbox does not include any SGI software. You need your own dumps of
-the boot PROMs and, for IRIX, your own installation media.
+Violetbox does not include any SGI software: for IRIX you need your own
+installation media. The machines start with Violetbox's built-in PROM, which
+stands in for SGI's: it shows a menu, starts and installs IRIX, and has a command
+monitor (`help` lists its commands).
 
-Put your PROM dumps, under any names, in a `roms` folder: the one in the
-Violetbox folder (below), or one in the folder you start it from, or one
-named with `--roms`. Violetbox recognises each dump (by its checksum,
-or else the version string inside it) and starts each machine with the
-newest one that suits it: an Indy (IP24) PROM for the Indy, 5.3 Rev B10
+To use SGI's own PROMs instead, put your dumps, under any names, in a folder and
+name it with `--roms` or in *Machine > Settings*. Violetbox recognises each dump
+(by its checksum, or else the version string inside it) and starts each machine
+with the newest one that suits it: an Indy (IP24) PROM for the Indy, 5.3 Rev B10
 (070-9101-011) or later with an R5000, 5.0 Rev B6 (070-9101-007) or later
-with an R4600, an IP22 PROM for the Indigo². An Indy without a graphics
-board needs a 5.3 PROM: earlier ones set up the graphics board without first
-checking that one is fitted, and stop with a bus error. If there is none
+with an R4600, an IP22 PROM for the Indigo² (5.3 for IMPACT). An Indy without a
+graphics board needs a 5.3 PROM: earlier ones set up the graphics board without
+first checking that one is fitted, and stop with a bus error. If there is none
 that fits, it says which it needs. Dumps read with each pair of
 bytes swapped are recognised and put right as they are loaded.
 
@@ -170,8 +173,11 @@ powered off: choose the NVRAM, disk and CD-ROM images and the rest in
 Given options on the command line, it powers on at once with them:
 
 ```sh
-# The PROM (from ./roms), with the serial console on the terminal
+# The built-in PROM, with the serial console on the terminal
 build/violetbox --nvram indy.nvram --graphics none --headless
+
+# The same with SGI's PROM, from a folder with dumps
+build/violetbox --roms roms --nvram indy.nvram --graphics none --headless
 
 # IRIX from an installed disk, with the CD available
 build/violetbox --nvram indy.nvram --disk irix.img --cdrom irix53.img --cpu r4400sc@175
@@ -199,15 +205,15 @@ command line only.
 `r4400sc-2mb` is the R4400SC with 2 MB of secondary cache.
 
 The options (`violetbox --help` lists them too, and `violetbox --help indy`
-what that machine can be fitted with and whether its PROM is there):
+what that machine can be fitted with and which PROM it starts with):
 
 | Option | Meaning |
 |---|---|
-| `--machine indy\|indigo2\|indigo2-impact\|indigo2-r10000\|onyx` | the machine (default Indy): `indigo2` is the teal Indigo² (IP22), `indigo2-impact` the purple Indigo² IMPACT with an R4400 (IP22; needs the 5.3 PROM), `indigo2-r10000` the Indigo² IMPACT 10000 (IP28, with its own PROM), `onyx` the Onyx (IP19 or IP25; see *The Onyx*). Combinations of machine, processor, clock, graphics and memory that SGI never sold are refused with the choices that would fit: see the table above |
+| `--machine indy\|indigo2\|indigo2-impact\|indigo2-r10000\|onyx` | the machine (default Indy): `indigo2` is the teal Indigo² (IP22), `indigo2-impact` the purple Indigo² IMPACT with an R4400 (IP22), `indigo2-r10000` the Indigo² IMPACT 10000 (IP28), `onyx` the Onyx (IP19 or IP25; see *The Onyx*). Combinations of machine, processor, clock, graphics and memory that SGI never sold are refused with the choices that would fit: see the table above |
 | `--cpu MODEL[@MHZ]` | processor module, and the clock it runs at, e.g. `r4400sc@175` (default: the machine's usual module and clock). For the Onyx also how many: `2x`, `4x`, `4xr4400sc@150` |
 | `--ram MB` | memory size: 16, 32, 48, 64, 80, 96, 128, 144, 160, 192 or 256 (one or two banks of 16, 32, 64 or 128; default 64); on the Indigo² up to three banks (384); on the IP28 up to three banks of 64, 128, 256 or 512 (512 in two at most; 1024 in all); the Onyx has 128 (default) or 256 |
 | `--graphics xl8\|xl24\|xz\|elan\|extreme\|solid-impact\|high-impact\|high-impact-aa\|max-impact\|none` | the machine's own board is the default: the 24-bit Newport in the Indy and the teal Indigo², Maximum IMPACT with 4 MB of texture memory in the two IMPACT models. `high-impact-1mb` and `max-impact-1mb` have 1 MB of texture memory. The Onyx has `re2`. The Indy and the teal Indigo² also run with no board (the console is then on the first serial port). The 3D graphics of the IMPACT boards and of `re2` are drawn on this computer's graphics card (Vulkan 1.2), which textured programs need to run at full speed; a colour may differ by a step here and there from what the processor draws. `BOARD,cpu` leaves the drawing to the processor, which also draws where there is no suitable card |
-| `--roms DIR` | the folder with all ROM files, from which the one the machine needs is chosen (default `./roms`, else `roms` in the Violetbox folder) |
+| `--roms DIR` | start with SGI's PROM, not the built-in one: a folder with ROM files, from which the one the machine needs is chosen |
 | `--nvram FILE` | NVRAM (the DS1386, and on the Indigo² the serial EEPROM), loaded at start and saved whenever the guest changes it |
 | `--console graphics\|serial` | write the PROM's console setting to the NVRAM at power-on: the screen and keyboard, or serial port 1 (default: the screen, if there is a graphics board) |
 | `--disk FILE` / `--cdrom FILE` | SCSI disk (ID 1) / CD-ROM (ID 4) image; repeat `--cdrom` for a set of discs |
@@ -222,11 +228,11 @@ what that machine can be fitted with and whether its PROM is there):
 | `--headless` | no window: both serial ports use the terminal |
 | `--screenshot FILE` | save the screen as a PPM picture at the end |
 | `--log LEVEL` | `error`, `warn`, `info`, `debug` or `trace`; the messages stay on the terminal |
-| `--debug LIST` | settings for work on the emulator, separated by commas (`--help debug` lists them): the unfinished built-in PROM, which starts a machine without a PROM dump (`prom=builtin`), turning the speed-ups off (`no-jit`, `no-block-cache`, `no-idle-skip`), clocks no such machine shipped with (`any-clock`), running a bare-metal MIPS program instead of the PROM (`elf=FILE`), with a test device in GIO expansion slot 0 (`test-device`), and so on |
+| `--debug LIST` | settings for work on the emulator, separated by commas (`--help debug` lists them): turning the speed-ups off (`no-jit`, `no-block-cache`, `no-idle-skip`), clocks no such machine shipped with (`any-clock`), running a bare-metal MIPS program instead of the PROM (`elf=FILE`), with a test device in GIO expansion slot 0 (`test-device`), and so on |
 
 ### The Onyx
 
-It needs these ROM files in the ROM folder, under any names:
+It starts with the built-in PROM. To use SGI's, `--roms` needs these files, under any names:
 
 - the PROM of the processor board: IP19 for the R4400, IP25 for the R10000
   (`--cpu r10000`);
@@ -234,8 +240,6 @@ It needs these ROM files in the ROM folder, under any names:
   board (IRIX 6.5.22 has version 4.21, 5.3 has 3.14). Of several the newest
   is used, which starts both systems; `--debug prom=3.14` takes another;
 - only for IO4 PROMs before version 4.00: the graphics board's ROM, IRIX 5.3's `GE10prom.u`.
-
-With the built-in PROM (`--debug prom=builtin`) it needs none of them.
 
 The Onyx has a key switch, not
 a power button: shut IRIX down (`init 0`, or *System > Shut Down System* on the desktop), and the machine
@@ -263,9 +267,8 @@ replace `dcsoRND` with `cso` in `/var/sysgen/master.d/kdsp_a2`, write the line
 
 Violetbox keeps its settings in `~/.config/violetbox/settings.ini` and its
 other files in `~/.local/share/violetbox` (or where `XDG_CONFIG_HOME` and
-`XDG_DATA_HOME` say): the message log `violetbox.log`, and `roms`, `diskImages` and `nvram` folders for PROM
-dumps, disk and CD-ROM images and NVRAM files, where the file choosers
-start. Started headless, it looks for PROMs in the same `roms` folder.
+`XDG_DATA_HOME` say): the message log `violetbox.log`, and `diskImages` and `nvram`
+folders for disk and CD-ROM images and NVRAM files, where the file choosers start.
 
 Started from a terminal, the window carries on in the background and the
 terminal is free again at once; its messages go to `violetbox.log`
@@ -336,18 +339,16 @@ IRIX CDs carry an SGI volume header and an EFS file system rather than
 ISO 9660, so a raw dump of the disc is used as it is. To install:
 
 1. Create a blank (sparse) disk image, e.g. `truncate -s 2G irix.img`.
-2. From the PROM's Command Monitor, run `fx` from the CD:
-   `boot -f dksc(0,4,8)sashARCS dksc(0,4,7)stand/fx.ARCS --x`, then
-   `repartition/rootdrive` and `label/sync`.
-3. Choose *Install System Software* from the maintenance menu and install
-   from the CD-ROM as on a real Indy.
+2. Start the machine with it and the CD, and choose *Install System* in the PROM's
+   menu (or `install` in its command monitor). A disk that is entirely empty is
+   labelled at once, its system partition as XFS; for an IRIX without XFS label the
+   disk with `fx`. If there is more than one IRIX to install, on the CD and in the
+   folder of [`--netinstall`](#installing-irix-over-the-network), it asks which.
 
-With the built-in PROM (`--debug prom=builtin`) step 2 is not
-needed: *Install System* in its menu, or `install` in its command monitor,
-labels a disk that is entirely empty by itself. The system's partition is
-marked as XFS; for an IRIX without XFS label the disk with `fx`. If there is
-more than one IRIX to install, on the CD and in the folder of
-[`--netinstall`](#installing-irix-over-the-network), it asks which.
+With SGI's PROM label the disk yourself: from its Command Monitor run `fx` from the CD,
+`boot -f dksc(0,4,8)sashARCS dksc(0,4,7)stand/fx.ARCS --x`, then in it
+`repartition/rootdrive` and `label/sync`. Then choose *Install System Software*
+and install from the CD-ROM as on a real Indy.
 
 For a set of discs, such as IRIX 6.5, give `--cdrom` once for each disc, in
 the order the installer reads them (Installation Tools first). When the
@@ -402,29 +403,30 @@ machine can reach it. The folder holds the contents of the CDs, one folder
 each (their `dist`, and `stand` from the Installation Tools), here
 `disc1/dist` and `disc1/stand`; the paths may be any.
 
-1. In the PROM's Command Monitor, set the address (a new NVRAM has it already) and label a new disk with
-   `fx` (`fx.64` on the R10000 Indigo², else `fx.ARCS`), then in it
-   `repartition/rootdrive` and `label/sync`:
-   ```
-   setenv netaddr 10.0.2.15
-   boot -f bootp()10.0.2.2:/disc1/stand/fx.64 --x
-   ```
-2. Choose *Install System Software*, then *Remote Directory*, with
-   `10.0.2.2` as the host and `/disc1/dist` as the directory.
-3. On a new disk the installer offers to make a file system: answer `yes`,
+1. Choose *Install System* in the PROM's menu, or `install` in its command monitor.
+   It finds the folders with installation tools (those with a file `sa`, up to
+   three levels down), asks which if there are several, and labels an empty disk.
+2. On a new disk the installer offers to make a file system: answer `yes`,
    then `y`, and 4096 for the block size. It then asks for the machine's
    network address: `10.0.2.15`, netmask `255.255.255.0`.
-4. In `inst`, open the distributions with `from 10.0.2.2:/disc1/dist`,
+3. In `inst`, open the distributions with `from 10.0.2.2:/disc1/dist`,
    `from 10.0.2.2:/disc2/dist` and so on. For a standard system:
    `keep *`, `install standard`, then `conflicts` until there are none, and
    `go`. IRIX 6.5's SNMP package reports that `/etc/init.d/snmp` is not
    found on a new disk; choose `continue`.
-5. `quit`, and let it restart the system.
+4. `quit`, and let it restart the system.
 
-The built-in PROM (`--debug prom=builtin`) needs neither step 1 nor 2: its
-*Install System* finds the folders with installation tools (those with
-a file `sa`, up to three levels down) and labels an empty disk. It reads only what
-`--netinstall` serves, not files from other servers.
+With SGI's PROM, step 1 is longer. In its Command Monitor set the address and label a
+new disk with `fx` (`fx.64` on the R10000 Indigo², else `fx.ARCS`), then in it
+`repartition/rootdrive` and `label/sync`:
+
+```
+setenv netaddr 10.0.2.15
+boot -f bootp()10.0.2.2:/disc1/stand/fx.64 --x
+```
+
+Then choose *Install System Software* and *Remote Directory*, with `10.0.2.2` as the host
+and `/disc1/dist` as the directory.
 
 IRIX's installer has no NFS client (it is a product of its own), so it reads
 the distributions through `rsh`, as it does from a real server.
@@ -548,7 +550,7 @@ made in this fork: Copyright (C) 2026 their authors, as the Git history names th
 Violetbox is free software, licensed under the GNU General Public License,
 version 2 or (at your option) any later version; see [LICENSE](LICENSE).
 
-It does not include SGI PROM images, IRIX or any other SGI software; users
+It does not include SGI's PROMs, IRIX or any other SGI software; users
 supply their own. SGI, Indy, IRIX and related names are trademarks of their
 respective owners. Violetbox is an independent project, not affiliated
 with or endorsed by them.

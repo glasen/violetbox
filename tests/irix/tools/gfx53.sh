@@ -1,9 +1,9 @@
 #!/bin/bash
-# gfx53.sh "SECONDS..." [--at SECONDS ACTION]...: starts a copy of the installed IRIX 5.3 (onyx53-clean.img) from the graphical PROM without a serial
+# gfx53.sh "SECONDS..." [--at SECONDS ACTION]...: starts a copy of the installed IRIX 5.3 (onyx53-clean.img) with the graphical console, without a serial
 # login; pictures at SECONDS go to $RUN/pSECONDS.ppm ($RUN: work/run53), all of them to $RUN/sheet.png. TRACE=1: the trace in $RUN/gfx.err.
 # SCRIPT=FILE: a sh script of this computer that root runs in IRIX from second 41 on (PORT: a free port here); its output: $RUN/script.out.
 # DISKS="--disk FILE ...": more disks. GPU=1: this computer's graphics card draws.
-# PROM=3.14 NV=work/disk/onyx53-nvram-g.bin: with the IO4 PROM of IRIX 5.3 and its settings.
+# ROMS=FOLDER (whole path): with SGI's PROMs. PROM=3.14 NV=work/disk/onyx53-nvram-g.bin: with the IO4 PROM of IRIX 5.3 and its settings.
 repo=$(realpath "$(dirname "$(realpath "$0")")/../../.."); cd "$repo/../onyx" || exit 1; R=$PWD/${RUN:-work/run53}; mkdir -p "$R"; rm -f "$R"/p*.ppm; T=($1); shift
 cp --reflink=auto --sparse=always "${DISK:-work/disk/onyx53-clean.img}" "$R/gfx.img"; chmod u+w "$R/gfx.img"; cp "${NV:-work/disk/onyx65-nvram-g.bin}" "$R/gfx.nv"
 a=(); for t in "${T[@]}"; do a+=(--at "$t" "picture $R/p$t.ppm"); done
@@ -19,7 +19,7 @@ while True: c, _ = s.accept(); c.sendall(d); time.sleep(1); c.close()" $P "$SCRI
   x=(--expect 'onyx login: ' --send 'root\r' --expect '(vt100) ' --send '\r' --expect '# '
      --send "sleep 3 | telnet 10.0.2.2 $P | tr -d '\\015' | sed '1,/^Escape/d' > /tmp/s; sh /tmp/s\\r")
 fi
-timeout ${LIMIT:-170} "${SGBIN:-$repo/build/sg_ip19}" ${EXTRA:-} --roms ../violetbox-run/roms --io4-prom "${PROM:-4.21}" --nvram "$R/gfx.nv" --disk "$R/gfx.img" ${DISKS:-} \
+timeout ${LIMIT:-170} "${SGBIN:-$repo/build/sg_ip19}" ${EXTRA:-} ${ROMS:+--roms "$ROMS" --io4-prom "${PROM:-4.21}"} --nvram "$R/gfx.nv" --disk "$R/gfx.img" ${DISKS:-} \
   --graphics re2${GPU:+,gpu} --net user ${TRACE:+--debug trace} --seconds "$((${T[-1]%.*} + 1))" "${x[@]}" "${a[@]}" > "$R/gfx.out" 2> "$R/gfx.err"; echo "exit $?"; tr -d '\r' < "$R/gfx.out" | sed -n '/ 1#/,$p' > "$R/script.out"
 python3 - "$R" "${T[@]}" <<'P'
 import sys

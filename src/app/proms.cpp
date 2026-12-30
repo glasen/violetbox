@@ -216,22 +216,14 @@ bool prom_fits(const PromImage& p, const Settings& s, std::string& why) {
     return true;
 }
 
-std::string prom_folder(const Settings& s) {
-    if (!s.prom_dir.empty()) return s.prom_dir;
-    std::error_code ec;
-    if (std::filesystem::is_directory("roms", ec)) return "roms";
-    const std::string base = user_data_folder();
-    return base.empty() ? std::string("roms") : (std::filesystem::path(base) / "roms").string();
-}
-
 bool select_prom(const Settings& s, PromImage& out, std::string& error) {
     std::string why;
     if (s.builtin_prom()) {
         out = {};
-        out.system = prom_system(s), out.version = "built-in";
+        out.system = prom_system(s), out.version = "built-in PROM";
         return true;
     }
-    const std::string folder = prom_folder(s);
+    const std::string& folder = s.prom_dir;
     if (!platform_of(s).board) {  // the Onyx has several ROMs; the IO4 board's makes the difference
         try {
             const ip19::Roms roms = ip19::find_roms(folder, s.prom_version, s.graphics, s.onyx_board());
@@ -264,7 +256,8 @@ bool select_prom(const Settings& s, PromImage& out, std::string& error) {
             ": put a dump there, such as " +
             (system == "ip22"   ? "ip22prom.070-1367-012.bin"
              : system == "ip28" ? "ip28prom.070-1477-002.bin"
-                                : "ip24prom.070-9101-011.bin");
+                                : "ip24prom.070-9101-011.bin") +
+            ", or name no ROM folder: then the built-in PROM starts it";
     for (const std::string& u : unsuitable) error += "\n  (" + u + ")";
     return false;
 }

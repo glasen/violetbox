@@ -32,12 +32,9 @@ bool read_prom(const PromImage& p, std::vector<u8>& data, std::string& error);
 std::vector<PromImage> scan_proms(const std::string& folder);
 // Whether `p` can start the configured machine; if not, why not.
 bool prom_fits(const PromImage& p, const Settings& s, std::string& why);
-// The folder searched for PROMs: the setting, else "roms" in the current
-// folder if there is one, else the user's Violetbox roms folder.
-std::string prom_folder(const Settings& s);
-// The PROM for the configuration: the newest suitable one in the PROM
-// folder. False, with a message saying
-// what is needed and where it was looked for, if there is none.
+// The PROM for the configuration: the built-in one, or if there is a PROM folder the
+// newest suitable one there. False, with a message saying what is needed and where it
+// was looked for, if there is none.
 bool select_prom(const Settings& s, PromImage& out, std::string& error);
 
 }  // namespace sg::app

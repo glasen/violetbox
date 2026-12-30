@@ -87,11 +87,11 @@ void act(sg::ip19::Machine& machine, const std::string& action, const std::funct
 
 constexpr char kUsage[] =
     "sg_ip19: runs the Onyx (R4400s at 150 MHz) by a script, without a window\n"
-    "  --roms DIR          folder with all ROM files, under any names (default: roms). Needed: the IP19 PROM,\n"
+    "  --roms DIR          start with SGI's PROMs from this folder, not the built-in one. Needed, under any names: the IP19 PROM,\n"
     "                      an IO4 PROM (io4prom.bin) and, for the one of IRIX 5.3, the graphics' GE10prom.u\n"
     "  --io4-prom VERSION  which IO4 PROM, if there are several: 3.14 (IRIX 5.3), 4.21 (6.5.22); default: the newest\n"
     "  --nvram FILE        the machine's settings memory, kept in this file\n"
-    "  --cpu r10000        the processor board with R10000s (IP25) instead of R4400s; needs its PROM\n"
+    "  --cpu r10000        the processor board with R10000s (IP25) instead of R4400s\n"
     "  --cpus N            1 (default), 2 or 4 processors\n"
     "  --ram MB            128 (default) or 256\n"
     "  --graphics BOARD    re2 (RealityEngine2; re2,gpu: this computer's graphics card draws) or none (the\n"
@@ -109,20 +109,20 @@ constexpr char kUsage[] =
     "  --at SECONDS ACTION             \"type TEXT\", \"move RIGHT DOWN\", \"press N\", \"release N\", \"click N\" (0 left,\n"
     "                      1 middle, 2 right), \"picture FILE\", \"memory FILE\"; may be repeated, in order\n"
     "  --do FIFO           the same actions, a line each, at once as they arrive there, \"trace\" (on or off) and \"quit\"; each is answered on stderr\n"
-    "  --debug LIST        trace, no-jit, charge=CYCLES (per instruction), threads=never|always (default: when busy), dip=HEX (switches), prom=builtin (no ROM files), watch=HEX (report changes of a word of RAM)\n";
+    "  --debug LIST        trace, no-jit, charge=CYCLES (per instruction), threads=never|always (default: when busy), dip=HEX (switches), watch=HEX (report changes of a word of RAM)\n";
 
 }  // namespace
 
 int main(int argc, char** argv) try {
     sg::ip19::Config config;
     std::string nvram_path, picture, sound;
-    std::string rom_folder = "roms", io4_version;
+    std::string rom_folder, io4_version;
     sg::ip19::Board board = sg::ip19::Board::IP19;
     double seconds = 0, charge = 1;
     bool net = false;
     std::deque<std::pair<double, std::string>> actions;
     std::vector<sg::net::PortForward> forwards;
-    bool builtin = false, trace = false, watching = false, typing = false, quit = false;
+    bool trace = false, watching = false, typing = false, quit = false;
     int orders = -1;
     std::string order;
     sg::u64 watch = 0;  // a word of RAM: report changes, with the code's rough place
@@ -159,7 +159,6 @@ int main(int argc, char** argv) try {
                 else if (item.starts_with("charge=")) charge = std::stod(item.substr(7));
                 else if (item == "threads=never") config.threads = sg::ip19::Config::Threads::Never;
                 else if (item == "threads=always") config.threads = sg::ip19::Config::Threads::Always;
-                else if (item == "prom=builtin") builtin = true;
                 else if (item.starts_with("dip=")) config.dip_switches = static_cast<sg::u16>(std::stoul(item.substr(4), nullptr, 16));
                 else if (item.starts_with("watch=")) watch = std::stoul(item.substr(6), nullptr, 16), watching = true;
                 else throw std::runtime_error("--debug does not know " + item);
@@ -198,7 +197,7 @@ int main(int argc, char** argv) try {
     }
     config.board = board;
     config.cpu_name = board == sg::ip19::Board::IP25 ? "R10000" : "R4400", config.graphics_name = "RealityEngine2";
-    if (!builtin) {
+    if (!rom_folder.empty()) {
         sg::ip19::Roms roms = sg::ip19::find_roms(rom_folder, io4_version, config.graphics, board);
         config.cpu_prom = std::move(roms.cpu_prom), config.io4_flash = std::move(roms.io4_flash), config.board_rom = std::move(roms.board_rom);
     }

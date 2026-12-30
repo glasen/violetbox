@@ -103,9 +103,8 @@ std::string help_text() {
            "  --graphics BOARD    graphics board, or none. This computer's graphics\n"
            "                      card draws the 3D of IMPACT and re2; BOARD,cpu: the\n"
            "                      processor does (BOARD,gpu: the card again)\n"
-           "  --roms DIR          folder with all ROM files, under any names; the one the machine\n"
-           "                      needs is found by its contents\n"
-           "                      (default: ./roms, else roms in the Violetbox folder)\n"
+           "  --roms DIR          start with SGI's PROM instead of the built-in one: a folder with\n"
+           "                      ROM files, under any names; the right one is found by its contents\n"
            "  --nvram FILE        the machine's settings memory, kept in this file\n"
            "  --console WHERE     graphics or serial: where the PROM talks (default: graphics, if there is a board)\n"
            "\n"
@@ -140,8 +139,7 @@ std::string debug_help() {
            "  no-quick-scsi     absent SCSI drives answer after the full timeout\n"
            "  any-clock         allow a clock no such machine shipped with\n"
            "  graphics-rev=N    board revision the graphics report, 0-7\n"
-           "  prom=VERSION      start with this PROM of the machine, if the folder has several, not the newest\n"
-           "  prom=builtin      start with the built-in PROM, without any ROM\n"
+           "  prom=VERSION      with --roms: start with this PROM of the machine, if there are several, not the newest\n"
            "  max=CYCLES        stop after so many cycles (no window, timing free)\n"
            "  trace             print every instruction (no window, very slow)\n"
            "  state             print the CPU registers at the end\n"
@@ -170,7 +168,7 @@ std::string machine_help(const Platform& p, const Settings& given) {
     s.machine = p.id, s.cpu = p.cpu, s.graphics = true, s.graphics_board = p.usual_graphics;
     PromImage rom;
     std::string error;
-    out += "  ROM         " + (select_prom(s, rom, error) ? rom.path + " (" + rom.version + ")" : error) + "\n";
+    out += "  ROM         " + (select_prom(s, rom, error) ? (rom.path.empty() ? rom.version : rom.path + " (" + rom.version + ")") : error) + "\n";
     return out;
 }
 
@@ -292,6 +290,7 @@ bool parse_options(const std::vector<std::string>& args, Options& o, std::string
         s.ram_mb = above == sizes.begin() ? sizes.front() : *(above - 1);
     }
     if (!check_hardware(s, any_clock, error)) return false;
+    if (!s.prom_version.empty() && s.builtin_prom()) return error = "--debug prom= chooses among the PROMs of a folder: name it with --roms", false;
 
     // A bare-metal program or a number of cycles: console only, as fast as possible.
     if (!s.load_elf.empty() || o.max_cycles != ~0ull) {

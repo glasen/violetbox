@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """boards.py NAME...: runs xtest and gltest on the Indy and Indigo2 with a graphics board, on a copy of the disk; no NAME: lists them. Two boards at once: two calls.
-X=GROUPS, GL=GROUPS, IRIS=GROUPS: the groups of xtest, gltest, igltest (empty: not run). VP="SCENE..." or all: Viewperf's scenes, pictures in work/vp/share/NAME (see viewperf/scenes.py). KEEP=1 keeps the copy, MORE: further options of the emulator. LOOK=1: also pictures of the login screen after a plain start and of guest's desktop at the end (login.png, desktop.png). NAME fresh/OS-MACHINE-BOARD: a disk fresh.py installed. Output: work/boards/NAME/out, a line per board here."""
+X=GROUPS, GL=GROUPS, IRIS=GROUPS: the groups of xtest, gltest, igltest (empty: not run). VP="SCENE..." or all: Viewperf's scenes, pictures in work/vp/share/NAME (see viewperf/scenes.py). KEEP=1 keeps the copy, MORE: further options of the emulator, ROMS=FOLDER: SGI's PROM. LOOK=1: also pictures of the login screen after a plain start and of guest's desktop at the end (login.png, desktop.png). NAME fresh/OS-MACHINE-BOARD: a disk fresh.py installed. Output: work/boards/NAME/out, a line per board here."""
 import binascii, os, re, shutil, signal, socket, struct, subprocess, sys, threading, time
 here = os.path.dirname(os.path.realpath(__file__)); root = os.path.realpath(here + '/../../../..'); run = root + '/violetbox-run/'
 
@@ -43,7 +43,7 @@ for name, disk, machine, board, more in (
     B[name] = disk, machine, board, more
 def one(name):
     if name.startswith('fresh/'):  # port numbers: of their own
-        disk = '../onyx/work/' + name; v, machine, board = re.fullmatch(r'fresh/(\d+)-(indy|indigo2-impact|indigo2-r10000|indigo2)-(.+?)(?:-p\d+)?(?:-builtin)?', name).groups(); old = v == '53'
+        disk = '../onyx/work/' + name; v, machine, board = re.fullmatch(r'fresh/(\d+)-(indy|indigo2-impact|indigo2-r10000|indigo2)-(.+?)(?:-p\d+)?', name).groups(); old = v == '53'
         src = run + disk + '/disk.img'; more = r4 if machine in ('indy', 'indigo2') else r10; port = 7500 + 4 * (binascii.crc32(name.encode()) % 1009)
     else: disk, machine, board, more = B[name]; old = disk.startswith('53'); src = run + disk + ('/irix53.img' if old else '/irix65.img'); port = 7300 + 4 * list(B).index(name)
     w = f'{root}/onyx/work/boards/{name}/'
@@ -57,7 +57,7 @@ def one(name):
         if vp == 'all': vp = ' '.join(re.findall(r'^(\w+)\) d=', open(share + 'run.sh').read(), re.M))
     serve(port, [(p, f'{here}/{p}' + ('53' if old and p != 'xtest' else '')) for p, g in progs])
     log = open(w + 'log', 'w'); t0 = time.time(); out = ''; t = None; look = os.environ.get('LOOK')
-    def start(picture): return subprocess.Popen(['nice', '-n', '10', os.environ.get('SG', here + '/../../../build/violetbox'), '--headless', '--roms', run + 'roms', '--nvram', w + 'nvram', '--disk', w + 'disk.img', '--machine', machine, '--graphics', board, '--timing', 'max', '--audio', 'off', '--log', 'info',
+    def start(picture): return subprocess.Popen(['nice', '-n', '10', os.environ.get('SG', here + '/../../../build/violetbox'), '--headless', *(['--roms', os.environ['ROMS']] if os.environ.get('ROMS') else []), '--nvram', w + 'nvram', '--disk', w + 'disk.img', '--machine', machine, '--graphics', board, '--timing', 'max', '--audio', 'off', '--log', 'info',
                           '--screenshot', w + picture] + more + os.environ.get('MORE', '').split(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log)
     def stop():
         p.send_signal(signal.SIGTERM)

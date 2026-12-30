@@ -475,7 +475,7 @@ std::string user_data_folder() { return user_folder("XDG_DATA_HOME", ".local/sha
 
 std::string user_settings_file() {
     if (const std::string data = user_data_folder(); !data.empty())
-        for (const char* sub : {"roms", "diskImages", "nvram"}) file_in((std::filesystem::path(data) / sub).string(), "");
+        for (const char* sub : {"diskImages", "nvram"}) file_in((std::filesystem::path(data) / sub).string(), "");
     return file_in(user_folder("XDG_CONFIG_HOME", ".config"), "settings.ini");
 }
 

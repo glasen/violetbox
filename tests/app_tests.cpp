@@ -330,7 +330,7 @@ TEST(settings_onyx_describes_its_own_machine) {
     app::PromImage p;
     CHECK(!app::select_prom(s, p, error));
     CHECK(error.find("ROM folder") != std::string::npos);
-    s.prom_version = "builtin";  // needs none
+    s.prom_dir.clear();  // the built-in one needs none
     CHECK(app::select_prom(s, p, error) && p.path.empty() && p.system == "ip19");
     // From the command line, all it needs is its name.
     app::Options o;
@@ -541,7 +541,7 @@ TEST(app_user_folders) {
     CHECK_STR(app::user_settings_file(), home + "/.config/violetbox/settings.ini");
     CHECK_STR(app::user_log_file(), home + "/.local/share/violetbox/violetbox.log");
     CHECK(std::filesystem::is_directory(home + "/.config/violetbox"));
-    CHECK(std::filesystem::is_directory(home + "/.local/share/violetbox/roms"));
+    CHECK(std::filesystem::is_directory(home + "/.local/share/violetbox/diskImages"));
     set("XDG_DATA_HOME", (home + "/data").c_str());
     CHECK_STR(app::user_data_folder(), home + "/data/violetbox");
     for (const auto& [name, value] : before) set(name, value ? value->c_str() : nullptr);

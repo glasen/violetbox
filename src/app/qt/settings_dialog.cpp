@@ -183,7 +183,7 @@ void SettingsDialog::show_prom() {
     PromImage p;
     std::string error;
     if (select_prom(edit_, p, error))
-        prom_->setText(QString("%1 (version %2)").arg(QFileInfo(str(p.path)).fileName(), str(p.version)));
+        prom_->setText(p.path.empty() ? str(p.version) : QString("%1 (version %2)").arg(QFileInfo(str(p.path)).fileName(), str(p.version)));
     else
         prom_->setText("<font color=\"#c04000\">" + str(error).toHtmlEscaped() + "</font>");
     QStringList notes;
@@ -204,7 +204,7 @@ QWidget* SettingsDialog::storage_page() {
     };
 
     prom_dir_ = new QLineEdit(str(edit_.prom_dir));
-    prom_dir_->setPlaceholderText(str(prom_folder(Settings{})));
+    prom_dir_->setPlaceholderText("Empty: the built-in PROM");
     connect(prom_dir_, &QLineEdit::textChanged, this, [this](const QString& t) {
         edit_.prom_dir = t.toStdString();
         show_prom();

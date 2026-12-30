@@ -67,8 +67,8 @@ the window never touches the machine but sends it work with `post()`.
 
 ## The built-in PROM
 
-With `--debug prom=builtin` a machine starts without a PROM dump. `firmware::Arcs`
-(`src/firmware/arcs.h`) is then the firmware, and it runs on the host. What the guest
+Unless `--roms` names a folder with SGI's PROMs, a machine starts with the built-in one.
+`firmware::Arcs` (`src/firmware/arcs.h`) is that firmware, and it runs on the host. What the guest
 sees is a ROM of *gates*, one for each ARCS call: a store to the ROM's last page, which
 tells the emulator the number of the call, and a loop that waits. The run loop does the
 call on the registers and the memory, and goes on at the caller's return address. So a
@@ -231,7 +231,9 @@ writes are reported to the others.
 
 `sg_tests` builds small machines and runs short programs on them. The same MIPS code runs
 with and without the block cache and the recompiler, and drawing with and without the
-thread; the results must be the same. `sg_ip19` starts a whole Onyx and needs its ROMs.
+thread; the results must be the same. `sg_ip19` starts a whole Onyx.
+The tests take two minutes one after the other; `sg_tests 1/4` to `4/4` can run at the
+same time.
 
 Whether a board draws what IRIX means is checked inside IRIX: see
 [tests/irix](../tests/irix/README.md).

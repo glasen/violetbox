@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""fresh.py 53|65 MACHINE BOARD...: installs IRIX over the network on an empty disk with that graphics board, as inst's "standard" selection, through SGI's PROM, or with BUILTIN=1 the built-in one; result: work/fresh/OS-MACHINE-BOARD/{disk.img,nvram,inst.log}. No arguments: lists the pairings. SG=: the emulator. `boards.py fresh/OS-MACHINE-BOARD` tests it."""
+"""fresh.py 53|65 MACHINE BOARD...: installs IRIX over the network on an empty disk with that graphics board, as inst's "standard" selection, through the built-in PROM, or with ROMS=FOLDER SGI's; result: work/fresh/OS-MACHINE-BOARD/{disk.img,nvram,inst.log}. No arguments: lists the pairings. SG=: the emulator. `boards.py fresh/OS-MACHINE-BOARD` tests it."""
 import os, re, select, subprocess, sys, time
 here = os.path.dirname(os.path.realpath(__file__)); root = os.path.realpath(here + '/../../../..')
 IMPACT = ['solid-impact', 'high-impact-1mb', 'high-impact', 'high-impact-aa', 'max-impact-1mb', 'max-impact']
-BOARDS = {'indy': ['xl8', 'xl24', 'xz'], 'indigo2': ['xl24', 'xz', 'elan', 'extreme'], 'indigo2-impact': IMPACT, 'indigo2-r10000': IMPACT}
+BOARDS = {'indy': ['xl8', 'xl24', 'xz'], 'indigo2': ['xl24', 'xz', 'elan', 'extreme'], 'indigo2-impact': IMPACT, 'indigo2-r10000': IMPACT, 'onyx': ['re2']}
 PAIRS = [(v, m, b) for v in ('53', '65') for m in BOARDS for b in BOARDS[m] if (v, m) != ('53', 'indigo2-r10000')]  # (IRIX 6.2 or later)
-CPU = {'indy': ['--cpu', 'r4400sc@200', '--ram', '128'], 'indigo2': ['--cpu', 'r4400sc@200', '--ram', '128'], 'indigo2-impact': ['--ram', '256'], 'indigo2-r10000': ['--ram', '256']}
-builtin = bool(os.environ.get('BUILTIN'))  # the result's name ends in -builtin
+CPU = {'indy': ['--cpu', 'r4400sc@200', '--ram', '128'], 'indigo2': ['--cpu', 'r4400sc@200', '--ram', '128'], 'indigo2-impact': ['--ram', '256'], 'indigo2-r10000': ['--ram', '256'], 'onyx': ['--ram', '256']}
+roms = ['--roms', os.environ['ROMS']] if os.environ.get('ROMS') else []
 patches = os.environ.get('PATCHES', '')  # 5.3: numbers with commas, installed after the system; the result's name ends in -p and the first
 class Stop(Exception): pass
 class Install:
@@ -15,13 +15,13 @@ class Install:
               (r'512 or 4096 bytes\? $', '4096\r'), (r'[Hh]ostname[^\n]*\? $', 'indy\r'), (r'(network address|IP address)[^\n]*(\? |: ?)$', '10.0.2.15\r'), (r'netmask[^\n]*(\? |: ?)$', '255.255.255.0\r'),
               (r'class default \[[^\]]*\]: $', '255.255.255.0\r'), (r'Restart\? \{[^\n]*\}: $', 'y\r')]
     def __init__(self, v, machine, board):
-        self.v, self.name = v, f'{v}-{machine}-{board}' + (f'-p{patches.split(",")[0]}' if patches else '') + ('-builtin' if builtin else ''); self.w = w = f'{root}/onyx/work/fresh/{self.name}/'; os.makedirs(w, exist_ok=True)
+        self.v, self.name = v, f'{v}-{machine}-{board}' + (f'-p{patches.split(",")[0]}' if patches else ''); self.w = w = f'{root}/onyx/work/fresh/{self.name}/'; os.makedirs(w, exist_ok=True)
         for f in ('disk.img', 'nvram'):
             if os.path.exists(w + f): os.remove(w + f)
         with open(w + 'disk.img', 'wb') as f: f.truncate(4 << 30)
         net = root + '/add/' + ('irix_53_network_install' if v == '53' else 'irix_6522_network_install'); self.log = open(w + 'inst.log', 'wb'); self.buf, self.pos, self.t0 = '', 0, time.time()
         self.base = ('/irix-5.3_I2impact/' if machine == 'indigo2-impact' else '/irix-5.3/') if v == '53' else '/disc1/ovl1/'; self.fx = 'fx.64' if machine == 'indigo2-r10000' else 'fx.ARCS'
-        self.p = subprocess.Popen(['nice', '-n', '10', os.environ.get('SG', here + '/../../../build/violetbox'), '--headless', '--machine', machine, '--graphics', board, *CPU[machine], *(['--debug', 'prom=builtin'] if builtin else ['--roms', root + '/violetbox-run/roms']), '--nvram', w + 'nvram',
+        self.p = subprocess.Popen(['nice', '-n', '10', os.environ.get('SG', here + '/../../../build/violetbox'), '--headless', '--machine', machine, '--graphics', board, *CPU[machine], *roms, '--nvram', w + 'nvram',
             '--disk', w + 'disk.img', '--net', 'user', '--netinstall', net, '--console', 'serial', '--timing', 'max', '--audio', 'off', '--log', 'warn'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0)
     def send(self, s): self.pos = len(self.buf); time.sleep(.3); self.p.stdin.write(s.encode())
     def step(self, s, want, limit=60):
@@ -51,7 +51,7 @@ class Install:
         d = step('2\r', r'to start: $'); step(re.search(r'(\d)\)\W*Remote Directory', d)[1] + '\r', r'remote host: $'); step('10.0.2.2\r', r'remote directory: $'); step(self.base + 'dist\r', r'to start: $'); step('\r', inst, 300)
     def run(self):
         step, inst = self.step, 'Inst> $'
-        if builtin:
+        if not roms:
             step(None, r'>> $', 90); step('setenv netaddr 10.0.2.15\r', '>> $'); d = step('install\r', rf'>> $|{inst}', 400)
             if d.endswith('>> '): step('install ' + re.search(rf'(\d+)  {self.base}dist\n', d)[1] + '\r', inst, 400)  # (more than one to choose from)
         else: self.start_tools()

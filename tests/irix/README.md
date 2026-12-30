@@ -19,7 +19,7 @@ Nothing of SGI's or SPEC's is in this repository. The scripts look beside the
 repository's folder, whatever its own name is, for:
 
 ```
-violetbox-run/roms/            the PROMs
+violetbox-run/roms/            SGI's PROMs (only used with ROMS=FOLDER)
 violetbox-run/NAME/            installed disks for boards.py (its table B has the names)
 add/                              SGI's CDs as folders, for fresh.py
 specviewperf/                     Viewperf's archive and the program built from it
