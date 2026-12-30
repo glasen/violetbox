@@ -347,6 +347,10 @@ private:
     unsigned number_of(const std::vector<u32>& color) const { return static_cast<unsigned>(&color - planes_->color.data()); }
     unsigned target_count_ = 0;
     bool indexed() const { return planes_->indexed[window_id_ & 0xFF]; }
+    // GL_EXT_blend_logic_op: a logic operation as a way of blending (IRIX 5.3 has no other for colours).
+    bool blends_by_logic() const { return s_.blend && s_.blend_equation == 0x0BF1; }
+    bool blends() const { return s_.blend && !blends_by_logic(); }
+    bool combines() const { return s_.logic || blends_by_logic(); }
     bool textured() const { return texture_.on && !indexed() && !texture_.images.empty(); }
 
     gpu::State card_state_{};

@@ -788,6 +788,11 @@ TEST(ip19_venice_gl_light_and_blend) {
     b.send(0x172, {0x302, 1});
     b.quad(-1, -1, 1, 1, 0);
     CHECK_EQ(b.pixel(5, 5), 0x999999u);
+    // An exclusive or as the way of blending (GL_EXT_blend_logic_op).
+    b.send(0x133, {0xBF1});
+    b.send(0x1F6, {0x1506});
+    b.quad(-1, -1, 1, 1, 0);
+    CHECK_EQ(b.pixel(5, 5), 0xFFFFFFu);
 }
 
 // A program's window in the second overlay: its pixels cover the normal ones, and nothing else of the window changes.
@@ -1866,10 +1871,10 @@ void random_scene(Board& b, u32 uses, unsigned shapes) {
         }
         if (uses & kBlending && k % 4 == 0) {
             static constexpr std::array<u32, 15> kFactors{0, 1, 0x300, 0x301, 0x302, 0x303, 0x304, 0x305, 0x306, 0x307, 0x308, 0x8001, 0x8002, 0x8003, 0x8004};
-            static constexpr std::array<u32, 5> kEquations{0x8006, 0x8007, 0x8008, 0x800A, 0x800B};
+            static constexpr std::array<u32, 6> kEquations{0x8006, 0x8007, 0x8008, 0x800A, 0x800B, 0x0BF1};
             enable(next() % 4 != 0, 0x0BE2);
             b.send(0x172, {kFactors[next() % 15], kFactors[next() % 15]});
-            b.send(0x133, {kEquations[next() % 5]});
+            b.send(0x133, {kEquations[next() % 6]});
             b.send(0x15C, {f(unit()), f(unit()), f(unit()), f(unit())});
             b.send(0x17D, {next() % 4 != 0, next() % 4 != 0, 1, next() % 4 != 0});
         }
