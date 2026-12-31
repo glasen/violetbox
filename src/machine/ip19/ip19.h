@@ -155,7 +155,8 @@ private:
     // Of the R10000 board, for each processor: when the cache controller answers and writes back, and its revision above that.
     static constexpr unsigned kTriggers = 0x20;
     static constexpr u32 kControllerF = 0x50000000;
-    static constexpr unsigned kEpcAdapter = 1, kAudioAdapter = 2, kS1Adapter = 4, kGraphicsAdapter = 5;
+    // (IRIX's graphics driver looks for a video board on VME bus 3 with the graphics as 6, on 2 with them as 5.)
+    static constexpr unsigned kEpcAdapter = 1, kAudioAdapter = 2, kVmeAdapter = 3, kS1Adapter = 4, kGraphicsAdapter = 6;
     static constexpr unsigned kConsoleDuart = 2, kConsoleChannel = 0;
     static constexpr unsigned kKeyboardDuart = 0, kKeyboardChannel = 0, kMouseChannel = 1;
 
@@ -191,6 +192,7 @@ private:
     bool small_write(u32 off, unsigned size, u64 v);
     bool large_read(u32 off, unsigned size, u64& v);
     bool hidden_read(u32 off, unsigned size, u64& v);
+    bool vme_read(u32 off, u64& v) const;
     bool large_write(u32 off, unsigned size, u64 v);
     bool hidden_write(u32 off, unsigned size, u64 v);
 

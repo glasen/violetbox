@@ -1000,8 +1000,10 @@ TEST(firmware_describes_the_onyx_boards) {
         CHECK_EQ(m.word(slot(2) + 24 + 4), 0x02010700u);
         CHECK_EQ(m.word(slot(2) + 48 + 8), 0x01010102u);
         CHECK_EQ(m.word(slot(3) + 12 + 4), 0x010E000Eu);
-        CHECK_EQ(m.word(slot(3) + 60 + 4), 0x010F000Fu);
-        CHECK_EQ(m.word(slot(3) + 60 + 8) >> 16, 0x0020u);
+        CHECK_EQ(m.word(slot(3) + 36 + 4), 0x010F000Fu);  // the VME bus beside the graphics
+        CHECK_EQ(m.word(slot(3) + 36 + 8) >> 16, 0x0011u);
+        CHECK_EQ(m.word(slot(3) + 72 + 4), 0x010F000Fu);
+        CHECK_EQ(m.word(slot(3) + 72 + 8) >> 16, 0x0020u);
         CHECK_EQ(m.word(slot(3) + 96) >> 24, 1u);
         CHECK_EQ(m.word(0x26C0), 0xDEADBABEu);
         CHECK_EQ(m.word(0x26D0), 0x100000u);
@@ -1091,7 +1093,7 @@ TEST(firmware_hands_over_a_running_onyx_board) {
         at += 0x1000;  // (code changed from here would go unnoticed)
         std::vector<u32> code = {as::LUI(as::t0, 0xB830), as::ORI(as::t2, as::t0, cmd << 5), as::ORI(as::t1, 0, 5), as::SW(as::t1, 0, as::t2)};
         for (unsigned n = 1; n < words; ++n) code.push_back(as::SW(as::t1, 0, as::t0));
-        code.insert(code.end(), {as::SW(as::t1, 0xFF << 5, as::t0), as::LUI(as::t0, 0xB00D), as::ORI(as::t0, as::t0, 0x9000), as::LW(as::t1, 0, as::t0),
+        code.insert(code.end(), {as::SW(as::t1, 0xFF << 5, as::t0), as::LUI(as::t0, 0xB00E), as::ORI(as::t0, as::t0, 0x9000), as::LW(as::t1, 0, as::t0),
                                  as::JR(as::ra), as::SW(as::t1, 0, as::a0)});
         for (u32 i = 0; i < code.size(); ++i) m.store(at + i * 4, code[i]);
         m.store(0x3040 + 44, 0xA0020000), m.store(0x3040 + 12, 0xA0000000 + at);
@@ -1101,8 +1103,9 @@ TEST(firmware_hands_over_a_running_onyx_board) {
     command(0x308, 4);
     CHECK_EQ(m.word(0x20000), 5u);
     command(0x306, 6);
-    command(0x307, 1);
     CHECK(m.screen() != nullptr);
+    command(0x307, 1);  // the kernel's first message: from here on the board has the picture
+    CHECK(m.onyx->graphics() != nullptr && m.screen() == nullptr);
     command(0x320, 7);
     CHECK(m.onyx->graphics() != nullptr && m.screen() == nullptr);
 }

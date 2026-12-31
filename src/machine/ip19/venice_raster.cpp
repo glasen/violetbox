@@ -249,6 +249,7 @@ bool VeniceRaster::text_screen_command(u32 cmd, std::span<const u32> w) {
     switch (cmd) {
         case 0x306:
             text_screen_ = true;
+            console_.reset();
             ctx_ = {};
             extra_clip_ = {};
             buffer_ = 0;
@@ -260,6 +261,18 @@ bool VeniceRaster::text_screen_command(u32 cmd, std::span<const u32> w) {
             planes_gl.shown[0] = 0;
             modes_[0] = {0, 8};
             planes_gl.indexed[0] = true;
+            return true;
+        case 0x307:
+            if (!console_) {
+                console_ = std::make_unique<firmware::Screen>();
+                console_->open_window();
+                planes_gl.host(0, 0, kH, true);
+                std::fill(planes_gl.color[0].begin(), planes_gl.color[0].end(), 0u);  // the PROM's picture
+                arrow_registers_[0] = 0;  // nobody moves the PROM's arrow any more
+                ++starts_;
+            }
+            if (w[0] == '\n') console_->put('\r');
+            console_->put(static_cast<u8>(w[0]));
             return true;
         case 0x01D:  // a colour of the map, in 8 bits
             if (n < 4) return false;
@@ -306,6 +319,7 @@ bool VeniceRaster::command(u32 cmd, std::span<const u32> w) {
             const auto f = [&](std::size_t i) { return static_cast<int>(std::bit_cast<float>(w[i])); };
             c.clip = {f(19) ? f(19) + 1 : 0, kH - f(21), f(20), f(22) ? kH - 1 - f(22) : kH};
             c.layer = w[17] & 0x20 ? 1 : w[17] & 0x40 ? 2 : 0;
+            c.buffer = w[17] >> 28 & 1;
             contexts_[w[0] & 511] = c;
             return true;
         }
@@ -498,6 +512,7 @@ void VeniceRaster::compose(std::vector<u32>& out) const {
 }
 
 bool VeniceRaster::cursor_position(int& x, int& y) const {
+    if (console_) return false;
     if (arrow_shown()) x = arrow_x(), y = arrow_y();
     else if (glyph_rows_[glyph_]) x = cursor_x_, y = cursor_y_;
     else return false;

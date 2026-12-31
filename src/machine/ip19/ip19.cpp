@@ -272,7 +272,10 @@ void Machine::describe_boards() {
     // IO4: the adapter types, one byte each.
     cfg_[kIo4Slot][0x05] = 0x0Eu << (8 * kEpcAdapter) | AudioBoard::kAdapterType << (8 * kAudioAdapter);
     cfg_[kIo4Slot][0x06] = 0x0Du << (8 * (kS1Adapter - 4));
-    if (config_.graphics) cfg_[kIo4Slot][0x06] |= 0x0Fu << (8 * (kGraphicsAdapter - 4));
+    if (config_.graphics) {
+        cfg_[kIo4Slot][0x05] |= 0x0Fu << (8 * kVmeAdapter);
+        cfg_[kIo4Slot][0x06] |= 0x0Fu << (8 * (kGraphicsAdapter - 4));
+    }
 }
 
 // The PROM's four functions for the large I/O windows form a 64-bit address
@@ -938,6 +941,14 @@ void Machine::bad_adapter() {
     send_interrupt(static_cast<u32>(cfg_[kIo4Slot][0x03]));
 }
 
+// The VME bus beside the graphics board, which IRIX's driver takes for granted: the F chip and the VMECC, with an empty bus.
+// Its large window is empty too.
+bool Machine::vme_read(u32 off, u64& v) const {
+    if (off >= 0x4000) return false;  // the bus: nobody answers
+    v = off == 0x00 ? 2 : off == 0x08 ? 0x11 : 0;  // the F chip's version and what hangs on it; no errors, no interrupts
+    return true;
+}
+
 bool Machine::small_read(u32 off, unsigned size, u64& v) {
     const unsigned window = off >> 19 & 0xFF, adapter = off >> 16 & 7;
     const bool io4 = window && window == (cfg_[kIo4Slot][0x01] & 0xFF);
@@ -946,6 +957,7 @@ bool Machine::small_read(u32 off, unsigned size, u64& v) {
         v = audio_->read(off & 0xFFFF, size);
         return true;
     }
+    if (io4 && config_.graphics && adapter == kVmeAdapter) return vme_read(off & 0xFFF8, v);
     const bool present = io4 && (adapter == kEpcAdapter || adapter == kS1Adapter);
     if (present && (adapter == kEpcAdapter ? epc_read(off & 0xFFF8, v) : s1_->read(off & 0xFFF8, v))) {
         if (size < 8) v = v >> (8 * (8 - size - (off & 7))) & ((u64{1} << (8 * size)) - 1);
@@ -965,6 +977,7 @@ bool Machine::small_write(u32 off, unsigned size, u64 v) {
         audio_->write(off & 0xFFFF, size, v);
         return true;
     }
+    if (io4 && config_.graphics && adapter == kVmeAdapter) return true;
     const bool present = io4 && (adapter == kEpcAdapter || adapter == kS1Adapter);
     if (present && (adapter == kEpcAdapter ? epc_write(off & 0xFFF8, v) : s1_->write(off & 0xFFF8, v))) return true;
     if (io4 && !present) bad_adapter();

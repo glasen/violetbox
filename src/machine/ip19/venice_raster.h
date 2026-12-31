@@ -4,10 +4,12 @@
 #pragma once
 
 #include <array>
+#include <memory>
 #include <span>
 #include <vector>
 
 #include "core/types.h"
+#include "firmware/screen.h"
 #include "machine/ip19/venice_gl.h"
 #include "machine/machine.h"
 
@@ -25,8 +27,8 @@ public:
     // starts that screen, until the normal programs are loaded.
     bool text_screen() const { return text_screen_; }
     // IRIX's graphics start: until then the PROM's picture stays, whatever the kernel sets up.
-    void end_text_screen() { text_screen_ = false; arrow_registers_[0] = 0; ++starts_; }
-    u64 starts() const { return starts_; }  // how often they have
+    void end_text_screen() { text_screen_ = false; console_.reset(); arrow_registers_[0] = 0; ++starts_; }
+    u64 starts() const { return starts_; }  // how often they have, or the kernel has begun to write
     // The IO4 PROM's cursor is in a chip of its own (like a Bt431): address low, high, shape, registers.
     void arrow_register(unsigned which, u8 value);
     bool text_screen_command(u32 cmd, std::span<const u32> words);
@@ -55,6 +57,7 @@ public:
     u64 display_version() const override { return changes(); }
     bool render(std::vector<u32>& argb, unsigned& width, unsigned& height) override { return render_full(argb, width, height); }
     bool render_full(std::vector<u32>& argb, unsigned& width, unsigned& height) const override {
+        if (console_) return console_->render_full(argb, width, height);
         compose(argb);
         width = static_cast<unsigned>(width_);
         height = static_cast<unsigned>(height_);
@@ -77,6 +80,7 @@ private:
         int pattern_x = 0, pattern_y = 0;  // where the pattern begins, on the screen
         Box clip;
         std::size_t layer = 0;  // 0 the normal planes, else one of the overlays
+        unsigned buffer = 0;    // of a window with two (X's double buffer extension): the one drawn into
     };
     enum class Sink { None, ColorMap, Gamma, Cursor, Stipple, Text, Glyph, Bitmap, Image, Letter };
 
@@ -93,9 +97,10 @@ private:
     void letter(std::span<const u32> words);
     void clip_changed() { limits_ = ctx_.clip.cut(extra_clip_).cut(Box{}); }
 
-    // What X draws into and reads from: an overlay, or one of the colour buffers (command 095, mode 7).
-    void host(int y1, int y2, bool write) const { if (!ctx_.layer) planes_gl.host(buffer_, y1, y2, write); }  // before rows of these are used
-    std::vector<u32>& planes() { return ctx_.layer == 0 ? planes_gl.color[buffer_] : ctx_.layer == 1 ? popup_gl.color[0] : overlay_gl.color[0]; }
+    // What X draws into and reads from: an overlay, or one of the colour buffers (named by the context or by command 095, mode 7).
+    unsigned buffer() const { return ctx_.buffer | buffer_; }
+    void host(int y1, int y2, bool write) const { if (!ctx_.layer) planes_gl.host(buffer(), y1, y2, write); }  // before rows of these are used
+    std::vector<u32>& planes() { return ctx_.layer == 0 ? planes_gl.color[buffer()] : ctx_.layer == 1 ? popup_gl.color[0] : overlay_gl.color[0]; }
     const std::vector<u32>& planes() const { return const_cast<VeniceRaster*>(this)->planes(); }
 
     static constexpr u32 kMenuWindow = 0x28, kUnderlayWindow = 0x29, kOverlayWindow = 0x20;
@@ -127,6 +132,9 @@ private:
     } layout_;
     std::vector<u32> waiting_;
     bool text_screen_ = false;
+    // The kernel's messages until then (command 307, a character each): SGI's program in the board draws them, here the
+    // built-in PROM's text window does. In place of the picture from the first one on.
+    std::unique_ptr<firmware::Screen> console_;
     std::array<u8, 512> arrow_{};
     std::array<u8, 16> arrow_registers_{};  // 0: 0x40 = shown; then x and y, low byte first
     u32 arrow_at_ = 0;

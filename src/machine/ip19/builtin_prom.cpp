@@ -148,7 +148,7 @@ void Machine::leave_as_prom() {
     // The IO4 board: its first windows, and its adapters.
     config_write(kIo4Slot, 0x00, 1);
     config_write(kIo4Slot, 0x01, 1);
-    config_write(kIo4Slot, 0x02, 1u << kEpcAdapter | 1u << kAudioAdapter | 1u << kS1Adapter | (config_.graphics ? 1u << kGraphicsAdapter : 0));
+    config_write(kIo4Slot, 0x02, 1u << kEpcAdapter | 1u << kAudioAdapter | 1u << kS1Adapter | (config_.graphics ? 1u << kGraphicsAdapter | 1u << kVmeAdapter : 0));
     epc_write(0xA410, 0x3FF);  // its devices are out of reset
     // The serial ports. The console's does not receive: the PROM takes what is typed itself, until the kernel sets the port up.
     const auto port = [this](unsigned duart, unsigned channel, unsigned baud, bool receives) {
@@ -225,7 +225,7 @@ void Machine::write_tables() {
     adapter(kEpcAdapter, 0x0E, 0);
     adapter(kAudioAdapter, AudioBoard::kAdapterType, 0);
     adapter(kS1Adapter, 0x0D, 0);
-    if (config_.graphics) adapter(kGraphicsAdapter, 0x0F, 0x20);
+    if (config_.graphics) adapter(kGraphicsAdapter, 0x0F, 0x20), adapter(kVmeAdapter, 0x0F, 0x11);
     put(io4 + 96, {1});  // its window
 
     const u32 machine = kBoards + 16 * kBoardSize;

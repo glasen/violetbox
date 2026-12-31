@@ -13,7 +13,7 @@ namespace vb::ip19 {
 
 namespace {
 // Registers of the FCG that do something here.
-constexpr u32 kSequence = 0x8010, kSwitchControl = 0x8A00, kOdmaCount = 0x9000, kInterruptTarget = 0x9800, kVideoInterrupt = 0x98A0,
+constexpr u32 kSequence = 0x8010, kDmaHigh = 0x8040, kSwitchControl = 0x8A00, kOdmaCount = 0x9000, kInterruptTarget = 0x9800, kVideoInterrupt = 0x98A0,
               kMailTaken = 0x9900, kScanControl = 0xA800, kScanData = 0xA808, kScanMode = 0xA810, kScanStatus = 0xA818;
 constexpr u32 kRom = 0xC00000;    // in the large window: the board's ROM, a byte per doubleword; 0x8000 says so
 constexpr u32 kVideo = 0x800000;  // in the large window: the video board's 16-bit registers, one per doubleword
@@ -219,9 +219,11 @@ void Venice::retrace() {
     if (config & 0x80) interrupt_((config & 0x7F) << 8 | static_cast<u32>(regs_[kInterruptTarget] & 0x7F));
 }
 
-// The map has one entry for 2 MiB, which points at a table of 4 KiB pages.
+// The map has one entry for 2 MiB, which points at a table of 4 KiB pages. The board's addresses begin at a multiple of 4 GiB.
 bool Venice::translate(u32 dma, u64& paddr) {
-    const u32 at = (dma >> 21) << 3;
+    const auto high = regs_.find(kDmaHigh);
+    const u64 at = ((high == regs_.end() ? 0 : high->second) << 32 | dma) >> 21 << 3;
+    if (at + 8 > map_ram_.size()) return false;
     u32 entry = 0;
     for (unsigned i = 0; i < 4; ++i) entry = entry << 8 | map_ram_[at + 4 + i];
     if (entry < 0xC0000000) return false;

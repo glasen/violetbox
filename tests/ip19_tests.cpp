@@ -477,6 +477,14 @@ TEST(ip19_venice_copies_and_images) {
     CHECK(b.row(109, 210, 7) == Pixels({0, 1, 2, 3, 4, 5, 0}));
     move();
     CHECK(b.row(109, 210, 8) == Pixels({0, 1, 2, 1, 2, 3, 4, 5}));
+    // A program that draws with X into the one that is not shown (gmemusage): the context names it.
+    b.send(0x12D, {2, ~0u, 6, 0, 3, 0, 0, 100, 200, 0, 0, 0, 0, 0, 0, 0, 0, 0x10000010, 0,
+                   Board::f(99), Board::f(150), Board::f(1024 - 200), Board::f(1023 - 240), 0, 0, 0, 0});
+    b.send(0x111, {2});
+    b.send(0x19D, {110, 210, 112, 211});
+    CHECK(b.row(109, 210, 5) == Pixels({0, 6, 6, 5, 5}));
+    b.context(3, 0);
+    CHECK(b.row(109, 210, 8) == Pixels({0, 1, 2, 1, 2, 3, 4, 5}));
 }
 
 TEST(ip19_venice_text) {
@@ -671,6 +679,50 @@ TEST(ip19_venice_prom_screen) {
     CHECK_EQ(at(103, 50), 0xFFu);
     CHECK_EQ(at(110, 49), 0xFFu);
     CHECK_EQ(out[5 * 1280 + 300], 0xFF0000u);
+}
+
+// With a VME bus beside the board, IRIX gives the board's memory accesses addresses from 4 GiB on.
+TEST(ip19_venice_uses_the_upper_address_bits) {
+    Board b(false);
+    std::copy_n(b.map_ram.begin(), 8, b.map_ram.begin() + 0x4000);
+    std::fill_n(b.map_ram.begin(), 8, u8{0});
+    b.send(0x320, {0, Board::kMail, 0x400, 4, 0x3F, 0, 1});
+    CHECK(b.interrupts.empty());  // no mailbox there
+    b.venice.write(0x8040, 4, 1);
+    b.send(0x320, {0, Board::kMail, 0x400, 4, 0x3F, 0, 1});
+    CHECK_EQ(b.interrupts.size(), 1u);
+}
+
+// The kernel's messages, before IRIX's graphics start, are characters for a program in the board.
+TEST(ip19_venice_shows_the_kernels_messages) {
+    Board b(false);
+    ip19::VeniceRaster& raster = b.venice.raster();
+    const auto picture = [&] {
+        std::vector<u32> out;
+        unsigned w = 0, h = 0;
+        CHECK(raster.render_full(out, w, h));
+        CHECK_EQ(w, 1280u);
+        CHECK_EQ(h, 1024u);
+        return out;
+    };
+    b.send(0x306, {1, 0, 0, 0, 0, 0});
+    const auto starts = raster.starts();
+    const auto empty = picture();
+    b.send(0x01D, {7, 255, 0, 0}), b.send(0x170, {7}), b.send(0x05D, {10, 20, 11, 21});  // the PROM's picture
+    CHECK(picture() != empty);
+    for (const char c : std::string_view("IRIX\nRelease")) b.send(0x307, {static_cast<u32>(c)});
+    CHECK_EQ(raster.starts(), starts + 1);  // the PROM's picture ends
+    int x, y;
+    CHECK(!raster.cursor_position(x, y));
+    firmware::Screen expected;
+    expected.open_window();
+    for (const char c : std::string_view("IRIX\r\nRelease")) expected.put(static_cast<u8>(c));
+    std::vector<u32> text;
+    unsigned w, h;
+    expected.render_full(text, w, h);
+    CHECK(picture() == text);
+    raster.end_text_screen();
+    CHECK(picture() == empty);
 }
 
 // The R10000 board has no addresses for commands: all is words, a command's number before its own. It needs no write
@@ -2299,6 +2351,21 @@ TEST(ip19_clock_chip_interrupts_at_its_rate) {
     CHECK_EQ(m.cpu().gpr[s4], 50u);
     m.run(static_cast<u64>(ip19::Machine::kCpuHz * 100 / 1024));
     CHECK_EQ(m.cpu().gpr[s4], 100u);
+}
+
+TEST(ip19_has_an_empty_vme_bus_beside_the_graphics) {
+    Program p;
+    p.add({LUI(t0, 0xB800), ORI(t1, t0, 0x9800), ORI(t2, zero, 1), SD(t2, 8, t1)});  // the IO4, in slot 3, is small window 1
+    p.add({LUI(t0, 0xB00B), LD(s2, 8, t0), LD(s3, 0x1218, t0)});  // its adapter 3
+    p.add({ORI(s4, zero, 1), ORI(t1, t0, 0xF400), LW(s4, 0, t1), ORI(s4, zero, 2)});
+    p.add({BEQ(zero, zero, p.to(p.code.size())), NOP});
+    ip19::Config c = p.config(1, true);
+    c.graphics = true;
+    ip19::Machine m(c);
+    m.run(100000);
+    CHECK_EQ(m.cpu().gpr[s2], 0x11u);
+    CHECK_EQ(m.cpu().gpr[s3], 0u);
+    CHECK_EQ(m.cpu().gpr[s4], 1u);  // a bus error: nobody there
 }
 
 namespace {

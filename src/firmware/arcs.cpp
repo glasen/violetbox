@@ -51,7 +51,7 @@ constexpr const char* kNoSource = "There is no CD with IRIX's installation tools
 
 // Keys that are no characters
 enum Key : u8 { kUp = 0x80, kDown };
-constexpr Screen::Box kStopPanel{140, 280, 410, 120};
+constexpr Screen::Box kStopPanel{(Screen::kWidth - 410) / 2, (Screen::kHeight - 120) / 2, 410, 120};  // in the middle
 constexpr std::size_t kMostSources = 7;  // in the menu, whose last item leads back
 constexpr Screen::Box menu_button(std::size_t n, bool wide) { return {140, 280 + static_cast<int>(n) * 82, wide ? 1000 : 440, Screen::kIconButton}; }
 
