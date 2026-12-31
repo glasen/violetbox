@@ -109,7 +109,9 @@ constexpr char kUsage[] =
     "  --at SECONDS ACTION             \"type TEXT\", \"move RIGHT DOWN\", \"press N\", \"release N\", \"click N\" (0 left,\n"
     "                      1 middle, 2 right), \"picture FILE\", \"memory FILE\"; may be repeated, in order\n"
     "  --do FIFO           the same actions, a line each, at once as they arrive there, \"trace\" (on or off) and \"quit\"; each is answered on stderr\n"
-    "  --debug LIST        trace, no-jit, charge=CYCLES (per instruction), threads=never|always (default: when busy), dip=HEX (switches), watch=HEX (report changes of a word of RAM)\n";
+    "  --debug LIST        trace, no-jit, charge=CYCLES (per instruction), threads=never|always (default: when busy), dip=HEX (switches), watch=HEX (report changes of a word of RAM),\n"
+    "                      sample=FILE (each ms: machine time, this computer's time, processor 0's pc, status and ASID, idle cycles)\n"
+    "                      Warning: IRIX does not start with threads=always and several processors; it is for programs without IRIX\n";
 
 }  // namespace
 
@@ -125,6 +127,7 @@ int main(int argc, char** argv) try {
     bool trace = false, watching = false, typing = false, quit = false;
     int orders = -1;
     std::string order;
+    std::ofstream samples;
     vb::u64 watch = 0;  // a word of RAM: report changes, with the code's rough place
     std::vector<std::pair<std::string, std::string>> script;
     for (int i = 1; i < argc; ++i) {
@@ -161,6 +164,10 @@ int main(int argc, char** argv) try {
                 else if (item == "threads=always") config.threads = vb::ip19::Config::Threads::Always;
                 else if (item.starts_with("dip=")) config.dip_switches = static_cast<vb::u16>(std::stoul(item.substr(4), nullptr, 16));
                 else if (item.starts_with("watch=")) watch = std::stoul(item.substr(6), nullptr, 16), watching = true;
+                else if (item.starts_with("sample=")) {
+                    samples.open(item.substr(7));
+                    if (!samples) throw std::runtime_error("cannot write " + item.substr(7));
+                }
                 else throw std::runtime_error("--debug does not know " + item);
             }
         }
@@ -209,6 +216,8 @@ int main(int argc, char** argv) try {
         if (!network) throw std::runtime_error("no network: " + error);
         config.network = network.get();
     }
+    if (config.threads == vb::ip19::Config::Threads::Always && config.processors > 1)
+        std::fprintf(stderr, "vb_ip19: warning: IRIX does not start with threads=always and several processors (\"Processor #1 did not start!\")\n");
     vb::ip19::Machine machine(config);
     for (unsigned i = 0; i < machine.processors(); ++i) machine.processor(i).set_cycles_per_instruction(charge);
     std::fprintf(stderr, "PROM: 64-bit ADD replaced by DADD in %u functions, cache fills %s (in memory)\n",
@@ -282,7 +291,16 @@ int main(int argc, char** argv) try {
     bool in_last_part = false;
     while (!quit && stamp() < seconds && !machine.cpu().stop_requested()) {
         if (!in_last_part && stamp() >= seconds - last_part) in_last_part = true, part_start = std::chrono::steady_clock::now();
-        machine.run(watching ? 100 : static_cast<vb::u64>(machine.cycles_per_second() / 100));
+        machine.run(watching ? 100 : static_cast<vb::u64>(machine.cycles_per_second() / (samples.is_open() ? 1000 : 100)));
+        if (samples.is_open()) {
+            const auto& cpu = machine.cpu();
+            char line[128];
+            std::snprintf(line, sizeof line, "%.6f %.6f %llx %llx %llx %llu\n", stamp(),
+                          std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(),
+                          static_cast<unsigned long long>(cpu.pc), static_cast<unsigned long long>(cpu.cp0_read(12)),
+                          static_cast<unsigned long long>(cpu.cp0_read(10) & 0xFF), static_cast<unsigned long long>(machine.progress().idle_cycles));
+            samples << line;
+        }
         while (!actions.empty() && actions.front().first <= stamp()) {
             act(machine, actions.front().second, save_picture);
             actions.pop_front();
