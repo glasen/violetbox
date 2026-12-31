@@ -15,6 +15,7 @@
 #include <QTabWidget>
 #include <QVBoxLayout>
 
+#include "app/machines.h"
 #include "app/proms.h"
 #include "app/session.h"
 #include "cpu/r4000/r4000.h"
@@ -24,9 +25,6 @@
 namespace vb::app {
 
 namespace {
-
-constexpr const char* kNvramFilter = "NVRAM images (*.bin *.nvram *.nvr);;All files (*)";
-constexpr const char* kDiskFilter = "Disk images (*.img *.raw *.dsk *.hd *.hdd);;All files (*)";
 
 QString str(const std::string& s) { return QString::fromStdString(s); }
 
@@ -60,8 +58,18 @@ QString SettingsDialog::start_folder(const QString& current, const char* folder)
     return QDir(dir).exists() ? dir : QDir::homePath();
 }
 
-SettingsDialog::SettingsDialog(const Settings& settings, bool running, const QString& saved_to, QWidget* parent)
-    : QDialog(parent), edit_(settings), running_(running) {
+void SettingsDialog::add_disk_sizes(QComboBox* box) {
+    for (int mb : {512, 1024, 2048, 4096, 8192, 16384, 32768})
+        box->addItem(mb < 1024 ? QString("%1 MB").arg(mb) : QString("%1 GB").arg(mb / 1024), mb);
+    select(box, 4096);
+}
+
+void SettingsDialog::show_page(int page) { tabs_->setCurrentIndex(page); }
+
+QString SettingsDialog::name() const { return name_->text().trimmed(); }
+
+SettingsDialog::SettingsDialog(const Settings& settings, bool running, const QString& file, QWidget* parent)
+    : QDialog(parent), edit_(settings), running_(running), file_(file) {
     make_consistent(edit_, false);
     setWindowTitle("Settings");
     auto* layout = new QVBoxLayout(this);
@@ -73,7 +81,7 @@ SettingsDialog::SettingsDialog(const Settings& settings, bool running, const QSt
     tabs_->addTab(performance_page(), "Performance");
     tabs_->addTab(sound_mouse_page(), "Sound and Mouse");
     layout->addWidget(tabs_);
-    layout->addWidget(hint("Saved to " + saved_to));
+    layout->addWidget(hint("Saved to " + QDir::toNativeSeparators(file)));
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     if (!running) {
         auto* start = buttons->addButton("OK and Power On", QDialogButtonBox::AcceptRole);
@@ -92,6 +100,9 @@ SettingsDialog::SettingsDialog(const Settings& settings, bool running, const QSt
 QWidget* SettingsDialog::machine_page() {
     auto* page = new QWidget;
     auto* form = new QFormLayout(page);
+    name_ = new QLineEdit(QFileInfo(file_).completeBaseName());
+    name_->setEnabled(!running_);
+    form->addRow("Name", name_);
     machine_ = new QComboBox;
     for (const auto& p : platforms()) machine_->addItem(p.label, QString(p.id));
     form->addRow("Machine", machine_);
@@ -221,9 +232,7 @@ QWidget* SettingsDialog::storage_page() {
         if (!f.isEmpty()) disk_->setText(f);
     }), button("New...", [this] { new_disk(); })}));
     disk_size_ = new QComboBox;
-    for (int mb : {512, 1024, 2048, 4096, 8192, 16384, 32768})
-        disk_size_->addItem(mb < 1024 ? QString("%1 MB").arg(mb) : QString("%1 GB").arg(mb / 1024), mb);
-    select(disk_size_, 4096);
+    add_disk_sizes(disk_size_);
     form->addRow("Size of a new disk", disk_size_);
 
     discs_ = new QListWidget;
@@ -468,9 +477,22 @@ bool SettingsDialog::read(QString& error) {
 
 void SettingsDialog::accept() {
     QString error;
+    std::string why;
+    int page = 0;
+    const bool renamed = name() != QFileInfo(file_).completeBaseName();
     if (!read(error)) {
+        page = 2;
+    } else if (renamed && !check_machine_name(name().toStdString(), why)) {
+        error = str(why);
+    } else if (renamed && machine_exists(name().toStdString())) {
+        error = "There already is a machine named \"" + name() + "\".";
+    } else if (!check_files_unshared(edit_, file_.toStdString(), why)) {
+        error = str(why);
+        page = 1;
+    }
+    if (!error.isEmpty()) {
         power_on_ = false;
-        tabs_->setCurrentIndex(2);
+        tabs_->setCurrentIndex(page);
         QMessageBox::warning(this, "Violetbox", error);
         return;
     }

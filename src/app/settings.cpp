@@ -306,7 +306,7 @@ ip19::Config Settings::onyx_config() const {
     return c;
 }
 
-Settings first_run_settings() {
+Settings new_machine_settings() {
     Settings s;
     s.ram_mb = 256;
     s.cpu_mhz = 200;  // the fastest Indy R4400SC
@@ -474,10 +474,11 @@ std::string file_in(const std::string& folder, const char* name) {
 
 std::string user_data_folder() { return user_folder("XDG_DATA_HOME", ".local/share"); }
 
-std::string user_settings_file() {
+std::string user_machines_folder() {
     if (const std::string data = user_data_folder(); !data.empty())
         for (const char* sub : {"diskImages", "nvram"}) file_in((std::filesystem::path(data) / sub).string(), "");
-    return file_in(user_folder("XDG_CONFIG_HOME", ".config"), "settings.ini");
+    const std::string config = user_folder("XDG_CONFIG_HOME", ".config");
+    return file_in(config.empty() ? "machines" : (std::filesystem::path(config) / "machines").string(), "");
 }
 
 std::string user_log_file() { return file_in(user_data_folder(), "violetbox.log"); }

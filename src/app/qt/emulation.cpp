@@ -74,7 +74,7 @@ void Emulation::power_on() {
         if (s.on()) return;
         std::string error;
         if (!s.power_on(error)) {
-            emit failed("The machine cannot be powered on:\n\n" + QString::fromStdString(error));
+            emit not_powered_on("The machine cannot be powered on:\n\n" + QString::fromStdString(error));
             return;
         }
         if (!s.share_error().empty()) emit failed("The folder is not shared:\n\n" + QString::fromStdString(s.share_error()));
@@ -89,18 +89,14 @@ void Emulation::power_on() {
     });
 }
 
-void Emulation::switch_off(bool by_itself) {
+void Emulation::switch_off() {
     if (!session_.on()) return;
     audio_.reset();
     volume_held_.reset();
     session_.power_off();
     show_no_picture();
     status_frame(true);
-    emit powered_off(by_itself);
-}
-
-void Emulation::power_off() {
-    post([this](Session&) { switch_off(false); });
+    emit powered_off();
 }
 
 void Emulation::press_power_button() {
@@ -251,7 +247,7 @@ void Emulation::run() {
         if (auto* m = session_.machine()) {
             const u64 slice = static_cast<u64>(m->cycles_per_second() / 1000);  // 1 ms of guest time
             while (now_ns() < next_frame && !m->powered_off()) session_.run(slice);
-            if (m->powered_off()) switch_off(true);
+            if (m->powered_off()) switch_off();
         } else {
             std::unique_lock lock(commands_mutex_);
             wake_.wait(lock, [this] { return quit_ || !commands_.empty(); });

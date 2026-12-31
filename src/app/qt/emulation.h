@@ -61,7 +61,6 @@ public:
 
     void set_settings(const Settings& s);
     void power_on();
-    void power_off();
     void press_power_button();
     void press_volume(bool up);
     void reset();
@@ -86,7 +85,8 @@ signals:
     void status(const vb::app::MachineStatus& status);
     void serial_output(unsigned port, const QByteArray& bytes);
     void powered_on();
-    void powered_off(bool by_itself);
+    void powered_off();  // by the system, not by stop()
+    void not_powered_on(const QString& why);
     void note(const QString& text);     // for the status bar
     void failed(const QString& text);  // for a message box
 
@@ -101,7 +101,7 @@ private:
     void mouse_frame(Machine& m);
     void picture_frame(Machine& m);
     void status_frame(bool force = false);
-    void switch_off(bool by_itself);
+    void switch_off();
     void forget_input();
     void show_no_picture();
 

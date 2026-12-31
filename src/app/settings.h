@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Andy Taylor
 // Everything that describes a machine and how to run it: filled from the
-// command line, or kept in a settings file by the window's Settings dialog.
+// command line, or kept in a settings file by the window (see machines.h).
 #pragma once
 
 #include <array>
@@ -125,9 +125,8 @@ struct Settings {
     ip19::Config onyx_config() const;  // but for its ROMs
 };
 
-// What the window offers on first start, with no settings file yet: the
-// best-equipped Indy (256 MiB, the 24-bit board, a 200 MHz CPU).
-Settings first_run_settings();
+// What the window makes a new machine from: the best-equipped Indy (256 MiB, the 24-bit board, a 200 MHz CPU).
+Settings new_machine_settings();
 
 // Puts right what the machine was never sold with: a processor it takes, a
 // clock that module shipped at, a memory size that fits and the machine's
@@ -160,9 +159,10 @@ bool set_option(Settings& s, const std::string& key, const std::string& value, s
 // folders for machine files (~/.local/share/violetbox). Empty if the home
 // folder is unknown.
 std::string user_data_folder();
-// The settings (~/.config/violetbox/settings.ini) and the log; their folders,
-// and with the settings those for machine files, are made if they are missing.
-std::string user_settings_file();
+// The folder with the machines' settings (~/.config/violetbox/machines) and
+// the log; their folders, and with the former those for machine files, are made
+// if they are missing.
+std::string user_machines_folder();
 std::string user_log_file();
 
 // The settings file: one "key=value" per line, repeated keys for lists.

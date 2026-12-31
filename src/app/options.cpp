@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <filesystem>
 
+#include "app/machines.h"
 #include "app/proms.h"
 #include "core/log.h"
 #include "cpu/r4000/r4000.h"
@@ -92,7 +93,7 @@ bool parse_debug(const std::string& list, Options& o, bool& any_clock, std::stri
 std::string help_text() {
     return "Violetbox " VB_VERSION
            "\nusage: violetbox [options]\n"
-           "Without options the window opens with the machine off and the last settings.\n"
+           "Without options the window opens with the list of your machines.\n"
            "\n"
            "The machine\n"
            "  --machine NAME      " + joined(platforms(), [](const Platform& p) { return p.id; }) + "\n"
@@ -118,7 +119,8 @@ std::string help_text() {
            "  --netinstall DIR    install IRIX over the network from this folder\n"
            "\n"
            "The program\n"
-           "  --settings FILE     start from settings saved by the window; other options override them\n"
+           "  --settings NAME     start this machine of the window's list, or the one a settings file\n"
+           "                      describes; other options override its settings\n"
            "  --timing MODE       realtime (default), max (disk, network, graphics at full speed),\n"
            "                      cycle (reproducible) or free (no waiting)\n"
            "  --audio MODE        on (default), off or record (also record from this computer)\n"
@@ -180,7 +182,7 @@ bool parse_options(const std::vector<std::string>& args, Options& o, std::string
     // The settings file first: the options override it wherever they stand.
     for (std::size_t i = 0; i + 1 < args.size(); ++i)
         if (args[i] == "--settings") {
-            o.settings_file = args[i + 1];
+            o.settings_file = machine_exists(args[i + 1]) ? machine_file(args[i + 1]) : args[i + 1];
             if (!load_settings(o.settings_file, s, error)) return false;
         }
     for (std::size_t i = 0; i < args.size(); ++i) {

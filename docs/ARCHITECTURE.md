@@ -65,6 +65,11 @@ together with its network, pacer and NVRAM file. The window and the text console
 both use it. In the window, `Emulation` runs the session on a thread of its own;
 the window never touches the machine but sends it work with `post()`.
 
+The user's machines are settings files in one folder (`src/app/machines.h`), one
+complete machine each. `MachinesWindow` shows them and opens a `MainWindow` for the
+one that is started, which exists as long as that machine is on. The list starts one at a
+time; nothing in `MainWindow` or `Emulation` depends on that.
+
 ## The built-in PROM
 
 Unless `--roms` names a folder with SGI's PROMs, a machine starts with the built-in one.

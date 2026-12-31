@@ -27,7 +27,7 @@ These recommendations are for Violetbox and rest on fresh installations of both 
 | Indigo2 IMPACT (R4400) | Maximum, 1 MB | 6.5.22 | Works well, with the IMPACT edition of 5.3 |
 | Indigo2 IMPACT (R4400) | Maximum, 4 MB | 6.5.22 | Works well, with the IMPACT edition of 5.3 |
 | Indigo2 (R10000) | all IMPACT boards | 6.5.22 | Not possible: the R10000 needs IRIX 6.2 or later |
-| Onyx (R4400) | RealityEngine2 | 6.5.22 | Works well, also with SGI's patch set of September 1997. It has sound only after some work by hand |
+| Onyx (R4400) | RealityEngine2 | 6.5.22 | Works well, also with SGI's patch set of September 1997. Sound needs SGI's driver from a separate CD |
 | Onyx (R10000) | RealityEngine2 | 6.5.22 | Not possible, as above |
 
 "Works well" leaves aside the general limits of 5.3 and the few faults of its X server listed below.
@@ -69,7 +69,7 @@ Nothing has to be patched for correct pictures. These eight patches are worth ha
 - **If the installer hangs in "exit-commands"** after the big patch collection (seen on the Indy and the Onyx): restart, reload the installer and discard the saved exit-commands.
 - **Network address:** change it in `/etc/hosts` and restart, not with `ifconfig` alone. If the network card has another address than the host's name, the file manager reports "Can't contact object server (10)" and the desktop has no icons.
 - **Shared folder:** install `nfs3.sw.nfs3` and mount with `mount -t nfs3`.
-- **Onyx, sound:** the driver is in patch 1342 and has to be put in by hand; the [README of Violetbox](../README.md#the-onyx) describes it.
+- **Onyx, sound:** install the package `aso_audio` of the CD "Audio/Serial Option"; the [README of Violetbox](../README.md#the-onyx) says where to get it. Patch 1342 is not needed for it.
 
 ## Which OpenGL library is meant
 
