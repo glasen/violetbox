@@ -21,17 +21,12 @@
 #include <string>
 #include <vector>
 
+#include "app/nvram_file.h"
 #include "machine/ip19/ip19.h"
 #include "machine/ip19/roms.h"
 #include "net/slirp_backend.h"
 
 namespace {
-
-std::vector<vb::u8> load(const std::string& path) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) throw std::runtime_error("cannot read " + path);
-    return {std::istreambuf_iterator<char>(f), {}};
-}
 
 // An option that is one thing or "none".
 bool choice(const std::string& option, const std::string& value, const std::string& wanted) {
@@ -145,7 +140,10 @@ int main(int argc, char** argv) try {
         else if (a == "--sound") sound = next();
         else if (a == "--nvram") {
             nvram_path = next();
-            if (std::ifstream(nvram_path)) config.nvram = load(nvram_path);
+            if (std::string error; std::ifstream(nvram_path) && !vb::app::read_nvram(nvram_path, *vb::app::find_platform("onyx"), config.nvram, error)) {
+                std::fprintf(stderr, "%s\n", error.c_str());
+                return 2;
+            }
         } else if (a == "--seconds") seconds = std::stod(next());
         else if (a == "--disk" || a == "--cdrom")
             config.drives.push_back({0, static_cast<unsigned>(config.drives.size()) + 1,

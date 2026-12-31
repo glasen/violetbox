@@ -17,9 +17,8 @@
 namespace vb::app {
 
 // Writes a file of `bytes` zero bytes (sparse where the file system allows),
-// for a blank disk or NVRAM image. Refuses to replace an existing file.
+// for a blank disk image. Refuses to replace an existing file.
 bool create_blank_image(const std::string& path, u64 bytes, std::string& error);
-constexpr u64 kNvramBytes = 8192;  // DS1386-8K
 
 class Session {
 public:
@@ -82,7 +81,8 @@ private:
     std::unique_ptr<Pacer> pacer_;
     std::string share_error_;
     FileLock disk_lock_, nvram_lock_;
-    std::string nvram_file_;  // the one the machine was powered on with
+    std::string nvram_file_;  // the one the machine was powered on with,
+    const Platform* nvram_machine_ = nullptr;  // and which machine that is
     u64 nvram_saved_ = 0;
     bool turbo_ = false;
     Pacer::Mode base_timing_ = Pacer::Mode::Realtime;

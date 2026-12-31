@@ -19,7 +19,7 @@ set(VB_VERSION "${PROJECT_VERSION}")
 if(NOT UNIX OR APPLE)
   message(FATAL_ERROR "Violetbox runs on Linux only")
 endif()
-find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets OpenGLWidgets)
+find_package(Qt6 6.4 REQUIRED COMPONENTS Core Widgets OpenGLWidgets)
 find_package(SDL3 CONFIG REQUIRED)
 
 option(VB_BUILD_TESTS "Build unit tests" ON)
@@ -185,13 +185,14 @@ add_library(vb_app STATIC
   src/app/detach.cpp
   src/app/file_lock.cpp
   src/app/machines.cpp
+  src/app/nvram_file.cpp
   src/app/options.cpp
   src/app/proms.cpp
   src/app/session.cpp
   src/app/settings.cpp
   src/app/terminal.cpp
 )
-target_link_libraries(vb_app PUBLIC vb_emu PRIVATE vb_warnings)
+target_link_libraries(vb_app PUBLIC vb_emu PRIVATE Qt6::Core vb_warnings)
 target_compile_definitions(vb_app PRIVATE VB_VERSION="${VB_VERSION}")
 if(WIN32)
   target_link_libraries(vb_app PRIVATE shell32 ole32)  # the user's folder
@@ -268,6 +269,6 @@ if(VB_BUILD_TESTS)
   # Runs the Onyx (IP19) without a window by a script of keys, clicks and pictures
   if(NOT WIN32)
     add_executable(vb_ip19 tests/ip19_run.cpp)
-    target_link_libraries(vb_ip19 PRIVATE vb_emu vb_warnings)
+    target_link_libraries(vb_ip19 PRIVATE vb_app vb_warnings)
   endif()
 endif()

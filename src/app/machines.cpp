@@ -11,6 +11,7 @@
 #include <filesystem>
 
 #include "app/file_lock.h"
+#include "app/nvram_file.h"
 #include "app/session.h"
 
 namespace vb::app {
@@ -136,15 +137,15 @@ bool add_machine(const std::string& name, const Settings& s, std::string& error)
 bool create_machine(const std::string& name, Settings s, u64 disk_bytes, std::string& error) {
     if (!check_machine_name(name, error)) return false;
     std::vector<std::string> made;
-    const auto blank = [&](const std::string& path, u64 bytes) {
-        if (!create_blank_image(path, bytes, error)) return false;
-        made.push_back(path);
-        return true;
+    const auto made_one = [&](bool ok, const std::string& path) {
+        if (ok) made.push_back(path);
+        return ok;
     };
     const bool new_nvram = s.nvram.empty();
     if (disk_bytes) s.disk = free_disk(name);
     if (new_nvram) s.nvram = free_nvram(name);
-    if ((!disk_bytes || blank(s.disk, disk_bytes)) && (!new_nvram || blank(s.nvram, kNvramBytes)) && add_machine(name, s, error)) return true;
+    if ((!disk_bytes || made_one(create_blank_image(s.disk, disk_bytes, error), s.disk)) &&
+        (!new_nvram || made_one(create_nvram(s.nvram, platform_of(s), error), s.nvram)) && add_machine(name, s, error)) return true;
     std::error_code ec;
     for (const std::string& path : made) fs::remove(path, ec);
     return false;

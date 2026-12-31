@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "app/machines.h"
+#include "app/nvram_file.h"
 #include "app/options.h"
 #include "app/proms.h"
 #include "app/session.h"
@@ -567,7 +568,8 @@ TEST(machines_are_kept_copied_and_renamed) {
     CHECK_EQ(loaded.ram_mb, 256u);
     CHECK_EQ(loaded.cdroms.size(), 1u);
     CHECK_EQ(fs::file_size(loaded.disk), u64{64} << 20);
-    CHECK_EQ(fs::file_size(loaded.nvram), app::kNvramBytes);
+    std::vector<u8> settings;
+    CHECK(app::read_nvram(loaded.nvram, app::platform_of(loaded), settings, error) && settings.empty());  // new
     CHECK(!app::create_machine("Onyx", s, 1u << 20, error));  // never replaces one, and cleans up
     CHECK_EQ(files_in("diskImages"), 1);
     CHECK_EQ(files_in("nvram"), 1);
@@ -632,13 +634,56 @@ TEST(machines_are_kept_copied_and_renamed) {
     fs::remove_all(home);
 }
 
+// The Indy's settings are in its clock chip from byte 64 on, the Indigo2's before the clock chip's contents. An Onyx's are nothing like it.
+TEST(nvram_file_knows_its_machine) {
+    const std::string path = temp_path("vb_nvram_format");
+    const app::Platform &indy = *app::find_platform("indy"), &indigo2 = *app::find_platform("indigo2"), &onyx = *app::find_platform("onyx");
+    std::vector<u8> small(8192), big(256 + 8192), other(4096), got;
+    for (std::size_t i = 0; i < 8192; ++i) small[i] = big[256 + i] = static_cast<u8>(i * 7 + (i >> 8));
+    for (std::size_t i = 0; i < 256; ++i) big[i] = small[64 + i];
+    for (std::size_t i = 0; i < 4096; ++i) other[i] = static_cast<u8>(i * 5);
+    const auto raw = [&](const std::vector<u8>& b) {
+        std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(b.data()), static_cast<std::streamsize>(b.size()));
+    };
+    std::string error;
+    for (const bool old : {false, true}) {  // the old form: the contents alone
+        const auto save = [&](const app::Platform& p, const std::vector<u8>& b) { old ? raw(b) : static_cast<void>(app::write_nvram(path, p, b)); };
+        save(indy, small);
+        CHECK(app::read_nvram(path, indy, got, error) && got == small);
+        CHECK(app::read_nvram(path, indigo2, got, error) && got == big);
+        CHECK(!app::read_nvram(path, onyx, got, error) && got.empty());
+        save(indigo2, big);
+        CHECK(app::read_nvram(path, indigo2, got, error) && got == big);
+        CHECK(app::read_nvram(path, *app::find_platform("indigo2-r10000"), got, error) && got == big);
+        CHECK(app::read_nvram(path, indy, got, error) && got == small);
+        save(onyx, other);
+        CHECK(app::read_nvram(path, onyx, got, error) && got == other);
+        CHECK(!app::read_nvram(path, indy, got, error));
+    }
+    // One wrong character, or an end that is missing.
+    app::write_nvram(path, indy, small);
+    std::string text;
+    std::getline(std::ifstream(path, std::ios::binary), text, '\0');
+    for (std::string bad : {text, text.substr(0, 4096), text.substr(0, 8192)}) {
+        if (bad.size() == text.size()) bad[1000] = bad[1000] == 'A' ? 'B' : 'A';
+        std::ofstream(path, std::ios::binary) << bad;
+        error.clear();
+        CHECK(!app::read_nvram(path, indy, got, error) && !error.empty() && got.empty());
+    }
+    raw(std::vector<u8>(8192, 0xFF));  // new
+    CHECK(app::read_nvram(path, onyx, got, error) && got.empty());
+    raw(std::vector<u8>(1 << 20));  // an empty disk image
+    CHECK(!app::read_nvram(path, indy, got, error));
+    std::filesystem::remove(path);
+}
+
 TEST(session_keeps_the_nvram_file_it_was_powered_on_with) {
     const std::string first = temp_path("vb_nvram_first"), second = temp_path("vb_nvram_second");
     const auto contents = [](const std::string& path) {
         std::ifstream f(path, std::ios::binary);
         return std::string(std::istreambuf_iterator<char>(f), {});
     };
-    std::ofstream(first, std::ios::binary) << "first";
+    std::ofstream(first, std::ios::binary) << std::string(8192, '\0');  // as older versions made them
     std::ofstream(second, std::ios::binary) << "second";
     app::Settings s;
     s.nvram = first;
@@ -649,7 +694,9 @@ TEST(session_keeps_the_nvram_file_it_was_powered_on_with) {
     session.set_settings(s);
     session.power_off();
     CHECK_STR(contents(second), std::string("second"));
-    CHECK(contents(first).size() >= app::kNvramBytes);  // the whole image, not the five bytes it had
+    std::vector<u8> image;
+    CHECK(contents(first).starts_with("#") && app::read_nvram(first, app::platform_of(s), image, error));
+    CHECK_EQ(image.size(), 8192u);
     std::filesystem::remove(first);
     std::filesystem::remove(second);
 }
@@ -659,7 +706,7 @@ TEST(session_keeps_its_disk_and_nvram_to_itself) {
     for (const std::string& path : {disk, nvram, link}) std::filesystem::remove(path);
     std::string error;
     CHECK(app::create_blank_image(disk, 1u << 20, error));
-    CHECK(app::create_blank_image(nvram, app::kNvramBytes, error));
+    CHECK(app::create_nvram(nvram, app::platform_of({}), error));
     std::filesystem::create_symlink(disk, link);
     app::Settings s, same_disk, same_nvram;
     s.disk = disk, s.nvram = nvram;

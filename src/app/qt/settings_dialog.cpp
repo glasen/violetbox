@@ -16,6 +16,7 @@
 #include <QVBoxLayout>
 
 #include "app/machines.h"
+#include "app/nvram_file.h"
 #include "app/proms.h"
 #include "app/session.h"
 #include "cpu/r4000/r4000.h"
@@ -267,7 +268,7 @@ void SettingsDialog::new_nvram() {
                                                    QFileDialog::DontConfirmOverwrite);
     if (f.isEmpty()) return;
     std::string error;
-    if (create_blank_image(f.toStdString(), kNvramBytes, error)) nvram_->setText(f);
+    if (create_nvram(f.toStdString(), platform_of(edit_), error)) nvram_->setText(f);
     else QMessageBox::warning(this, "Violetbox", "No new NVRAM was made:\n\n" + str(error));
 }
 

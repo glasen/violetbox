@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 
+#include "app/nvram_file.h"
 #include "app/proms.h"
 #include "core/log.h"
 #include "machine/ip19/ip19.h"
@@ -37,18 +38,6 @@ bool create_blank_image(const std::string& path, u64 bytes, std::string& error) 
     }
     return true;
 }
-
-namespace {
-
-bool load_file(const std::string& path, std::vector<u8>& data) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return false;
-    f.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size()));
-    data.resize(static_cast<std::size_t>(f.gcount()));
-    return true;
-}
-
-}  // namespace
 
 bool Session::power_on(std::string& error) {
     if (machine_) return true;
@@ -100,9 +89,10 @@ bool Session::power_on(std::string& error) {
         if (!prom.path.empty()) VB_LOG(Info, "session", "boot PROM: %s (%s)", prom.path.c_str(), prom.version.c_str());
         machine->set_network(network.get());
         if (!s.nvram.empty()) {
-            std::vector<u8> image(machine->nvram_size());
-            if (load_file(s.nvram, image)) machine->load_nvram_image(image);
-            else VB_LOG(Warn, "session", "%s not found, starting with empty NVRAM", s.nvram.c_str());
+            std::vector<u8> image;
+            if (!std::filesystem::exists(s.nvram, ec)) VB_LOG(Warn, "session", "%s not found, starting with empty NVRAM", s.nvram.c_str());
+            else if (!read_nvram(s.nvram, platform_of(s), image, error)) return false;
+            if (!image.empty()) machine->load_nvram_image(image);
         }
         machine->set_serial_output(serial_out_);
         machine->reset();
@@ -125,6 +115,7 @@ bool Session::power_on(std::string& error) {
         pacer_->update(at.cycles, at.instructions, false, at.idle_cycles);
         disk_lock_ = std::move(disk_lock), nvram_lock_ = std::move(nvram_lock);
         nvram_file_ = s.nvram;
+        nvram_machine_ = &platform_of(s);
         nvram_saved_ = machine->nvram_changes();
         network_ = std::move(network);
         machine_ = std::move(machine);
@@ -202,14 +193,9 @@ void Session::save_nvram() {
     nvram_saved_ = machine_->nvram_changes();
     const std::string& path = nvram_file_;
     const std::string tmp = path + ".tmp";
-    {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        const std::vector<u8> mem = machine_->nvram_image();
-        f.write(reinterpret_cast<const char*>(mem.data()), static_cast<std::streamsize>(mem.size()));
-        if (!f) {
-            VB_LOG(Warn, "session", "cannot write %s", tmp.c_str());
-            return;
-        }
+    if (!write_nvram(tmp, *nvram_machine_, machine_->nvram_image())) {
+        VB_LOG(Warn, "session", "cannot write %s", tmp.c_str());
+        return;
     }
     FileLock lock;
     std::string error;
