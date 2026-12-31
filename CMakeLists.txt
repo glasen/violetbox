@@ -173,6 +173,7 @@ endif()
 # Front-end pieces without a window: settings, power control, terminal screen
 add_library(vb_app STATIC
   src/app/detach.cpp
+  src/app/machines.cpp
   src/app/options.cpp
   src/app/proms.cpp
   src/app/session.cpp
@@ -193,13 +194,16 @@ target_compile_definitions(violetbox PRIVATE VB_VERSION="${VB_VERSION}")
 add_library(vb_window STATIC
   src/app/sdl_io.cpp
   src/app/qt/emulation.cpp
+  src/app/qt/machines_window.cpp
   src/app/qt/main_window.cpp
   src/app/qt/panel_display.cpp
   src/app/qt/pointer_steering.cpp
   src/app/qt/screen_widget.cpp
   src/app/qt/settings_dialog.cpp
   src/app/qt/terminal_window_qt.cpp
+  src/app/qt/window.cpp
   src/app/qt/emulation.h
+  src/app/qt/machines_window.h
   src/app/qt/main_window.h
   src/app/qt/screen_widget.h
   src/app/qt/settings_dialog.h

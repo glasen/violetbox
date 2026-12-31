@@ -9,10 +9,10 @@
 namespace vb::app {
 
 struct WindowOptions {
-    // Where the Settings dialog saves; empty: the user's settings file, which
-    // is also loaded when `power_on` is false.
+    bool list = false;  // open the list of machines, not the one described by the settings
+    // Where the machine's settings are saved when the user changes them;
+    // empty: nowhere. A machine from the list also saves its discs at the end.
     std::string settings_file;
-    bool power_on = false;   // power the machine on at once
     std::string screenshot;  // saved when the window closes
     std::string log_file;    // where messages go when not on a terminal (shown in About)
 };

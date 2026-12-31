@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Andy Taylor
-// Violetbox front end. Started with no arguments it opens the window with
-// the machine powered off and the saved settings; with arguments it powers on
-// at once. With --headless both serial ports are connected
+// Violetbox front end. Started with no arguments it opens the list of the
+// user's machines; with arguments it powers a machine on at once. With --headless both serial ports are connected
 // to this terminal.
 #include <atomic>
 #include <algorithm>
@@ -198,8 +197,8 @@ int main(int argc, char** argv) {
 
     if (!options.headless) {
         vb::app::WindowOptions window;
+        window.list = !options.machine_given;
         window.settings_file = options.settings_file;
-        window.power_on = options.machine_given;  // started with a machine described: power it on
         window.screenshot = options.screenshot;
         window.log_file = log_file;
         const int rc = vb::app::run_window(settings, window, g_interrupted, g_next_disc);

@@ -7,20 +7,16 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFileDialog>
-#include <QIcon>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPointer>
-#include <QProxyStyle>
 #include <QPushButton>
 #include <QScreen>
 #include <QStandardPaths>
 #include <QStatusBar>
 
-#include <cstdlib>
-#include <filesystem>
+#include <cstdio>
 
-#include "app/proms.h"
 #include "app/qt/settings_dialog.h"
 
 namespace vb::app {
@@ -43,11 +39,12 @@ void set_light(QLabel* label, const QString& text, bool on, const char* colour) 
 
 MainWindow::MainWindow(Settings settings, const WindowOptions& options)
     : options_(options), settings_(std::move(settings)), emulation_(settings_), screen_(new ScreenWidget(emulation_)) {
-    settings_path_ = str(options.settings_file.empty() ? user_settings_file() : options.settings_file);
-    setWindowTitle(kName);
+    const QString name = QFileInfo(str(options.settings_file)).completeBaseName();
+    const QString title = name.isEmpty() ? QString(kName) : name + " - " + kName;
+    setWindowTitle(title);
     setCentralWidget(screen_);
     for (unsigned port = 0; port < 2; ++port)
-        terminals_[port] = new QtTerminalWindow(QString("%1 - Serial Port %2").arg(kName).arg(port + 1),
+        terminals_[port] = new QtTerminalWindow(title + QString(" - Serial Port %1").arg(port + 1),
                                                 [this, port](const std::string& s) { emulation_.serial_input(port, s); }, this);
     create_menus();
     create_status_bar();
@@ -59,23 +56,21 @@ MainWindow::MainWindow(Settings settings, const WindowOptions& options)
             [this](unsigned port, const QByteArray& bytes) { terminals_[port]->feed(bytes); });
     connect(&emulation_, &Emulation::powered_on, this, [this] {
         for (auto* t : terminals_) t->clear();
-        if (!settings_.graphics) terminals_[0]->show();  // the console is there
+        if (!settings_.graphics && !finished_) terminals_[0]->show();  // the console is there
     });
-    connect(&emulation_, &Emulation::powered_off, this, [this](bool by_itself) {
-        if (by_itself) note("The machine has powered itself off");
-        if (quit_after_power_off_) {
-            quit_ = true;
-            while (QWidget* dialog = QApplication::activeModalWidget())
-                if (!dialog->close()) break;
-            close();
-        }
+    connect(&emulation_, &Emulation::powered_off, this, &MainWindow::end);
+    connect(&emulation_, &Emulation::not_powered_on, this, [this](const QString& why) {
+        warn(why);
+        end();
     });
     connect(screen_, &ScreenWidget::hotkey, this, [this](char letter) {
         if (letter == 'F') toggle_full_screen();
-        else if (letter == 'P') power_button();
+        else if (letter == 'P') emulation_.press_power_button();
         else emulation_.next_disc();
     });
-    show_status({});
+    MachineStatus off;
+    for (const std::string& d : settings_.cdroms) off.discs << str(d);
+    show_status(off);
     original_size();
     screen_->setFocus();
     emulation_.start();
@@ -83,22 +78,32 @@ MainWindow::MainWindow(Settings settings, const WindowOptions& options)
 
 MainWindow::~MainWindow() { finish(); }
 
-void MainWindow::begin() {
-    PromImage prom;
-    std::string error;
-    if (options_.power_on) emulation_.power_on();
-    else if (!select_prom(settings_, prom, error)) open_settings();  // no PROM for the machine yet
+void MainWindow::start() {
+    show();
+    emulation_.power_on();
 }
 
 void MainWindow::finish() {
     if (finished_) return;
     finished_ = true;
-    if (status_.on) {
-        settings_.cdroms.clear();
-        for (const QString& d : status_.discs) settings_.cdroms.push_back(d.toStdString());
-    }
+    settings_ = current_settings();
     emulation_.stop(options_.screenshot);
-    if (!options_.power_on && options_.settings_file.empty()) save_settings_to(settings_path_);
+    if (options_.list) save();
+}
+
+// Not by closing: that does nothing while a closeEvent is still asking.
+void MainWindow::end() {
+    if (finished_) return;
+    // Its own dialogs close, not those of the list.
+    while (QWidget* dialog = QApplication::activeModalWidget()) {
+        const QWidget* owner = dialog;
+        while (owner && owner != this) owner = owner->parentWidget();
+        if (!owner || !dialog->close()) break;
+    }
+    for (auto* t : terminals_) t->hide();
+    hide();
+    finish();
+    emit closed();
 }
 
 // --- Menus ---------------------------------------------------------------------
@@ -107,23 +112,22 @@ void MainWindow::create_menus() {
     // No underlined letters: Alt belongs to the machine. The keys after the
     // tab are handled by the screen.
     QMenu* machine = menuBar()->addMenu("Machine");
-    power_ = machine->addAction("Power On\tCtrl+Alt+P", this, &MainWindow::power_button);
+    power_ = machine->addAction("Power Button (Shut Down)\tCtrl+Alt+P", this, [this] { emulation_.press_power_button(); });
     machine->addSeparator();
     reset_ = machine->addAction("Reset...", this, [this] {
         if (confirm("Reset the machine without shutting the system down?", "Reset")) emulation_.reset();
     });
     power_off_ = machine->addAction("Power Off Now...", this, [this] {
-        if (confirm("Power off without shutting the system down?", "Power Off")) emulation_.power_off();
+        if (confirm("Power off without shutting the system down?", "Power Off")) end();
     });
     machine->addSeparator();
     volume_up_ = machine->addAction("Volume Up", this, [this] { emulation_.press_volume(true); });
     volume_down_ = machine->addAction("Volume Down", this, [this] { emulation_.press_volume(false); });
     machine->addSeparator();
-    machine->addAction("Settings...", this, &MainWindow::open_settings);
-    machine->addAction("Open Settings File...", this, &MainWindow::open_settings_file);
-    machine->addAction("Save Settings As...", this, &MainWindow::save_settings_file);
+    // A machine described on the command line alone has nowhere to keep them.
+    machine->addAction("Settings...", this, [this] { open_settings(0); })->setEnabled(!options_.settings_file.empty());
     machine->addSeparator();
-    machine->addAction("Quit", this, &QWidget::close);
+    machine->addAction("Close", this, &QWidget::close);
 
     media_ = menuBar()->addMenu("Media");
     insert_ = media_->addAction("Insert CD-ROM...", this, &MainWindow::insert_disc);
@@ -171,20 +175,21 @@ void MainWindow::create_menus() {
         QMessageBox::information(this, "Keyboard and Mouse",
                                  "<p>The mouse is not captured: the machine's pointer follows yours once the system shows it "
                                  "(on the IRIX desktop).</p><table cellpadding=\"3\">"
-                                 "<tr><td>Ctrl+Alt+P</td><td>Power button (power on when off)</td></tr>"
+                                 "<tr><td>Ctrl+Alt+P</td><td>Power button (shuts the system down)</td></tr>"
                                  "<tr><td>Ctrl+Alt+E</td><td>Next CD-ROM in the set</td></tr>"
                                  "<tr><td>Ctrl+Alt+F</td><td>Full screen on or off</td></tr></table>"
                                  "<p>All other keys go to the machine, by their position on the keyboard. In a serial terminal, "
                                  "Ctrl+Shift+C and Ctrl+Shift+V copy and paste.</p>");
     });
-    help->addAction("About Violetbox", this, [this] {
-        QMessageBox::about(this, "About Violetbox",
-                           QString("<p><b>Violetbox %1</b><br>An SGI Indy, Indigo2 and Onyx emulator</p>"
-                                   "<p>Based on SiliconGhost, Copyright (C) 2026 Andy Taylor<br>GNU General Public License, version 2 or later</p>"
-                                   "<p>Window: Qt %2%3</p><p>SGI, Indy and IRIX are trademarks of their owners.</p>")
-                               .arg(VB_VERSION, qVersion(),
-                                    options_.log_file.empty() ? QString() : "<br>Messages: " + str(options_.log_file).toHtmlEscaped()));
-    });
+    help->addAction("About Violetbox", this, [this] { show_about(this, options_.log_file); });
+}
+
+void show_about(QWidget* parent, const std::string& log_file) {
+    QMessageBox::about(parent, "About Violetbox",
+                       QString("<p><b>Violetbox %1</b><br>An SGI Indy, Indigo2 and Onyx emulator</p>"
+                               "<p>Based on SiliconGhost, Copyright (C) 2026 Andy Taylor<br>GNU General Public License, version 2 or later</p>"
+                               "<p>Window: Qt %2%3</p><p>SGI, Indy and IRIX are trademarks of their owners.</p>")
+                           .arg(VB_VERSION, qVersion(), log_file.empty() ? QString() : "<br>Messages: " + str(log_file).toHtmlEscaped()));
 }
 
 void MainWindow::show_media() {
@@ -248,8 +253,7 @@ void MainWindow::show_status(const MachineStatus& s) {
     power_->setData(true);
     const bool media = first || s.discs != status_.discs || s.disc != status_.disc || s.drive != status_.drive;
     status_ = s;
-    power_->setEnabled(!s.on || s.panel);
-    power_->setText(s.on ? "Power Button (Shut Down)\tCtrl+Alt+P" : "Power On\tCtrl+Alt+P");
+    power_->setEnabled(s.on && s.panel);
     for (QAction* a : {power_off_, reset_}) a->setEnabled(s.on);
     for (QAction* a : {volume_up_, volume_down_}) a->setEnabled(s.on && s.panel);
     insert_->setEnabled(s.drive);
@@ -290,7 +294,7 @@ void MainWindow::show_status(const MachineStatus& s) {
 }
 
 void MainWindow::show_text() {
-    screen_->set_text(!status_.on          ? "Powered off\n\nMachine > Power On starts it"
+    screen_->set_text(!status_.on          ? "Powering on"
                       : settings_.graphics ? "No video signal\n\nThe console may be on View > Serial Port 1"
                                            : "No graphics board\n\nThe console is on View > Serial Port 1");
 }
@@ -306,69 +310,37 @@ bool MainWindow::confirm(const QString& question, const QString& button) {
     return box.clickedButton() == yes;
 }
 
-void MainWindow::power_button() {
-    if (status_.on) emulation_.press_power_button();
-    else emulation_.power_on();
-}
-
 // --- Settings and files ----------------------------------------------------------
 
-void MainWindow::open_settings() {
-    Settings current = settings_;
-    if (status_.on) {
-        current.cdroms.clear();
-        for (const QString& d : status_.discs) current.cdroms.push_back(d.toStdString());
-    }
-    SettingsDialog dialog(current, status_.on, QDir::toNativeSeparators(settings_path_), this);
+void MainWindow::open_settings(int page) {
+    SettingsDialog dialog(current_settings(), true, str(options_.settings_file), this);
+    dialog.show_page(page);
     if (dialog.exec() != QDialog::Accepted) return;
-    use_settings(dialog.settings(), true);
-    if (status_.on) note("Settings saved; most take effect at the next power-on");
-    else if (dialog.power_on()) emulation_.power_on();
+    use_settings(dialog.settings());
+    note("Settings saved; most take effect at the next power-on");
 }
 
-void MainWindow::use_settings(const Settings& s, bool save) {
+Settings MainWindow::current_settings() const {
+    Settings s = settings_;
+    s.cdroms.clear();
+    for (const QString& d : status_.discs) s.cdroms.push_back(d.toStdString());
+    return s;
+}
+
+void MainWindow::use_settings(const Settings& s) {
     settings_ = s;
     apply_log_level(s.log);
     emulation_.set_settings(s);
-    if (!status_.on) {
-        status_.discs.clear();
-        for (const auto& d : s.cdroms) status_.discs << str(d);
-        show_status(status_);
-    }
     show_media();
-    if (save) save_settings_to(settings_path_);
+    save();
 }
 
-void MainWindow::save_settings_to(const QString& path) {
-    std::error_code ec;
-    std::filesystem::create_directories(std::filesystem::path(path.toStdString()).parent_path(), ec);
+void MainWindow::save() {
     std::string error;
-    if (save_settings(path.toStdString(), settings_, error)) return;
-    if (finished_) std::fprintf(stderr, "settings: %s\n", error.c_str());
+    if (options_.settings_file.empty()) return;
+    if (save_settings(options_.settings_file, settings_, error)) emit saved();
+    else if (finished_) std::fprintf(stderr, "settings: %s\n", error.c_str());
     else warn("The settings could not be saved:\n\n" + str(error));
-}
-
-void MainWindow::open_settings_file() {
-    const QString f = QFileDialog::getOpenFileName(this, "Open Settings File", QFileInfo(settings_path_).absolutePath(),
-                                                   SettingsDialog::kSettingsFilter);
-    if (f.isEmpty()) return;
-    Settings s;
-    std::string error;
-    if (!load_settings(f.toStdString(), s, error)) {
-        warn(str(error));
-        return;
-    }
-    settings_path_ = f;
-    use_settings(s, false);
-    note(status_.on ? "Settings loaded; they take effect at the next power-on" : "Settings loaded");
-}
-
-void MainWindow::save_settings_file() {
-    const QString f = QFileDialog::getSaveFileName(this, "Save Settings As", settings_path_, SettingsDialog::kSettingsFilter);
-    if (f.isEmpty()) return;
-    settings_path_ = f;
-    save_settings_to(f);
-    note("Settings saved to " + QFileInfo(f).fileName());
 }
 
 void MainWindow::insert_disc() {
@@ -380,16 +352,10 @@ void MainWindow::insert_disc() {
 
 // At once, unlike other settings.
 void MainWindow::share_folder(const std::string& folder, bool read_only) {
-    Settings s = settings_;
-    if (status_.on) {
-        s.cdroms.clear();
-        for (const QString& d : status_.discs) s.cdroms.push_back(d.toStdString());
-    }
+    Settings s = current_settings();
     s.share = folder, s.share_read_only = read_only;
-    // A machine described on the command line does not replace the saved one.
-    const bool save = !options_.power_on || !options_.settings_file.empty();
-    use_settings(s, save);
-    note(folder.empty() ? QString("No folder is shared") : "Shared" + QString(save ? ": " : " until Violetbox is closed: ") + str(folder));
+    use_settings(s);
+    note(folder.empty() ? QString("No folder is shared") : "Shared" + QString(options_.settings_file.empty() ? " until Violetbox is closed: " : ": ") + str(folder));
 }
 
 void MainWindow::show_share_help() {
@@ -438,88 +404,22 @@ void MainWindow::original_size() {
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
-    if (quit_ || !status_.on) {
-        for (auto* t : terminals_) t->hide();
-        event->accept();
-        QApplication::quit();
-        return;
-    }
-    event->ignore();
+    event->ignore();  // end() hides it
+    if (!status_.on) return end();
     if (QApplication::activeModalWidget()) return;
-    QMessageBox box(QMessageBox::Question, kName, quit_after_power_off_ ? "The system is still shutting down." : "Shut down the system first?",
+    QMessageBox box(QMessageBox::Question, kName, shutting_down_ ? "The system is still shutting down." : "Shut down the system first?",
                     QMessageBox::Cancel, this);
-    box.setInformativeText("The window closes when it has finished. Quitting now can damage its file system.");
-    const QPushButton* down = quit_after_power_off_ || !status_.panel ? nullptr : box.addButton("Shut Down and Quit", QMessageBox::AcceptRole);
-    const QPushButton* now = box.addButton("Quit Now", QMessageBox::DestructiveRole);
-    if (down) box.setDefaultButton(const_cast<QPushButton*>(down));
+    box.setInformativeText("The window closes when it has finished. Powering off now can damage its file system.");
+    QPushButton* down = shutting_down_ || !status_.panel ? nullptr : box.addButton("Shut Down", QMessageBox::AcceptRole);
+    const QPushButton* now = box.addButton("Power Off Now", QMessageBox::DestructiveRole);
+    if (down) box.setDefaultButton(down);
     box.exec();
-    if (quit_) return;
-    if (down && box.clickedButton() == down) {
-        if (!status_.on) {  // it went off meanwhile
-            quit_ = true;
-            QMetaObject::invokeMethod(this, &QWidget::close, Qt::QueuedConnection);
-            return;
-        }
-        quit_after_power_off_ = true;
+    if (box.clickedButton() == now) {
+        end();
+    } else if (down && box.clickedButton() == down) {
+        shutting_down_ = true;
         emulation_.press_power_button();
-    } else if (box.clickedButton() == now) {
-        quit_ = true;
-        QMetaObject::invokeMethod(this, &QWidget::close, Qt::QueuedConnection);
     }
-}
-
-// --- Start -------------------------------------------------------------------------
-
-namespace {
-
-// The desktop's own style, but Alt alone must not move the focus to the menu bar.
-class Style : public QProxyStyle {
-public:
-    int styleHint(StyleHint hint, const QStyleOption* option, const QWidget* widget, QStyleHintReturn* data) const override {
-        return hint == SH_MenuBar_AltKeyNavigation ? 0 : QProxyStyle::styleHint(hint, option, widget, data);
-    }
-};
-
-}  // namespace
-
-int run_window(Settings settings, const WindowOptions& options, volatile std::sig_atomic_t& stop,
-               volatile std::sig_atomic_t& next_disc) {
-    // Qt ends the program if it finds no display.
-    if (!std::getenv("WAYLAND_DISPLAY") && !std::getenv("DISPLAY") && !std::getenv("QT_QPA_PLATFORM")) return -1;
-    static int argc = 1;
-    static char name[] = "violetbox";
-    static char* argv[] = {name, nullptr};
-    QApplication app(argc, argv);
-    QApplication::setApplicationName(kName);
-    QGuiApplication::setDesktopFileName(name);  // GNOME takes a window's icon from this .desktop file
-    QApplication::setWindowIcon(QIcon(":/icon.png"));
-    QApplication::setQuitOnLastWindowClosed(false);
-    if (!options.power_on && options.settings_file.empty()) {
-        const std::string path = user_settings_file();
-        Settings saved;
-        std::string error;
-        if (!std::filesystem::exists(path)) settings = first_run_settings();
-        else if (load_settings(path, saved, error)) settings = saved;
-    }
-    app.setStyle(new Style);
-    MainWindow window(std::move(settings), options);
-    window.show();
-    QTimer signals_timer;
-    QObject::connect(&signals_timer, &QTimer::timeout, &window, [&] {
-        if (stop) {
-            stop = 0;
-            QApplication::exit(0);
-        }
-        if (next_disc) {
-            next_disc = 0;
-            window.next_disc();
-        }
-    });
-    signals_timer.start(100);
-    QTimer::singleShot(0, &window, &MainWindow::begin);
-    const int result = QApplication::exec();
-    window.finish();
-    return result;
 }
 
 }  // namespace vb::app

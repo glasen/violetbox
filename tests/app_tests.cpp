@@ -9,6 +9,7 @@
 #include <string>
 #include <utility>
 
+#include "app/machines.h"
 #include "app/options.h"
 #include "app/proms.h"
 #include "app/session.h"
@@ -530,9 +531,9 @@ TEST(app_user_folders) {
     const std::string home = temp_path("vb_home_test");
     std::filesystem::create_directory(home);
     set("HOME", home.c_str()), set("XDG_CONFIG_HOME", nullptr), set("XDG_DATA_HOME", nullptr);
-    CHECK_STR(app::user_settings_file(), home + "/.config/violetbox/settings.ini");
+    CHECK_STR(app::user_machines_folder(), home + "/.config/violetbox/machines/");
     CHECK_STR(app::user_log_file(), home + "/.local/share/violetbox/violetbox.log");
-    CHECK(std::filesystem::is_directory(home + "/.config/violetbox"));
+    CHECK(std::filesystem::is_directory(home + "/.config/violetbox/machines"));
     CHECK(std::filesystem::is_directory(home + "/.local/share/violetbox/diskImages"));
     set("XDG_DATA_HOME", (home + "/data").c_str());
     CHECK_STR(app::user_data_folder(), home + "/data/violetbox");
@@ -540,3 +541,93 @@ TEST(app_user_folders) {
     std::filesystem::remove_all(home);
 }
 #endif
+
+TEST(machines_are_kept_copied_and_renamed) {
+    namespace fs = std::filesystem;
+    const auto set = [](const char* name, const char* value) { value ? setenv(name, value, 1) : unsetenv(name); };
+    std::array<std::pair<const char*, std::optional<std::string>>, 2> before{{{"XDG_CONFIG_HOME", {}}, {"XDG_DATA_HOME", {}}}};
+    for (auto& [name, value] : before) if (const char* v = std::getenv(name)) value = v;
+    const std::string home = temp_path("vb_machines_test");
+    fs::remove_all(home);
+    fs::create_directory(home);
+    set("XDG_CONFIG_HOME", (home + "/config").c_str()), set("XDG_DATA_HOME", (home + "/data").c_str());
+    const auto go_on = [](double) { return true; };
+    const auto files_in = [&](const char* folder) {
+        const fs::directory_iterator all(home + "/data/violetbox/" + folder);
+        return std::distance(begin(all), end(all));
+    };
+    std::string error;
+    app::Settings s, loaded;
+
+    CHECK(app::machine_names().empty());
+    s.machine = "onyx", s.ram_mb = 256, s.cdroms = {"a.iso"};
+    CHECK(app::create_machine("Onyx", s, 64u << 20, error));
+    CHECK(app::load_settings(app::machine_file("Onyx"), loaded, error));
+    CHECK_STR(loaded.machine, std::string("onyx"));
+    CHECK_EQ(loaded.ram_mb, 256u);
+    CHECK_EQ(loaded.cdroms.size(), 1u);
+    CHECK_EQ(fs::file_size(loaded.disk), u64{64} << 20);
+    CHECK_EQ(fs::file_size(loaded.nvram), app::kNvramBytes);
+    CHECK(!app::create_machine("Onyx", s, 1u << 20, error));  // never replaces one, and cleans up
+    CHECK_EQ(files_in("diskImages"), 1);
+    CHECK_EQ(files_in("nvram"), 1);
+    for (const char* bad : {"", ".x", "a/b", "a\nb"}) CHECK(!app::add_machine(bad, s, error));
+    CHECK_STR(app::free_machine_name("Onyx"), std::string("Onyx 2"));
+
+    // A copy has the same contents, holes included, in files of its own.
+    const std::string disk = loaded.disk, nvram = loaded.nvram;
+    {
+        std::fstream f(disk, std::ios::binary | std::ios::in | std::ios::out);
+        f.seekp(40 << 20);
+        f << "IRIX";
+        std::ofstream(nvram, std::ios::binary) << "settings";
+    }
+    CHECK(app::copy_machine("Onyx", "Onyx copy", true, go_on, error));
+    CHECK(app::load_settings(app::machine_file("Onyx copy"), loaded, error));
+    CHECK(loaded.disk != disk && loaded.nvram != nvram);
+    CHECK_EQ(loaded.ram_mb, 256u);
+    CHECK_EQ(fs::file_size(loaded.disk), u64{64} << 20);
+    CHECK(app::space_used(loaded.disk) < (32u << 20));
+    {
+        std::ifstream f(loaded.disk, std::ios::binary);
+        f.seekg(40 << 20);
+        std::string text(4, ' ');
+        f.read(text.data(), 4);
+        CHECK_STR(text, std::string("IRIX"));
+        std::ifstream n(loaded.nvram);
+        std::getline(n, text);
+        CHECK_STR(text, std::string("settings"));
+    }
+    CHECK(app::copy_machine("Onyx", "Bare", false, go_on, error));
+    CHECK(app::load_settings(app::machine_file("Bare"), loaded, error) && loaded.disk.empty() && !loaded.nvram.empty());
+    // Stopped, or onto one that exists: nothing is left behind.
+    error.clear();
+    CHECK(!app::copy_machine("Onyx", "Stopped", true, [](double) { return false; }, error));
+    CHECK(error.empty() && !app::machine_exists("Stopped"));
+    CHECK(!app::copy_machine("Onyx", "Bare", true, go_on, error));
+    CHECK_EQ(files_in("diskImages"), 2);
+    CHECK_EQ(files_in("nvram"), 3);
+
+    // Disks and NVRAMs belong to one machine.
+    s.disk = disk;
+    CHECK(!app::check_files_unshared(s, {}, error));
+    CHECK(app::check_files_unshared(s, app::machine_file("Onyx"), error));
+    CHECK_EQ(app::own_files("Onyx").size(), 2u);
+    CHECK(app::add_machine("Twin", s, error));
+    CHECK_EQ(app::own_files("Onyx").size(), 1u);
+    CHECK_EQ(app::own_files("Twin").size(), 0u);
+
+    CHECK(!app::rename_machine("Onyx", "Bare", error));
+    CHECK(app::rename_machine("Onyx", "Big one", error));
+    CHECK(!app::machine_exists("Onyx") && app::machine_exists("Big one"));
+    CHECK_EQ(app::machine_names().size(), 4u);
+    // The command line takes a name of the list, and options override its settings.
+    app::Options o;
+    CHECK(app::parse_options({"--settings", "Big one", "--ram", "512"}, o, error));
+    CHECK_STR(o.settings_file, app::machine_file("Big one"));
+    CHECK_EQ(o.settings.ram_mb, 512u);
+    CHECK_STR(o.settings.disk, disk);
+
+    for (const auto& [name, value] : before) set(name, value ? value->c_str() : nullptr);
+    fs::remove_all(home);
+}

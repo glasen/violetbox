@@ -59,9 +59,9 @@ All you need for IRIX is your own installation CDs. Violetbox has its own boot
 PROM, so no dump of SGI's is needed.
 
 1. [Build it](#building) and start it.
-2. Open *Machine > Settings*: choose the machine, make a new NVRAM and a new
-   blank disk image (4 GB suits both versions of IRIX), and power on. The PROM's
-   menu appears.
+2. Press *New...*: give the machine a name and choose its kind; 4 GB for the
+   hard disk suits both versions of IRIX. Press *Start*, and the PROM's menu
+   appears.
 3. Install IRIX, either [from CD images](#installing-irix-on-a-new-disk) or
    [over the network](#installing-irix-over-the-network) from a folder with
    the CDs' contents, which saves changing discs.
@@ -161,7 +161,7 @@ stands in for SGI's: it shows a menu, starts and installs IRIX, and has a comman
 monitor (`help` lists its commands).
 
 To use SGI's own PROMs instead, put your dumps, under any names, in a folder and
-name it with `--roms` or in *Machine > Settings*. Violetbox recognises each dump
+name it with `--roms` or in the machine's settings. Violetbox recognises each dump
 (by its checksum, or else the version string inside it) and starts each machine
 with the newest one that suits it: an Indy (IP24) PROM for the Indy, 5.3 Rev B10
 (070-9101-011) or later with an R5000, 5.0 Rev B6 (070-9101-007) or later
@@ -171,12 +171,14 @@ first checking that one is fitted, and stop with a bus error. If there is none
 that fits, it says which it needs. Dumps read with each pair of
 bytes swapped are recognised and put right as they are loaded.
 
-Started with no arguments, Violetbox opens its window with the machine
-powered off: choose the NVRAM, disk and CD-ROM images and the rest in
-*Machine > Settings*, then power on. The settings are kept for next time.
-Given options on the command line, it powers on at once with them:
+Started with no arguments, Violetbox opens the list of your machines, each with
+its own settings, disk and NVRAM: see [The window](#the-window). Given options on
+the command line, it powers a machine on at once with them:
 
 ```sh
+# A machine of the list
+build/violetbox --settings "My Indy"
+
 # The built-in PROM, with the serial console on the terminal
 build/violetbox --nvram indy.nvram --graphics none --headless
 
@@ -226,7 +228,7 @@ what that machine can be fitted with and which PROM it starts with):
 | `--forward [udp:]HOSTPORT:PORT` | with `--net user`, forward a port of this computer to the guest; may be repeated |
 | `--share DIR[,ro]` | with `--net user`, share a folder with the guest by NFS; `,ro`: the guest cannot change it (see *Sharing a folder with the guest*) |
 | `--netinstall DIR` | with `--net user`, let the guest boot and install IRIX over the network from this folder (see *Installing IRIX over the network*) |
-| `--settings FILE` | start from a settings file saved by the window |
+| `--settings NAME` | start this machine of the window's list, or the one a settings file describes; other options override its settings |
 | `--timing realtime\|cycle\|max\|free` | how guest time relates to host time (see below) |
 | `--audio on\|off\|record` | play the machine's audio (default), do not, or also let it record from the host's audio input |
 | `--headless` | no window: both serial ports use the terminal |
@@ -281,7 +283,22 @@ patch 1342 for sound.
 
 ### The window
 
-Violetbox keeps its settings in `~/.config/violetbox/settings.ini` and its
+The window is laid out like VirtualBox's: a toolbar, your machines on the left, and
+on the right the details of the selected one with a preview of its screen. A click on a
+heading there opens that page of the settings. **Start** runs the machine in a window
+of its own, which closes when the machine powers off; one runs at a time. The list
+stays open, and if you close it, Violetbox ends with the machine.
+
+- **New** makes a machine with a new disk, an existing image or none, and an NVRAM.
+- **Copy** makes another machine with the same settings and copies of the NVRAM
+  and, unless you leave it out, the hard disk. Empty parts of a disk image take no space
+  in the copy either. Two machines never share a disk or an NVRAM.
+- **Settings** covers everything the command-line options do, and the machine's name.
+- **Delete** moves the machine's settings to the trash. Its disk and NVRAM are
+  kept, unless you choose to move them there too.
+- *Machine > Add from Settings File* puts a machine described by a settings file on the list.
+
+Violetbox keeps each machine's settings in `~/.config/violetbox/machines/NAME.ini` and its
 other files in `~/.local/share/violetbox` (or where `XDG_CONFIG_HOME` and
 `XDG_DATA_HOME` say): the message log `violetbox.log`, and `diskImages` and `nvram`
 folders for disk and CD-ROM images and NVRAM files, where the file choosers start.
@@ -298,11 +315,10 @@ machine so that a busy moment on the host does not break it up. A host too
 slow to draw every frame and keep the machine at real time shows fewer frames
 a second instead.
 
-- **Machine menu:** power on; the front-panel power button (the system
+- **Machine menu:** the front-panel power button (the system
   shuts down and powers off, as on a real Indy); power off at once; reset;
-  the volume buttons; the Settings dialog, and opening or saving a
-  settings file. Settings cover everything the command-line options do.
-  New blank NVRAM and disk images can be made from the dialog.
+  the volume buttons; the Settings dialog, whose changes mostly take effect at
+  the next start.
 - **Media menu:** the CD-ROM drive's eject button (refused while the system
   has the disc locked in; *Force Eject* works anyway), inserting another
   disc, and the discs of the set. Ejecting from the guest (`eject` in IRIX)

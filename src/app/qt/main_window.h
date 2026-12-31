@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// The Qt main window: the machine's screen with menus, a status bar, the
-// Settings dialog and the serial terminals.
+// The window of a machine: its screen with menus, a status bar, the Settings
+// dialog and the serial terminals. It is there as long as the machine is on.
 #pragma once
 
 #include <QLabel>
@@ -24,15 +24,23 @@ public:
     MainWindow(Settings settings, const WindowOptions& options);
     ~MainWindow() override;
 
-    void begin();  // once shown: powers on, or asks for what is missing
+    void start();  // shows the window and powers on
     void next_disc() { emulation_.next_disc(); }
-    void finish();  // ends the machine and saves the settings
+    void finish();  // ends the machine and saves what changed
+
+    void open_settings(int page);
+    QImage picture() const { return screen_->picture(); }  // null: none
+
+signals:
+    void saved();   // the settings, to the file
+    void closed();  // the machine is off and the window hidden
 
 protected:
     void closeEvent(QCloseEvent* event) override;
     void changeEvent(QEvent* event) override;
 
 private:
+    void end();
     void create_menus();
     void create_status_bar();
     void show_status(const MachineStatus& s);
@@ -40,12 +48,9 @@ private:
     void note(const QString& text) { note_->setText(text); note_timer_.start(5000); }
     void warn(const QString& text);
     bool confirm(const QString& question, const QString& button);
-    void power_button();
-    void open_settings();
-    void use_settings(const Settings& s, bool save);
-    void save_settings_to(const QString& path);
-    void open_settings_file();
-    void save_settings_file();
+    Settings current_settings() const;  // with the discs as they are in the drive's set now
+    void use_settings(const Settings& s);
+    void save();
     void insert_disc();
     void share_folder(const std::string& folder, bool read_only);
     void show_share_help();
@@ -56,9 +61,8 @@ private:
 
     WindowOptions options_;
     Settings settings_;
-    QString settings_path_;
     MachineStatus status_;
-    bool quit_after_power_off_ = false, quit_ = false, finished_ = false;
+    bool shutting_down_ = false, finished_ = false;
 
     Emulation emulation_;
     ScreenWidget* screen_;
@@ -74,5 +78,7 @@ private:
     PanelDisplay* panel_display_;
     QTimer note_timer_;
 };
+
+void show_about(QWidget* parent, const std::string& log_file);
 
 }  // namespace vb::app

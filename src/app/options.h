@@ -16,7 +16,7 @@ struct Options {
     bool headless = false;
     bool foreground = false;  // keep the window's messages on the terminal
     bool trace = false, dump_state = false;
-    bool machine_given = false;  // something describes a machine: check it and power it on
+    bool machine_given = false;  // something describes a machine: check it and power it on, without the list
     std::string print;           // a text asked for (--help, --version): print it and stop
 };
 
