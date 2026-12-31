@@ -93,7 +93,8 @@ patch 1332.
   clock keeps the PC's time. The emulated processors generally run faster
   than the originals; `hinv` still shows the real clock.
 - **Sound** plays on the PC, and can be recorded from it. On the Onyx, IRIX 5.3
-  needs a driver [put in by hand](#the-onyx); 6.5.22 has none on its discs.
+  needs a driver [put in by hand](#the-onyx); with 6.5.22 it stays silent,
+  because the driver was on a separate CD.
 - **Network:** NAT without any rights on the PC, or a TAP interface; port
   forwarding; a [shared folder](#sharing-a-folder-with-the-guest) by NFS.
 
@@ -264,8 +265,9 @@ needs IRIX 6.2 or later.
 
 It has the *Audio/Serial Option*, a sound board like the Indy's (without its
 serial ports). IRIX's driver for it was on a CD of its own, "Audio/Serial
-Option"; the IRIX 6.5.22 discs have only an update to it. For IRIX 5.3 the whole driver
-is in SGI's patch 1342, but `inst` refuses the patch without that CD. By
+Option". The IRIX 6.5.22 discs have only an update to it, so without that CD the
+Onyx has no sound there, and with the R10000, which cannot run 5.3, none at all.
+For IRIX 5.3 the whole driver for the R4400 is in SGI's patch 1342, but `inst` refuses the patch without that CD. By
 hand: put the patch's `kdsp_a2.o` for IP19 into `/usr/cpu/sysgen/IP19boot`,
 replace `dcsoRND` with `cso` in `/var/sysgen/master.d/kdsp_a2`, write the line
 `VECTOR: module=kdsp_a2` into `/var/sysgen/system/audio.sm`, run `autoconfig
