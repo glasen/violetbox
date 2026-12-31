@@ -28,7 +28,7 @@ built in; SGI's original PROMs work too.
 
 <table>
   <tr>
-    <td width="33%"><img src="docs/screenshots/onyx-builtin-prom.png" alt="The menu of Violetbox's built-in PROM on an Onyx with four R10000 processors, RealityEngine2 and 256 MB"></td>
+    <td width="33%"><img src="docs/screenshots/onyx-builtin-prom.png" alt="The menu of Violetbox's built-in PROM on an Onyx with four R10000 processors, RealityEngine2 with RM5 raster boards and 256 MB"></td>
     <td width="33%"><img src="docs/screenshots/indy-prom-menu.png" alt="The System Maintenance Menu of the Indy's boot PROM"></td>
     <td width="33%"><img src="docs/screenshots/irix53-login.png" alt="The graphical login of IRIX 5.3"></td>
   </tr>
@@ -196,7 +196,7 @@ The machines and what each can be fitted with:
 | Indigo² (teal) | R4000SC 100, R4400SC with 1 MB of secondary cache 150/175/200, with 2 MB 200/250, R4600SC 133 | XL 24-bit, XZ, the later XZ (Elan), Extreme |
 | Indigo² IMPACT (purple) | R4400SC with 1 MB of secondary cache 175, with 2 MB 200/250 | Solid, High or Maximum IMPACT |
 | Indigo² IMPACT 10000 (purple) | R10000 175/195 | Solid, High or Maximum IMPACT |
-| Onyx | one, two or four R4400SC with 1 MB of secondary cache 150, or R10000 195 | RealityEngine² |
+| Onyx | one, two or four R4400SC with 1 MB of secondary cache 150, or R10000 195 | RealityEngine² with RM4 or RM5 raster boards |
 
 High and Maximum IMPACT come with 1 or 4 MB of texture memory, High IMPACT AA
 (a second geometry engine) with 1 MB; Solid IMPACT has none, and neither have the XL, XZ,
@@ -217,7 +217,7 @@ what that machine can be fitted with and which PROM it starts with):
 | `--machine indy\|indigo2\|indigo2-impact\|indigo2-r10000\|onyx` | the machine (default Indy): `indigo2` is the teal Indigo² (IP22), `indigo2-impact` the purple Indigo² IMPACT with an R4400 (IP22), `indigo2-r10000` the Indigo² IMPACT 10000 (IP28), `onyx` the Onyx (IP19 or IP25; see *The Onyx*). Combinations of machine, processor, clock, graphics and memory that SGI never sold are refused with the choices that would fit: see the table above |
 | `--cpu MODEL[@MHZ]` | processor module, and the clock it runs at, e.g. `r4400sc@175` (default: the machine's usual module and clock). For the Onyx also how many: `2x`, `4x`, `4xr4400sc@150` |
 | `--ram MB` | memory size: 16, 32, 48, 64, 80, 96, 128, 144, 160, 192 or 256 (one or two banks of 16, 32, 64 or 128; default 64); on the Indigo² up to three banks (384); on the IP28 up to three banks of 64, 128, 256 or 512 (512 in two at most; 1024 in all); the Onyx has 128 (default) or 256 |
-| `--graphics xl8\|xl24\|xz\|elan\|extreme\|solid-impact\|high-impact\|high-impact-aa\|max-impact\|none` | the machine's own board is the default: the 24-bit Newport in the Indy and the teal Indigo², Maximum IMPACT with 4 MB of texture memory in the two IMPACT models. `high-impact-1mb` and `max-impact-1mb` have 1 MB of texture memory. The Onyx has `re2`. The Indy and the teal Indigo² also run with no board (the console is then on the first serial port). The 3D graphics of the IMPACT boards and of `re2` are drawn on this computer's graphics card (Vulkan 1.2), which textured programs need to run at full speed; a colour may differ by a step here and there from what the processor draws. `BOARD,cpu` leaves the drawing to the processor, which also draws where there is no suitable card |
+| `--graphics xl8\|xl24\|xz\|elan\|extreme\|solid-impact\|high-impact\|high-impact-aa\|max-impact\|none` | the machine's own board is the default: the 24-bit Newport in the Indy and the teal Indigo², Maximum IMPACT with 4 MB of texture memory in the two IMPACT models. `high-impact-1mb` and `max-impact-1mb` have 1 MB of texture memory. The Onyx has `re2`, with RM4 raster boards and their 4 MB of texture memory, or `re2-rm5` with 16 MB. The Indy and the teal Indigo² also run with no board (the console is then on the first serial port). The 3D graphics of the IMPACT boards and the RealityEngine² are drawn on this computer's graphics card (Vulkan 1.2), which textured programs need to run at full speed; a colour may differ by a step here and there from what the processor draws. `BOARD,cpu` leaves the drawing to the processor, which also draws where there is no suitable card |
 | `--roms DIR` | start with SGI's PROM, not the built-in one: a folder with ROM files, from which the one the machine needs is chosen |
 | `--nvram FILE` | NVRAM (the DS1386, and on the Indigo² the serial EEPROM), loaded at start and saved whenever the guest changes it |
 | `--console graphics\|serial` | write the PROM's console setting to the NVRAM at power-on: the screen and keyboard, or serial port 1 (default: the screen, if there is a graphics board) |

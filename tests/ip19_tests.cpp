@@ -317,6 +317,18 @@ TEST(ip19_venice_raster_boards) {
     CHECK_EQ(terminated & 15, 15u);
 }
 
+TEST(ip19_venice_rm5) {
+    for (const bool rm5 : {false, true}) {
+        Board b;
+        if (rm5) b.venice.use_rm5();
+        b.venice.write(0xA800, 4, 3);  // the last raster board's chain, a byte at a time
+        b.venice.write(0xA810, 4, 0x12);
+        std::vector<u32> data;
+        for (unsigned i = 0; i < 0x400; ++i) b.venice.write(0xA808, 4, 0), data.push_back(static_cast<u32>(b.reg(0xA808)));
+        CHECK_EQ(data[572] >> 5 & 3, rm5 ? 3u : 0u);
+    }
+}
+
 // Loads a video format into the display board as the driver does: three kinds of line (blank, picture, the last of the
 // picture), each with its signals at places five pixels wide, then how many of which kind follow each other.
 static void video_format(Board& b, u32 from, u32 width, u32 height) {

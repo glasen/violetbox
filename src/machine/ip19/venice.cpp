@@ -21,6 +21,8 @@ constexpr u32 kContextMark = 0x56424354;  // what a saved context begins with
 constexpr u32 kSwitchMark = 0x30A;  // the driver's first word when it takes a context off the board
 constexpr u32 kLoaderWords = 14;  // of the geometry engines
 constexpr u32 kDisplayChain = 4, kDisplayId = 0x01808057;
+// The first chains are the raster boards'. Both bits set here make them RM5, with 16 MB of texture memory; none: RM4, 4 MB.
+constexpr u32 kRasterBoards = 4, kBoardRevision = 4581;
 // The board's ROM holds a table of programs for its engines and logic chips, which the IO4 PROM loads. Ours has only
 // empty ones, as nothing here runs them: mark, size, checksum, protocol, table's address in the IO4 PROM's memory.
 // One entry is a video format, of which we need just the size of the picture.
@@ -519,7 +521,10 @@ bool Venice::write(u32 off, unsigned size, u64 v) {
     if (off == kScanMode && v == 0x12) scanned_ = 0;  // a data scan begins: a chip shows its number
     if (off == kScanData) {
         const u32 control = static_cast<u32>(regs_[kScanControl]), bits = control & 0x10 ? 1 : 8;
-        const u32 id = (control & 0xF) == kDisplayChain && scanned_ < 32 ? kDisplayId >> scanned_ : 0;
+        const u32 chain = control & 0xF;
+        u32 id = 0;
+        if (chain == kDisplayChain && scanned_ < 32) id = kDisplayId >> scanned_;
+        if (rm5_ && chain < kRasterBoards && scanned_ <= kBoardRevision && kBoardRevision < scanned_ + bits) id = 3u << (kBoardRevision - scanned_);
         scan_data_ = bits == 1 ? (id & 1) << 7 : id & 0xFF;
         scanned_ += bits;
     }

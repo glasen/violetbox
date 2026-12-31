@@ -80,7 +80,8 @@ const std::vector<GraphicsModel>& graphics_models() {
         {"high-impact-aa", "High IMPACT AA, 1 MB texture memory", G::HighImpactAa},
         {"max-impact-1mb", "Maximum IMPACT, 1 MB texture memory", G::MaxImpact1},
         {"max-impact", "Maximum IMPACT, 4 MB texture memory", G::MaxImpact4},
-        {"re2", "RealityEngine2", std::nullopt},
+        {"re2", "RealityEngine2, 4 MB texture memory (RM4)", std::nullopt},
+        {"re2-rm5", "RealityEngine2, 16 MB texture memory (RM5)", std::nullopt},
     };
     return models;
 }
@@ -114,7 +115,7 @@ const std::vector<Platform>& platforms() {
          "r4400sc-2mb", kImpact, "max-impact", false},
         {"indigo2-r10000", "Indigo2 IMPACT 10000, purple (IP28)", "Indigo2 IMPACT 10000", Board::Indigo2R10000,
          &CpuModel::impact10000, "r10000", kImpact, "max-impact", false},
-        {"onyx", "Onyx (IP19, IP25)", "Onyx", std::nullopt, &CpuModel::onyx, "r4400sc", {"re2"}, "re2", true, {1, 2, 4}},
+        {"onyx", "Onyx (IP19, IP25)", "Onyx", std::nullopt, &CpuModel::onyx, "r4400sc", {"re2", "re2-rm5"}, "re2", true, {1, 2, 4}},
     };
     return list;
 }
@@ -293,6 +294,7 @@ ip19::Config Settings::onyx_config() const {
     if (const CpuModel* m = find_cpu_model(cpu)) c.cpu_name = m->label;
     if (const GraphicsModel* g = find_graphics_model(graphics_board)) c.graphics_name = g->label;
     c.graphics = graphics;
+    c.rm5 = graphics_board == "re2-rm5";
     c.graphics_gpu = graphics_gpu;
     c.processors = processors;
     c.ram_mb = ram_mb;

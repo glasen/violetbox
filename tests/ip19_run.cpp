@@ -94,7 +94,7 @@ constexpr char kUsage[] =
     "  --cpu r10000        the processor board with R10000s (IP25) instead of R4400s\n"
     "  --cpus N            1 (default), 2 or 4 processors\n"
     "  --ram MB            128 (default) or 256\n"
-    "  --graphics BOARD    re2 (RealityEngine2; re2,gpu: this computer's graphics card draws) or none (the\n"
+    "  --graphics BOARD    re2 (RealityEngine2), re2-rm5 (with more texture memory; re2,gpu: this computer's graphics card draws) or none (the\n"
     "                      default: serial console here)\n"
     "  --disk FILE         hard disk image; may be repeated\n"
     "  --cdrom FILE        CD image; may be repeated (drives get the SCSI ids 1, 2, ... in this order)\n"
@@ -177,7 +177,8 @@ int main(int argc, char** argv) try {
             std::string v = next();
             config.graphics_gpu = v.ends_with(",gpu");
             if (config.graphics_gpu) v.resize(v.size() - 4);
-            config.graphics = choice(a, v, "re2");
+            config.rm5 = v == "re2-rm5";
+            config.graphics = config.rm5 || choice(a, v, "re2");
         }
         else if (a == "--screenshot") picture = next();
         else if (a == "--at") {

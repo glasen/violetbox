@@ -174,7 +174,7 @@ void SettingsDialog::fill_machine() {
     graphics_->clear();
     for (const char* id : platform.graphics) graphics_->addItem(find_graphics_model(id)->label, QString(id));
     select(graphics_, str(edit_.graphics_board));
-    graphics_gpu_->setVisible(is_impact(edit_.graphics_board) || edit_.graphics_board == "re2");
+    graphics_gpu_->setVisible(is_impact(edit_.graphics_board) || platform.id == std::string("onyx"));
     graphics_gpu_->setChecked(edit_.graphics_gpu);
     show_prom();
 }

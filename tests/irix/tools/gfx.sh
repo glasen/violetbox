@@ -8,6 +8,6 @@ repo=$(realpath "$(dirname "$(realpath "$0")")/../../.."); cd "$repo/.." || exit
 R=onyx/${RUN:-work/run}; mkdir -p $R; cp --sparse=always onyx/${DISK:-work/disk/onyx65-gfx.img} $R/gfx.img; cp onyx/work/disk/onyx65-nvram.bin $R/gfx.nv
 ask=(--expect 'to continue' --send '\r'); [ "$ROMS" ] || ask=()  # (only SGI's PROM asks)
 timeout ${LIMIT:-170} "${VB_IP19:-$repo/build/vb_ip19}" ${ROMS:+--roms "$ROMS"} --nvram $R/gfx.nv --disk $R/gfx.img \
-  --graphics re2${GPU:+,gpu} --screenshot $R/gfx.ppm --net user ${NOTRACE:---debug trace} --seconds "$1" "${ask[@]}" \
+  --graphics ${BOARD:-re2}${GPU:+,gpu} --screenshot $R/gfx.ppm --net user ${NOTRACE:---debug trace} --seconds "$1" "${ask[@]}" \
   --expect 'console login: ' --send 'root\r' --expect '(vt100) ' --send '\r' --expect '# ' --send "$2\\r" "${@:3}" > $R/gfx.out 2> $R/gfx.err
 echo "exit $?"

@@ -203,8 +203,8 @@ TEST(settings_platform_limits_processor_clock_and_memory) {
     }
     const app::Platform& onyx = *app::find_platform("onyx");
     CHECK_STR(offered(onyx), std::string("r4400sc 150 r10000 195"));
-    CHECK_EQ(onyx.graphics.size(), 1u);
-    CHECK(onyx.takes("re2"));
+    CHECK_EQ(onyx.graphics.size(), 2u);
+    CHECK(onyx.takes("re2") && onyx.takes("re2-rm5"));
     CHECK((onyx.ram_sizes() == std::vector<unsigned>{128, 256}));
     for (const app::Platform& p : app::platforms()) CHECK(app::find_cpu_model(p.cpu)->fits(p));
     CHECK_EQ(indy.ram_sizes().back(), 256u);

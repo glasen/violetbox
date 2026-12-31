@@ -39,6 +39,7 @@ private:
 class Venice {
 public:
     // `threaded`: drawing goes on beside the processor, on a thread of its own.
+    void use_rm5() { rm5_ = true; }  // raster boards with more texture memory
     Venice(Scheduler& scheduler, double cpu_hz, Bus& bus, const std::vector<u8>& map_ram, std::function<void(u32)> interrupt,
            bool threaded = std::thread::hardware_concurrency() > 1);
     void power_on() { retrace_timer_.schedule_in(frame_); }
@@ -120,6 +121,7 @@ private:
     std::deque<Mail> mail_;
     bool mail_out_ = false;
     std::array<u32, 0x400> params_{};  // the last first word of each command
+    bool rm5_ = false;
     u32 scanned_ = 0, scan_data_ = 0;  // the test port: bits shifted in this scan, the last ones out
     bool feed_full_ = false;
     u32 feed_ = 0, feed_words_ = 0;  // the program's memory for many pixels

@@ -209,6 +209,7 @@ void Machine::reset() {
     if (on_trace_) set_trace(on_trace_);
     for (Z85230& d : duarts_) d.reset();
     if (!config_.board_rom.empty()) venice_->set_rom(config_.board_rom);
+    if (config_.rm5) venice_->use_rm5();
     if (config_.graphics) venice_->power_on();
 
     for (auto& p : cpus_) p->reset();
