@@ -38,9 +38,13 @@
 #pragma once
 
 #include <array>
+#include <initializer_list>
+#include <span>
 #include <vector>
 
 #include "core/types.h"
+#include "graphics/lighting.h"
+#include "graphics/vectors.h"
 #include "machine/ip22/gr2_raster.h"
 
 namespace vb::ip22 {
@@ -96,7 +100,9 @@ struct Gr2Lighting {
 
     void init();
     void track_colour(const std::array<float, 4>& c);
-    std::array<float, 4> shade(const std::array<float, 4>& eye, const std::array<float, 3>& normal, bool back, bool by_index) const;
+    // For the layer that all boards share: all of it, and a side's material when the colour is `c`.
+    gpu::Lighting describe() const;
+    gl::Material side(unsigned which, const std::array<float, 4>& c) const;
     float fog(const std::array<float, 4>& eye) const;  // 1: none
 };
 
@@ -116,8 +122,8 @@ public:
     const std::vector<u32>& unknown() const { return unknown_; }
 
 private:
-    using V4 = std::array<float, 4>;
-    using Mat4 = std::array<float, 16>;  // by columns
+    using V4 = gl::Vec4;
+    using Mat4 = gl::Matrix;
     using R = Gr2Raster;
 
     static constexpr unsigned kMaxArgs = 72;
@@ -178,17 +184,28 @@ private:
     void read_to_dma(const Read& r);
 
     // ---- GL ----
-    static constexpr unsigned kClipPlanes = 12;  // the view volume's six and the user's
     static constexpr unsigned kVertices = 32, kRing = 8;
-    static constexpr unsigned kMaxPolygon = kVertices + kClipPlanes;
     static constexpr u32 kNoVertex = ~0u;
 
     struct Vertex {
         float x = 0, y = 0, z = 0;  // window
         u32 ok = 0;                 // in front of the eye
         V4 c{}, cb{};               // colours, front and back
-        V4 h{}, e{};                // clip and eye coordinates
-        u32 out = 0;                // the planes it is outside of
+        V4 clip{}, eye{};
+        u32 out = 0;                // the planes it is outside of (gl::outside())
+        u32 edge = 1;               // the side from it to the next is the polygon's own
+        // Until it is lit (light()), c is the colour it was given.
+        u32 dark = 0;
+        gl::Vec3 normal{};
+        float fog = 1;              // how much of the colour the fog leaves
+        u64 batch = 0;              // where it is a corner already on the graphics card, in the batch of that number
+        u32 corner = 0;
+        void fogged(const gl::Vec3& fog_colour);
+        gl::Vec3 seen_from() const {  // its place, with the eye at 0
+            const float w = eye[3] != 0 ? eye[3] : 1;
+            return {eye[0] / w, eye[1] / w, eye[2] / w};
+        }
+        Vertex between(const Vertex& to, float t) const;  // its place in the window is still to come
     };
     struct Rect {
         int x0 = 0, y0 = 0, x1 = 0, y1 = 0;  // x1, y1 exclusive
@@ -246,7 +263,6 @@ private:
         std::array<u32, 24> port_buf{};
         u32 routine = 0, nv = 0;
         std::array<Vertex, kVertices> vb{};
-        std::array<u32, kVertices> vb_edge{};
         std::array<u32, 3> pv{};
         u32 vfirst = 0, vhead = 0, pn = 0, pcont = 0;
         s32 char_x = 0, char_y = 0;
@@ -270,8 +286,16 @@ private:
     };
     static constexpr u32 kImageWords = 2 + (sizeof(GlState) + 3) / 4;
 
-    static u32 port_words(u32 index);  // 0: not a port
-    static u32 gl_arg_count(u32 cmd);  // 0: not a command
+    // How many words a command takes; 0: it is none of these. By FIFO word index.
+    struct WordCounts {
+        std::array<u8, 0x8000> port, command;
+        WordCounts();
+    };
+    static const WordCounts kWords;
+    static u32 find_port_words(u32 index);
+    static u32 find_gl_arg_count(u32 cmd);
+    static u32 port_words(u32 index) { return index < 0x8000 ? kWords.port[index] : 0; }
+    static u32 gl_arg_count(u32 cmd) { return cmd < 0x8000 ? kWords.command[cmd] : 0; }
     u32 answers() const { return old_numbers_ ? 0x3C00 : 0x4022; }  // small answers, in shared memory
     void gl_init();
     void gl_port(u32 index, u32 value);
@@ -284,11 +308,9 @@ private:
     void restore_context();
 
     void update_mvp();
-    Vertex transform(const V4& v);
+    void transform(const V4& p, Vertex& v);  // all of v but its edge and normal
+    Vertex transform(const V4& p) { Vertex v; return transform(p, v), v; }
     void project(Vertex& v) const;
-    u32 outcode(const Vertex& v) const;
-    float plane_distance(const Vertex& v, unsigned plane) const;
-    static Vertex between(const Vertex& a, const Vertex& b, float t);
 
     bool window_test() const { return gl_.clip_n > 4 || (gl_.clip_n == 0 && gl_.clip_obscured); }
     Rect clip_rect() const;
@@ -312,14 +334,28 @@ private:
     void visible_span(int y, int x0, int x1);
 
     unsigned vertex_slot();
-    void vertex(const Vertex& v);
+    void vertex(u32 at);  // made at next_vertex()
+    u32 next_vertex();
+    void light(Vertex& v);
+    void light_changing();
     void flush_polygon(bool last);
-    void polygon(const u8* index, unsigned n, unsigned provoking, u64 edges);
-    u64 edges(const u8* index, unsigned n) const;
-    void draw_polygon(Vertex* v, unsigned n, V4 flat_front, const V4& flat_back, u64 edges);
+    void polygon(std::initializer_list<u32> index, u32 provoking);
+    void polygon(std::span<Vertex* const> v, Vertex& provoking);
+    void draw_polygon(Vertex* v, unsigned n, const V4& flat_front, const V4& flat_back);
     void fill_polygon(const Vertex* v, unsigned n, const V4& flat);
     void line(Vertex a, Vertex b, const V4& colour);
     void point(const Vertex& v, const V4& colour);
+
+    // ---- drawing on the host's graphics card (gr2_gl_gpu.cpp) ----
+    Gr2Gpu* card();  // null: draw here
+    void card_place(Gr2Gpu& gpu);
+    void card_add(Gr2Gpu& gpu, gr2gpu::Item& item, Rect box, bool pixels, bool depth, double work);
+    u32 card_corner(Gr2Gpu& gpu, Vertex& v);
+    bool card_triangle(Vertex& a, Vertex& b, Vertex& c, Vertex* flat, bool back);
+    // One colour: a box, or with a pattern up to 32 pixels of a row. `tests`: with depth, stencil and blending.
+    void card_box(Gr2Gpu& gpu, const Rect& box, u32 pattern, const std::array<u32, 3>& c, float alpha, float z, bool tests);
+    bool card_run(int x, int y, int n, u32 pattern, const V4& c);  // a row that is on the card already
+
     void fragment(int x, int y, u32 z, const V4& c);
     void clear(const V4& c);
     void clear_depth(u32 value, u32 mask);
@@ -347,7 +383,18 @@ private:
     u32 stream_words_ = 0, stream_items_ = 0;
 
     int cx_ = 0, cy_ = 0;  // where the text port's next character goes
-    std::array<std::array<Vertex, kMaxPolygon>, 2> clip_buffer_{};
+    std::vector<Vertex> polygon_, clip_room_;  // being drawn
+    gpu::Lighting lighting_{};  // what gl_.light comes to,
+    bool light_stale_ = true;   // unless it has changed
+    u64 lighting_batch_ = 0;    // where the card has it
+    u32 lighting_place_ = 0;
+    struct {
+        gr2gpu::State state{};  // what gl_ comes to for the card,
+        bool stale = true;      // unless it has changed
+        Rect bounds;
+        u64 batch = 0;
+        u32 place = 0;
+    } card_;
     bool pattern_on_ = false;
     State2d s2_;
     u32 tile_w_ = 0, tile_h_ = 0, tile_len_ = 0, tile_format_ = 0;

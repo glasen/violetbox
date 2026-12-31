@@ -86,9 +86,10 @@ a PC.
 need 5.3 for old software. With 5.3, Solid IMPACT has textures only after SGI's
 patch 1332.
 
-- **Drawing on the PC's graphics card:** the 3D of the IMPACT boards and the
-  RealityEngine² is drawn with Vulkan. These machines need a graphics card with
-  Vulkan 1.2; the Indy and the teal Indigo² do without.
+- **Drawing on the PC's graphics card:** the 3D of XZ, Elan, Extreme, the IMPACT
+  boards and the RealityEngine² is drawn with Vulkan. IMPACT and RealityEngine²
+  need a graphics card with Vulkan 1.2; the others are drawn on the processor
+  without one.
 - **Speed:** hot code is translated to the PC's machine code, and the machine's
   clock keeps the PC's time. The emulated processors generally run faster
   than the originals; `hinv` still shows the real clock.
@@ -119,7 +120,7 @@ You need:
 - **Qt 6** (6.4 or later, Widgets and OpenGLWidgets) for the window;
 - **SDL3** for sound and the window's key codes;
 - **Vulkan** (headers, loader and the `glslc` shader compiler) to draw the
-  3D of IMPACT and RealityEngine² on the graphics card;
+  3D of XZ, Elan, Extreme, IMPACT and RealityEngine² on the graphics card;
 - **libslirp** (optional) for `--net user`, on which shared folders, network
   installation and port forwarding rest. Without it only `--net tap:NAME` is
   available.

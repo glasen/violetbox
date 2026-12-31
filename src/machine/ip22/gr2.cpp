@@ -92,6 +92,11 @@ Gr2::Gr2(Scheduler& scheduler, double cpu_hz, Model model, bool threaded)
     retrace_timer_.schedule_in(static_cast<u64>(cpu_hz_ / 60));
 }
 
+bool Gr2::use_gpu(std::string& error) {
+    fifo_->drain();
+    return raster_.use_gpu(error);
+}
+
 void Gr2::reset() {
     fifo_->drain();
     raster_.reset();
@@ -419,7 +424,7 @@ u32 Gr2::cursor_shape() const {
 
 // Row 0 is the top.
 void Gr2::compose_row(int row, u32* out) const {
-    const u32* const pixels = raster_.pixels().data() + static_cast<std::size_t>(kH - 1 - row) * kW;
+    const u32* const pixels = raster_.pixels(kH - 1 - row, kH - 1 - row).data() + static_cast<std::size_t>(kH - 1 - row) * kW;
     int cx = 0, cy = 0;
     const bool cursor = cursor_position(cx, cy) && row >= cy && row < cy + 32;
 
@@ -501,6 +506,7 @@ bool Gr2::render(std::vector<u32>& argb, unsigned& width, unsigned& height) {
             drawn = 0;
         }
     };
+    raster_.pixels();  // (from the graphics card, before the threads ask for it)
     // (A cursor's or a line of text's rows are not worth waking threads for.)
     if (all || std::count(rows.begin(), rows.end(), u8{1}) >= 64) WorkerPool::shared().run(kH, compose);
     else compose(0, kH);

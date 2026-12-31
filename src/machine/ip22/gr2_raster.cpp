@@ -35,6 +35,8 @@
 
 #include <algorithm>
 
+#include "core/log.h"
+
 namespace vb::ip22 {
 
 namespace {
@@ -125,6 +127,20 @@ void Gr2Raster::reset() {
     zfunc_ = zmask_ = blend_src_ = blend_dst_ = 0;
     stencil_ = {};
     set_clip();
+    if (gpu_) gpu_->all_new();
+}
+
+bool Gr2Raster::use_gpu(std::string& error) {
+    gpu_ = Gr2Gpu::create({fb_.data(), z_.data()}, error);
+    return gpu_ != nullptr;
+}
+
+Gr2Gpu* Gr2Raster::gpu() {
+    if (gpu_ && gpu_->failed()) {
+        VB_LOG(Error, "gr2", "the graphics card (%s) stopped answering: drawing on the processor from here on", gpu_->device().c_str());
+        gpu_.reset();
+    }
+    return gpu_.get();
 }
 
 void Gr2Raster::set_clip() {
@@ -187,6 +203,10 @@ void Gr2Raster::step_iterators() {
 
 void Gr2Raster::execute() {
     load_iterators();
+    if (gpu_ && left_ && reg_[kIr] != kReadBuf && reg_[kIr] != kWriteBuf) {
+        const int from = static_cast<int>(iy_ >> 14), to = static_cast<int>((iy_ + sext(reg_[kDy], 16) * (left_ - 1)) >> 14);
+        own_drawn(std::min(from, to), std::max(from, to));
+    }
     switch (reg_[kIr]) {
         case kShaded: shaded(); break;
         case kFlat: flat_span(5); break;
@@ -236,6 +256,7 @@ void Gr2Raster::span(int x, int y, u32 n, const std::array<u32, 3>& start, const
     reg_[kR] = start[0] & kRegMask[kR], reg_[kG] = start[1] & kRegMask[kG], reg_[kB] = start[2] & kRegMask[kB];
     reg_[kDr] = step[0] & kRegMask[kDr], reg_[kDg] = step[1] & kRegMask[kDg], reg_[kDb] = step[2] & kRegMask[kDb];
     reg_[kIr] = kShaded;
+    own_drawn(y, y);
     load_iterators();
     shaded();
 }
@@ -512,6 +533,7 @@ void Gr2Raster::read_buffer() {
         return;
     }
     const int x = static_cast<int>(ix_ >> 14), y = static_cast<int>(iy_ >> 14);
+    own(reg_[kRwMode] == kZb || reg_[kRwMode] == kZbPacked ? Gr2Gpu::kDepth : Gr2Gpu::kPixels, y, y, false);
     reg_[kRwData] = x >= 0 && y >= 0 && x < kWidth && y < kHeight ? plane_read(offset(x, y)) : 0;
     step_iterators();
     --left_;
@@ -523,6 +545,8 @@ void Gr2Raster::write_buffer() {
         const int x = static_cast<int>(ix_ >> 14), y = static_cast<int>(iy_ >> 14);
         if (clip(x, y)) {
             const std::size_t at = offset(x, y);
+            own(Gr2Gpu::kPixels, y, y, true);
+            if (reg_[kRwMode] == kZb || reg_[kRwMode] == kZbPacked) own(Gr2Gpu::kDepth, y, y, true);
             if (window_ok(kWriteBuf, fb_[at])) {
                 plane_write(at, mode == 1 ? (data >> (16 * (1 - i))) & 0xFFFF : mode == 3 ? (data >> (8 * (3 - i))) & 0xFF : data);
                 touch(y);
@@ -536,6 +560,7 @@ void Gr2Raster::write_buffer() {
 
 void Gr2Raster::fill_depth(int x0, int y0, int x1, int y1, u32 value, u32 m) {
     x0 = std::max(x0, 0), y0 = std::max(y0, 0), x1 = std::min(x1, kWidth), y1 = std::min(y1, kHeight);
+    own(Gr2Gpu::kDepth, y0, y1 - 1, true);
     for (int y = y0; y < y1; ++y)
         for (int x = x0; x < x1; ++x) {
             u32& z = z_[offset(x, y)];
@@ -545,6 +570,8 @@ void Gr2Raster::fill_depth(int x0, int y0, int x1, int y1, u32 value, u32 m) {
 
 void Gr2Raster::copy(int sx, int sy, int w, int h, int dx, int dy) {
     const u32 m = mask();
+    own(Gr2Gpu::kPixels, sy, sy + h - 1, false);
+    own(Gr2Gpu::kPixels, dy, dy + h - 1, true);
     // Away from the overlap.
     for (int jj = 0; jj < h; ++jj) {
         const int j = dy > sy ? h - 1 - jj : jj, ys = sy + j, yd = dy + j;
@@ -562,6 +589,8 @@ void Gr2Raster::copy(int sx, int sy, int w, int h, int dx, int dy) {
 void Gr2Raster::copy_gl(int sx, int sy, int w, int h, int dx, int dy, unsigned zx, unsigned zy, unsigned bits, unsigned bank) {
     if (w <= 0 || h <= 0 || w > 4096 || h > 4096) return;
     const int mx = static_cast<int>(std::max(zx, 1u)), my = static_cast<int>(std::max(zy, 1u));
+    own(Gr2Gpu::kPixels, sy, sy + h - 1, false);
+    own(Gr2Gpu::kPixels, dy, dy + h * my - 1, true);
     std::vector<u32> src(static_cast<std::size_t>(w) * static_cast<std::size_t>(h));
     for (int j = 0; j < h; ++j)
         for (int i = 0; i < w; ++i) {

@@ -467,3 +467,75 @@ TEST(gr2_thread_changes_nothing_the_processor_sees) {
     with.gr2.reset();  // with commands still waiting
     CHECK_EQ(with.r(0x6B000), 0u);
 }
+
+// The host's graphics card draws the picture the processor does, but for a
+// rounding here and there: the recorded scenes, and a mixture of everything
+// in one another's order, with the board's own drawing and reading in
+// between. Without a card that can there is nothing to test.
+TEST(gr2_gl_on_the_graphics_card_is_the_same) {
+    const auto compare = [](const char* what, const auto& draw, int tolerance, double few) {
+        Rig cpu, card;
+        std::string error;
+        if (!card.gr2.use_gpu(error)) {
+            std::printf("  (skipped: %s)\n", error.c_str());
+            return;
+        }
+        draw(cpu), draw(card);
+        const auto &a = cpu.gr2.raster().pixels(), &b = card.gr2.raster().pixels();
+        const auto &za = cpu.gr2.raster().depth(), &zb = card.gr2.raster().depth();
+        unsigned drawn = 0, differ = 0, depths = 0;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            drawn += a[i] != 0;
+            differ += !near(a[i], b[i], tolerance) || (a[i] ^ b[i]) >> 24;
+            depths += std::abs(static_cast<int>(za[i] << 8) / 256 - static_cast<int>(zb[i] << 8) / 256) > 64 || (za[i] ^ zb[i]) >> 24;
+        }
+        if (differ > drawn * few || depths > drawn * few) std::printf("  %s: of %u pixels %u differ, %u in depth\n", what, drawn, differ, depths);
+        CHECK(drawn > 1000);
+        CHECK(differ <= drawn * few);
+        CHECK(depths <= drawn * few);
+    };
+    for (const char* name : {"lit", "litlocal", "twoside", "fog"}) compare(name, [&](Rig& t) { t.replay(name); }, 3, 0.001);
+    for (const u32 visual : {4u, 2u, 1u, 9u}) {  // 24, 12 and 8 bits, colour indexes
+        const auto mixture = [&](Rig& t) {
+            t.window();
+            t.cmd(0x03B, 1.0f);  // depths of 24 bits
+            t.floats(kData, {0, 399, 0, 299, 4194303.0f, 4194303.0f});
+            t.cmd(0x004, visual);
+            t.cmd(0x011, 1u);
+            t.cmd(0x00A, 0xFFFFFFu);
+            const auto clear = [&t] {
+                t.cmd(0x0A0, 0.2f);
+                t.floats(kData, {0.4f, 0.1f, 1});
+                t.data({0x7FFFFF, 0});
+            };
+            clear();
+            u32 seed = 11;
+            const auto unit = [&] { return seed = seed * 1664525u + 1013904223u, static_cast<float>(seed >> 16) / 65535.0f; };
+            for (int k = 0; k < 3000; ++k) {
+                if (k % 7 == 0) t.cmd(0x014, u32{k / 7 % 3 != 0}), t.cmd(0x024, 3u);
+                if (k % 11 == 0) t.cmd(0x013, u32{k / 11 % 2 != 0});
+                if (k % 13 == 0) t.cmd(0x025, u32{k / 13 % 2 != 0}), t.cmd(0x025, 4u), t.cmd(0x025, 5u);
+                if (k % 17 == 0) t.cmd(0x022, u32{k / 17 % 2 != 0}), t.cmd(0x017, 1u + static_cast<u32>(k) / 17 % 4), t.cmd(0x017, 0u);
+                if (k % 23 == 0) t.cmd(0x016, k / 23 % 2 ? 0xF0F3u : 0xFFFFu), t.cmd(0x016, 0u);
+                if (k % 29 == 0) {
+                    if (k / 29 % 2) {
+                        t.cmd(0x01F, 0u);
+                        for (u32 i = 0; i < 32; ++i) t.cmd(kData, 0xF0C3A511u * (i + 1));
+                    } else t.cmd(0x01E, 0u);
+                }
+                if (k % 1100 == 1099) clear();
+                if (k % 600 == 599) t.at(k % 400, 700);  // looked at in between
+                const float x = unit() * 440 - 20, y = unit() * 340 - 20, size = k % 50 ? 40.0f : 300.0f;
+                const u32 kind = k % 5 == 1 ? 0x4EB : k % 5 == 2 ? 0x523 : 0x4F2;  // a line, a point, triangles
+                t.cmd(kind);
+                for (int i = 0; i < (kind == 0x4F2 ? 3 : kind == 0x4EB ? 2 : 1); ++i) {
+                    t.floats(0x2182, {unit(), unit(), unit(), unit()});
+                    t.floats(0xA63, {x + (unit() - 0.5f) * size, y + (unit() - 0.5f) * size, unit()});
+                }
+                t.cmd(0x465);
+                t.cmd(0x0F1);
+            }
+        };
+        compare(visual == 4 ? "24 bits" : visual == 2 ? "12 bits" : visual == 1 ? "8 bits" : "indexes", mixture, 3, 0.001);
+    }
+}

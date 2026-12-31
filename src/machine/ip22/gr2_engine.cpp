@@ -148,6 +148,7 @@ void Gr2Engine::push(u32 index, u32 value) {
         started_ = true;
         return;
     }
+    if (!need_ && port_words(index)) return gl_port(index, value);  // most words
     const bool repeat = need_ && need_ != kOpen && need_ != kStream && nargs_ < need_;
     const bool data = index == kDmaData || (index < 0x8000 && ((index & 0x1FF) == kData || (index & 0x1FF) == 0));
     if (data) {
@@ -734,8 +735,9 @@ u32 Gr2Engine::decode(const Read& r, u32 p) const {
 std::vector<u32> Gr2Engine::read_pixels(const Read& r) const {
     const u32 per = r.format == 2 ? 4 : r.format == 1 ? 2 : 1, bits = 32 / per;
     const int skip = s(std::min(r.skip, per - 1));
-    const std::vector<u32>& planes = r.decode == Decode::Depth ? re_.depth() : re_.pixels();
     if (u64{r.rows} * r.words > 0x400000) return {};
+    const int low = r.top - s(r.rows) + 1;
+    const std::vector<u32>& planes = r.decode == Decode::Depth ? re_.depth(low, r.top) : re_.pixels(low, r.top);
     std::vector<u32> out(static_cast<std::size_t>(r.rows) * r.words);
     for (u32 row = 0; row < r.rows; ++row) {
         const int y = r.bottom_up ? r.top - s(r.rows) + 1 + s(row) : r.top - s(row);

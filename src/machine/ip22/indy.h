@@ -53,7 +53,7 @@ struct IndyConfig {
     enum class GraphicsBoard { Xl8, Xl24, Xz, Elan, Extreme, SolidImpact, HighImpact1, HighImpact4, HighImpactAa, MaxImpact1, MaxImpact4 };
     GraphicsBoard graphics_board = GraphicsBoard::Xl24;  // which (Elan, Extreme and IMPACT: Indigo2 only)
     int graphics_revision = -1;  // the Newport's board revision, 0-7; -1 for the usual one
-    bool graphics_gpu = false;   // IMPACT: GL drawn by the host's graphics card, without which it does not start; or here (tests)
+    bool graphics_gpu = false;   // GL drawn by the host's graphics card, without which IMPACT does not start; or here (tests)
     std::string disk_image;     // SCSI disk (ID 1), raw 512-byte blocks
     // SCSI CD-ROM (ID 4) discs, raw 512-byte blocks (IRIX media layout). The
     // first is in the drive at power-on; ejecting moves on to the next.

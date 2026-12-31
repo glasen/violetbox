@@ -67,6 +67,8 @@ public:
     bool read(u32 offset, unsigned size, u64& value) override;
     bool write(u32 offset, unsigned size, u64 value) override;
 
+    // Draw GL's primitives on the host's graphics card from here on.
+    bool use_gpu(std::string& error);
     void reset() override;
     u64 display_version() const override { return display_version_ + pixels_drawn(); }
     bool render(std::vector<u32>& argb, unsigned& width, unsigned& height) override;

@@ -92,6 +92,8 @@ add_library(vb_emu STATIC
   src/machine/ip22/gr2.cpp
   src/machine/ip22/gr2_engine.cpp
   src/machine/ip22/gr2_gl.cpp
+  src/machine/ip22/gr2_gl_gpu.cpp
+  src/machine/ip22/gr2_gpu.cpp
   src/machine/ip22/gr2_raster.cpp
   src/machine/machine.cpp
   src/machine/ip22/hal2.cpp
@@ -135,14 +137,17 @@ if(VB_WITH_SLIRP)
   endif()
 endif()
 
-# IMPACT and RealityEngine2 draw on the host's graphics card: Vulkan, and glslc to compile the
+# GR2, IMPACT and RealityEngine2 draw on the host's graphics card: Vulkan, and glslc to compile the
 # shaders into the program
 find_package(Vulkan REQUIRED)
 find_program(VB_GLSLC glslc REQUIRED)
 set(VB_SHADER_OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/shaders)
 set(VB_TILE_SHADERS ${CMAKE_CURRENT_SOURCE_DIR}/src/graphics/gpu)
-foreach(board ip22 ip19)
-  set(VB_SHADER_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/machine/${board}/gpu)
+set(VB_SHADERS_gr2 ip22/gr2_gpu)
+set(VB_SHADERS_ip22 ip22/gpu)
+set(VB_SHADERS_ip19 ip19/gpu)
+foreach(board gr2 ip22 ip19)
+  set(VB_SHADER_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/machine/${VB_SHADERS_${board}})
   file(MAKE_DIRECTORY ${VB_SHADER_OUTPUT}/${board})
   # Sorting into tiles is the same for all boards; the rest is in the board's folder.
   set(VB_SHADERS ${VB_TILE_SHADERS}/small.comp ${VB_TILE_SHADERS}/large.comp ${VB_SHADER_SOURCES}/geometry.comp ${VB_SHADER_SOURCES}/draw.comp)

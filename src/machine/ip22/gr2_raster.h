@@ -33,10 +33,14 @@
 // buffer. A write to the instruction register draws at once.
 #pragma once
 
+#include <algorithm>
 #include <array>
+#include <memory>
+#include <string>
 #include <vector>
 
 #include "core/types.h"
+#include "machine/ip22/gr2_gpu.h"
 
 namespace vb::ip22 {
 
@@ -98,18 +102,40 @@ public:
 
     // A pixel: window ID (31:28), overlay and popup planes (27:24), colour
     // (23:0). Row 0 is the bottom of the screen.
-    const std::vector<u32>& pixels() const { return fb_; }
-    const std::vector<u32>& depth() const { return z_; }
+    // Only the rows asked for are sure to be up to date: the host's graphics
+    // card may have newer ones.
+    const std::vector<u32>& pixels(int y0 = 0, int y1 = kHeight - 1) const { return own(Gr2Gpu::kPixels, y0, y1, false), fb_; }
+    const std::vector<u32>& depth(int y0 = 0, int y1 = kHeight - 1) const { return own(Gr2Gpu::kDepth, y0, y1, false), z_; }
     u64 pixels_drawn() const { return drawn_; }
     // Rows written since the display last looked, and whether there are any.
     std::vector<u8>& written_rows() { return row_written_; }
     bool& written() { return written_; }
+
+    // Draw GL's primitives on the host's graphics card from here on (gr2_gpu.h);
+    // false, with the reason, if there is none that can.
+    bool use_gpu(std::string& error);
+    Gr2Gpu* gpu();  // null: there is none, or it has failed
+    // An item has been handed to it that may change these rows.
+    void card_drew(int y0, int y1, double pixels) {
+        std::fill(row_written_.begin() + y0, row_written_.begin() + y1 + 1, u8{1});
+        written_ = true, drawn_ += static_cast<u64>(pixels);
+    }
 
     static std::array<u32, 3> rgb332(u32 v);  // to 8 bits a channel
     static std::array<u32, 3> rgb121(u32 v);
     static std::array<u32, 3> rgb444(u32 v) { return {(v >> 4 & 0xF) * 17, (v & 0xF) * 17, (v >> 8 & 0xF) * 17}; }  // green lowest, then red
 
 private:
+    // Before the processor touches these rows (what is not on the screen does not count).
+    void own(Gr2Gpu::Plane plane, int y0, int y1, bool write) const {
+        if (!gpu_) return;
+        y0 = std::max(y0, 0), y1 = std::min(y1, kHeight - 1);
+        if (y0 <= y1) gpu_->host(plane, y0, y1, write);
+    }
+    void own_drawn(int y0, int y1) const {  // for drawing with the current tests
+        own(Gr2Gpu::kPixels, y0, y1, true);
+        if (ztest_ || stencil_.on) own(Gr2Gpu::kDepth, y0, y1, true);
+    }
     void execute();
     template <bool kDepthStencil, bool kBlend> void shaded_span();
     template <bool kDepth, bool kDithered> void plain_span();
@@ -158,6 +184,8 @@ private:
     u32 blend_src_ = 0, blend_dst_ = 0;
     s64 alpha_ = 0;
     s32 dalpha_ = 0;
+
+    std::unique_ptr<Gr2Gpu> gpu_;
 };
 
 }  // namespace vb::ip22

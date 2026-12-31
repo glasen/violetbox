@@ -1,0 +1,199 @@
+#version 460
+// SPDX-License-Identifier: GPL-2.0-or-later AND BSD-3-Clause
+// One workgroup draws one tile of 8 x 8 pixels: each pixel goes through the
+// items in the tile's bin in their order, as gr2_raster.cpp (whose origin and
+// licence see there) does it, which this must follow.
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, binding = 7) buffer Pixels { uint pixels[]; };
+layout(std430, binding = 8) buffer Depths { uint depths[]; };  // with stencil above
+
+const uint kRgb24 = 0, kRgb12 = 1, kCi12 = 2, kCi8 = 3, kRgb8 = 4, kRgb4 = 5;
+const uint kBayer[16] = uint[](0, 12, 3, 15, 8, 4, 11, 7, 2, 14, 1, 13, 10, 6, 9, 5);
+
+uint s, fl, n;  // the item's state, its flags, and the item
+bool on(uint f) { return (fl & f) != 0; }
+
+bool compare(uint func, uint a, uint b) { return (func & (a < b ? 1u : a == b ? 2u : 4u)) != 0; }
+
+uint logic_op(uint op, uint a, uint d) {
+    switch (op & 15) {
+        case 0: return 0;
+        case 1: return a & d;
+        case 2: return a & ~d;
+        case 3: return a;
+        case 4: return ~a & d;
+        case 5: return d;
+        case 6: return a ^ d;
+        case 7: return a | d;
+        case 8: return ~(a | d);
+        case 9: return ~(a ^ d);
+        case 10: return ~d;
+        case 11: return a | ~d;
+        case 12: return ~a;
+        case 13: return ~a | d;
+        case 14: return ~(a & d);
+    }
+    return ~0u;
+}
+
+uint dithered(uint p, uint t) {
+    uint v = p - (p >> 4);
+    return (v >> 4) + uint((v & 15) > t);
+}
+
+uint pack(uvec3 c, ivec2 f) {
+    uint v;
+    switch (st[s].format) {
+        case kRgb12:
+            if (on(kDither)) {
+                uint t = kBayer[(f.x & 3) * 4 + (f.y & 3)];
+                v = dithered(c.r, t) << 4 | dithered(c.g, t) | dithered(c.b, t) << 8;
+            } else v = (c.r & 0xF0) | c.g >> 4 | (c.b >> 4) << 8;
+            return v | v << 12;
+        case kRgb8:
+            v = (c.r & 0xE0) | (c.b >> 6) << 3 | c.g >> 5;
+            return v | v << 8;
+        case kRgb4:
+            v = (c.r >> 7) << 3 | (c.g >> 6) << 1 | c.b >> 7;
+            return v | v << 4;
+    }
+    return c.r | c.g << 8 | c.b << 16;
+}
+
+uint wide3(uint c) { return c << 5 | c << 2 | c >> 1; }
+// The colour under a blended pixel, from the buffer being drawn.
+uvec3 under(uint p) {
+    uint planes = st[s].mask;
+    switch (st[s].format) {
+        case kRgb12:
+            if ((planes & 0xFFF) == 0) p >>= 12;
+            return uvec3(p >> 4 & 15, p & 15, p >> 8 & 15) * 17;
+        case kRgb8:
+            if ((planes & 0xFF) == 0) p >>= 8;
+            return uvec3(wide3(p >> 5 & 7), wide3(p & 7), (p >> 3 & 3) * 0x55);
+        case kRgb4:
+            if ((planes & 15) == 0) p >>= 4;
+            return uvec3((p >> 3 & 1) * 255, (p >> 1 & 3) * 85, (p & 1) * 255);
+    }
+    return uvec3(p & 0xFF, p >> 8 & 0xFF, p >> 16 & 0xFF);
+}
+uvec3 factor(uint code, uvec3 other, uint a) {
+    switch (code) {
+        case 0: return uvec3(0);
+        case 2: return other;
+        case 3: return 255 - other;
+        case 4: return uvec3(a);
+        case 5: return uvec3(255 - a);
+    }
+    return uvec3(255);
+}
+
+uint colour(vec4 c, uint pixel, ivec2 f, bool blend) {
+    if (st[s].format == kCi12) {
+        uint i = uint(clamp(c.r, 0.0, 4095.0));
+        return i | i << 12;
+    }
+    uvec4 v = uvec4(clamp(c, 0.0, 255.0));
+    if (st[s].format == kCi8) return v.r | v.r << 8;
+    if (blend) {
+        uvec3 d = under(pixel);
+        v.rgb = min((v.rgb * factor(st[s].blend_src, d, v.a) + d * factor(st[s].blend_dst, v.rgb, v.a) + 127) / 255, uvec3(255));
+    }
+    return pack(v.rgb, f);
+}
+
+bool depth_stencil(inout uint word, float depth) {
+    uint updated = word, op = 0;
+    bool pass = true;
+    if (on(kStencil) && !compare(st[s].st_func, st[s].st_ref & st[s].st_cmask, (word >> 24) & st[s].st_cmask)) pass = false, op = st[s].st_ops[0];
+    if (pass && on(kDepthTest)) {
+        uint z = uint(int(floor(clamp(depth, -8388608.0, 8388607.0)))) & 0xFFFFFF;  // signed
+        if (compare(st[s].depth_func, z ^ 0x800000, (word & 0xFFFFFF) ^ 0x800000)) updated = (updated & ~st[s].depth_mask) | (z & st[s].depth_mask);
+        else pass = false, op = st[s].st_ops[1];
+    }
+    if (pass) op = st[s].st_ops[2];
+    if (on(kStencil)) {
+        uint old = updated >> 24, v = old;
+        switch (op) {
+            case 1: v = ~old & 0xFF; break;
+            case 2: v = 0; break;
+            case 3: v = st[s].st_ref; break;
+            case 4: v = min(old + 1, 0xFF); break;
+            case 5: v = old != 0 ? old - 1 : 0; break;
+        }
+        v = (old & ~st[s].st_wmask) | (v & st[s].st_wmask);
+        updated = (updated & 0xFFFFFF) | (v & 0xFF) << 24;
+    }
+    word = updated;
+    return pass;
+}
+
+bool visible(ivec2 f, uint pixel) {
+    if (on(kWindow) && (pixel >> 28) != st[s].window) return false;
+    if (!on(kParts)) return true;
+    uint inside = 0;
+    for (uint k = 0; k < st[s].parts; ++k)
+        inside += uint(f.x >= st[s].part[4 * k] && f.y >= st[s].part[4 * k + 1] && f.x < st[s].part[4 * k + 2] && f.y < st[s].part[4 * k + 3]);
+    return (inside & 1) != 0;
+}
+
+void draw_item(ivec2 f, inout uint word, inout uint depth) {
+    if (f.x < item[n].xa || f.x > item[n].xb || f.y < item[n].ya || f.y > item[n].yb) return;
+    uint kind = item[n].kind;
+    ivec3 e;
+    int step = 0, at = 0;
+    if (kind == kTriangle) {
+        for (int i = 0; i < 3; ++i) {
+            e[i] = edge_at(n, i, f.x, f.y);
+            if (e[i] < 0 || (e[i] == 0 && (item[n].u[0] >> i & 1) == 0)) return;
+        }
+    } else if (kind == kLine) {
+        bool wide = item[n].u[0] != 0;
+        step = ((wide ? f.x : f.y) - item[n].x[0]) * item[n].ex[0];
+        if (step < 0 || step >= item[n].ex[1]) return;
+        at = across(n, step);
+        if (at >> 14 != (wide ? f.y : f.x)) return;
+    } else if (kind == kFlat && (item[n].u[0] >> (31 - ((f.x - item[n].x[0]) & 31)) & 1) == 0) return;
+    s = item[n].state, fl = st[s].flags;
+    if (kind == kClearDepth) {
+        if (!on(kParts) || visible(f, word)) depth = (depth & ~item[n].u[1]) | (item[n].u[0] & item[n].u[1]);
+        return;
+    }
+    if (!visible(f, word)) return;
+
+    vec4 c = vec4(item[n].c[0], item[n].c[1], item[n].c[2], item[n].c[3]);
+    float z = item[n].z[0];
+    bool tests = true;
+    if (kind == kTriangle) {
+        if (on(kStipple) && (st[s].stipple[(f.y - st[s].oy) & 31] >> (31 - ((f.x - st[s].ox) & 31)) & 1) == 0) return;
+        // (From the first corner on: what is the same everywhere stays exactly that.)
+        float b = float(e[2]) / item[n].area, d = float(e[0]) / item[n].area;
+        c += b * (vec4(item[n].c[4], item[n].c[5], item[n].c[6], item[n].c[7]) - c) + d * (vec4(item[n].c[8], item[n].c[9], item[n].c[10], item[n].c[11]) - c);
+        z += b * (item[n].z[1] - z) + d * (item[n].z[2] - z);
+    } else if (kind == kLine) {
+        c += float(step) * vec4(item[n].c[4], item[n].c[5], item[n].c[6], item[n].c[7]);
+        z += float(step) * item[n].z[1];
+        if (item[n].u[1] != 0) c.a *= float(item[n].u[1] == 1 ? at & 0x3FFF : 0x4000 - (at & 0x3FFF)) / 16384;
+    } else tests = item[n].u[1] != 0;
+    if (tests && on(kDepthTest | kStencil) && !depth_stencil(depth, z)) return;
+    uint v = logic_op(st[s].op, colour(c, word, f, tests && on(kBlend)), word);
+    word = (word & ~st[s].mask) | (v & st[s].mask);
+}
+
+void main() {
+    ivec2 g = ivec2(gl_WorkGroupID.xy), f = (ivec2(batch.at.tx0, batch.at.ty0) + g) * 8 + ivec2(gl_LocalInvocationID.xy);
+    uint bin = uint(g.y * batch.at.ntx + g.x) * kBinWords, words = bins[bin];
+    if (words == 0 || f.x >= kWidth || f.y >= kHeight) return;
+    uint at = uint(f.y * kWidth + f.x), word = pixels[at], word0 = word, depth = depths[at], depth0 = depth;
+    for (; words != 0; words &= words - 1) {
+        uint w = uint(findLSB(words));
+        for (uint m = bins[bin + 1 + w]; m != 0; m &= m - 1) {
+            n = w * 32 + uint(findLSB(m));
+            draw_item(f, word, depth);
+        }
+    }
+    if (word != word0) pixels[at] = word;
+    if (depth != depth0) depths[at] = depth;
+}

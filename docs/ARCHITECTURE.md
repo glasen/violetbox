@@ -193,19 +193,21 @@ At its real speed the Newport needs no such thread: it draws at once, and
 only the time the REX3 would have taken passes, for which the CPU may have to wait. The
 other boards have no speed limit.
 
-**On the host's graphics card.** The 3D of IMPACT and RealityEngine² is drawn with
-Vulkan compute shaders (`impact_gpu.cpp`, `venice_gpu.cpp`, `gpu/*.comp`; common parts in
-`src/core/vulkan_card.cpp`):
+**On the host's graphics card.** The 3D of XZ, Elan, Extreme, IMPACT and RealityEngine² is
+drawn with Vulkan compute shaders. What all boards share is in `src/graphics` (batches,
+tiles, matrices, clipping, light) and `src/core/vulkan_card.cpp`; a board adds its memory
+(`gr2_gpu.cpp`, `impact_gpu.cpp`, `venice_gpu.cpp`) and its shaders (`gr2_gpu/`, `gpu/`):
 
-- Transforming, lighting and clipping stay on the CPU. The card gets batches of
-  triangles, lines and pixels in window coordinates.
+- Transforming and clipping stay on the CPU. The card gets batches of triangles, lines and
+  pixels in window coordinates. `geometry.comp` lights and sets up triangles that lie
+  wholly in view; the light on all else is worked out on the CPU.
 - `small.comp` and `large.comp` sort them into tiles of 8 x 8 pixels; `draw.comp` then
   draws each tile, its items in their order.
 - Pixels exist twice, in host memory and on the card. For each part it is known which
   copy is newer, and only parts that both sides use are copied.
 - The software drawing is the reference. The shaders may differ from it by a rounding. It
   draws in the unit tests, where the two are compared, and what the shaders cannot:
-  IMPACT's overlay, detail textures and drawing into both buffers at once, and IRIS GL's
+  the overlay planes of GR2 and IMPACT, detail textures and drawing into both buffers at once, and IRIS GL's
   full-screen mode. If the card fails while a machine runs, it takes over.
 
 A change to how something is drawn has to be made in both, the C++ code and the shader.

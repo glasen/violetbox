@@ -137,7 +137,10 @@ Indy::Indy(const IndyConfig& config)
             gfx_ = std::make_unique<Newport>(scheduler_, config.cpu_hz, options);
         } else if (express(b)) {
             const Gr2::Model model = b == G::Extreme ? Gr2::kExtreme : b == G::Elan || !indigo2 ? Gr2::kElan : Gr2::kXz;
-            gfx_ = std::make_unique<Gr2>(scheduler_, config.cpu_hz, model);
+            auto gr2 = std::make_unique<Gr2>(scheduler_, config.cpu_hz, model);
+            if (std::string error; config.graphics_gpu && !gr2->use_gpu(error))
+                VB_LOG(Warn, "gr2", "drawing on the processor: %s", error.c_str());
+            gfx_ = std::move(gr2);
             mc_.set_gio32(true);
         } else {
             const Impact::Model model = b == G::SolidImpact   ? Impact::kSolid
