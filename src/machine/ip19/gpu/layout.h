@@ -26,6 +26,7 @@ struct Batch {
     uint items, big_words;   // items, and words of them with large ones
     uint sample_room;        // samples that a pixel has room for
     uint colours;            // colour buffers in use, from the first: 2, or 4 with those of the right eye
+    uint raws;               // raw triangles
 };
 
 // Flags of a State
@@ -76,6 +77,46 @@ struct Item {
     int at[3], dx[3], dy[3], ref[2];
     float scale, offset;
     float c[12], z[3], eye[3], tex[12], f[3];
+};
+
+// A triangle that gpu/geometry.comp makes an item. Its area is positive.
+struct Raw {
+    uint item, state;    // which
+    int xa, xb, ya, yb;  // its box
+    uint corner[3], flat_corner;  // of the last the triangle has its colour as a whole, if there is one (kNone)
+    uint back;           // whether that is what is seen
+    float offset;
+};
+
+// A corner of raw triangles. It is on the screen, but not lit yet.
+const uint kCorners = 3u * kItems + 1u, kLightings = 64u;  // to a batch, at most (the first half of a flat quadrangle has a fourth corner)
+const uint kUnlit = ~0u, kNone = ~0u;
+struct Corner {
+    float x, y, z, q;  // in the window; 1 / w
+    float eye[3];
+    uint lighting;     // which one, or kUnlit: it keeps its colour
+    float colour[4], tex[4], normal[3];
+    uint unused;
+};
+
+const uint kNormalize = 1u, kTwoSided = 2u, kLocalViewer = 4u;  // flags of a Lighting
+const uint kNear = 1u, kSpot = 2u;                             // kinds of a Lamp
+struct Side {
+    float ambient[3], diffuse[4], specular[3], emission[3], shininess;
+    uint from_colour;  // what the corner's colour is instead: 1 ambient, 2 diffuse, 4 specular, 8 emission
+};
+struct Lamp {
+    uint kind;
+    float ambient[3], diffuse[3], specular[3];
+    float to[3], middle[3], axis[3];  // the direction to it, or where it is if that is near; half way to the viewer; of the spot
+    float edge, exponent, attenuation[3];  // the cosine of the spot's cutoff
+};
+struct Lighting {
+    float normal[9];  // the matrix for normals
+    uint flags, lamps;
+    float scene[3];
+    Side side[2];
+    Lamp lamp[8];
 };
 
 #ifdef __cplusplus

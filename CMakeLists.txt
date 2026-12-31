@@ -143,7 +143,11 @@ set(VB_SHADER_OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/shaders)
 foreach(board ip22 ip19)
   set(VB_SHADER_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/machine/${board}/gpu)
   file(MAKE_DIRECTORY ${VB_SHADER_OUTPUT}/${board})
-  foreach(shader small large draw)
+  set(VB_SHADERS small large draw)
+  if(board STREQUAL ip19)
+    list(APPEND VB_SHADERS geometry)
+  endif()
+  foreach(shader ${VB_SHADERS})
     add_custom_command(OUTPUT ${VB_SHADER_OUTPUT}/${board}/${shader}.spv.inc
       COMMAND ${VB_GLSLC} -O --target-env=vulkan1.2 -mfmt=c -I${VB_SHADER_SOURCES}
               ${VB_SHADER_SOURCES}/${shader}.comp -o ${VB_SHADER_OUTPUT}/${board}/${shader}.spv.inc

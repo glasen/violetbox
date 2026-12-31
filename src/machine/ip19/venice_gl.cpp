@@ -584,6 +584,7 @@ void VeniceGl::set_color(const Vec& c) {
 
 void VeniceGl::prepare_lights() {
     lights_stale_ = false;
+    lighting_stale_ = true;
     lamp_count_ = 0;
     for (const Light& l : s_.lights) {
         if (!l.on) continue;
@@ -667,9 +668,14 @@ void VeniceGl::transform(const Vec& object, Vertex& v, bool with_texture) {
     const bool generated = s_.generators[0].on || s_.generators[1].on || s_.generators[2].on || s_.generators[3].on;
     std::array<float, 3> n{};
     const bool shaded = lit();
-    if (shaded || (generated && with_texture)) n = eye_normal();
+    if ((shaded && !raw_) || (generated && with_texture)) n = eye_normal();
     if (with_texture) generate(v, object, n);
     else v.tex = {0, 0, 0, 1};
+    v.raw = raw_;
+    if (raw_) {
+        v.color = s_.color, v.back = s_.normal, v.corner_batch = 0;
+        return;
+    }
     if (!shaded || indexed()) {
         v.color = v.back = indexed() ? Vec{s_.index, 0, 0, 1} : s_.color;
         if (iris_.on && s_.lighting && indexed()) v.color[0] = light_index(v.eye, eye_normal(), 0), v.back[0] = light_index(v.eye, eye_normal(), 1);
@@ -681,6 +687,31 @@ void VeniceGl::transform(const Vec& object, Vertex& v, bool with_texture) {
     else v.back = v.color;
 }
 
+bool VeniceGl::may_be_raw() const {
+    const auto filled = [](u32 mode) { return mode != 0x1B00 && mode != 0x1B01; };
+    return primitive_ >= 4 && primitive_ <= 8 && !iris_.on && mode_ == 0x1C00 && !everywhere_ && planes_->gpu && !indexed() &&
+           filled(s_.polygon_mode[0]) && filled(s_.polygon_mode[1]) && (!s_.smooth_polygons || sampling());
+}
+
+VeniceGl::Vertex VeniceGl::settled(const Vertex& raw) {
+    Vertex v = raw;
+    if (!v.raw) return v;
+    v.raw = false;
+    if (!lit()) {
+        v.back = v.color;
+        return v;
+    }
+    if (lights_stale_) prepare_lights();
+    const auto materials = s_.materials;
+    const Vec color = s_.color, normal = std::exchange(s_.normal, v.back);
+    if (s_.color_material) set_color(v.color);
+    const auto n = eye_normal();
+    v.color = light(v.eye, n, s_.materials[0]);
+    v.back = s_.two_sided ? light(v.eye, {-n[0], -n[1], -n[2]}, s_.materials[1]) : v.color;
+    s_.materials = materials, s_.color = color, s_.normal = normal;
+    return v;
+}
+
 std::array<float, 3> VeniceGl::eye_normal() {
     const Matrix& m = matrices_[1].back();
     if (normal_stale_) {  // the inverse transpose of the upper left part
@@ -690,6 +721,7 @@ std::array<float, 3> VeniceGl::eye_normal() {
         const float det = m[0] * normal_matrix_[0] + m[1] * normal_matrix_[1] + m[2] * normal_matrix_[2];
         if (det != 0) for (float& x : normal_matrix_) x /= det;
         normal_stale_ = false;
+        lighting_stale_ = true;
     }
     const auto& k = normal_matrix_;
     const Vec& o = s_.normal;
@@ -770,6 +802,7 @@ void VeniceGl::end() {
     else if (primitive_ == 9 && kept_.size() > 2) polygon(kept_.data(), static_cast<unsigned>(kept_.size()), ~0u, kept_[0]);
     kept_.clear();
     held_ = 0;
+    raw_ = false;
     primitive_ = -1;
     ++planes_->changes;
 }
@@ -804,8 +837,9 @@ float VeniceGl::polygon_offset(const Vertex& a, const Vertex& b, const Vertex& c
 
 // Filled polygons with no part outside need no copies of their vertices.
 void VeniceGl::polygon(std::span<const Vertex* const> v, u32 edges, const Vertex& flat) {
-    u32 outside = 0;
-    for (const Vertex* x : v) outside |= x->outside;
+    u32 outside = 0, everywhere = ~0u;
+    for (const Vertex* x : v) outside |= x->outside, everywhere &= x->outside;
+    if (everywhere) return;
     if (!outside && mode_ == 0x1C00 && (!s_.smooth_polygons || sampling())) {
         float area = 0;
         for (std::size_t i = 0; i < v.size(); ++i) {
@@ -817,17 +851,26 @@ void VeniceGl::polygon(std::span<const Vertex* const> v, u32 edges, const Vertex
         if (culled(back)) return;
         if (s_.polygon_mode[back] != 0x1B00 && s_.polygon_mode[back] != 0x1B01) {
             const float offset = polygon_offset(*v[0], *v[1], *v[2]);
+            const bool other = back && s_.two_sided;
+            if (v[0]->raw) {  // (all of a primitive's held vertices are, or none)
+                for (std::size_t i = 2; i < v.size(); ++i) {
+                    if (card_raw(*v[0], v[i - 1], v[i], s_.smooth ? nullptr : &flat, back, offset)) continue;
+                    const auto color = [&](const Vertex& x) { const Vertex lit = settled(s_.smooth ? x : flat); return other ? lit.back : lit.color; };
+                    triangle(*v[0], *v[i - 1], *v[i], offset, color(*v[0]), color(*v[i - 1]), color(*v[i]));
+                }
+                return;
+            }
             const auto color = [&](std::size_t i) -> const Vec& {
                 const Vertex& from = s_.smooth ? *v[i] : flat;
-                return back && s_.two_sided ? from.back : from.color;
+                return other ? from.back : from.color;
             };
             for (std::size_t i = 2; i < v.size(); ++i) triangle(*v[0], *v[i - 1], *v[i], offset, color(0), color(i - 1), color(i));
             return;
         }
     }
     std::array<Vertex, 4> copies;
-    for (std::size_t i = 0; i < v.size(); ++i) copies[i] = *v[i];
-    polygon(copies.data(), static_cast<unsigned>(v.size()), edges, flat);
+    for (std::size_t i = 0; i < v.size(); ++i) copies[i] = settled(*v[i]);
+    polygon(copies.data(), static_cast<unsigned>(v.size()), edges, s_.smooth ? flat : settled(flat));
 }
 
 void VeniceGl::polygon(const Vertex* v, unsigned n, u32 edges, const Vertex& flat) {
@@ -1369,13 +1412,18 @@ bool VeniceGl::command(u32 cmd, std::span<const u32> w) {
         case 0x0FC: case 0x034: case 0x0DB: case 0x03E: case 0x0C2:
         case 0x0F3: case 0x005: case 0x019: case 0x05C: case 0x04A: case 0x045: case 0x09C: case 0x0DC: case 0x059:
         case 0x10A: case 0x14A: case 0x18A: case 0x1CA: case 0x107: case 0x118: case 0x198: case 0x168: case 0x1A8: case 0x1D3: case 0x092: break;
-        default: if (cmd < 0x00A || cmd > 0x013) card_stale_ = lights_stale_ = true; break;
+        default:
+            if (cmd >= 0x00A && cmd <= 0x013) break;
+            if (raw_) settle_held(), raw_ = false;  // (within a primitive, seldom)
+            card_stale_ = lights_stale_ = true;
+            break;
     }
     if (iris_command(cmd, w)) return true;
     if (cmd >= 0x00A && cmd <= 0x013) {
         primitive_ = static_cast<int>(cmd - 0x00A);
         count_ = held_ = 0;
         kept_.clear();
+        raw_ = may_be_raw();
         return true;
     }
     switch (cmd) {

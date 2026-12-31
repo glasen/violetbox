@@ -2,7 +2,11 @@
 #include "layout.h"
 
 layout(push_constant) uniform Push { Batch batch; };
+#ifdef VB_ITEMS_CHANGE
+layout(std430, binding = 0) buffer Items { Item item[]; };
+#else
 layout(std430, binding = 0) readonly buffer Items { Item item[]; };
+#endif
 layout(std430, binding = 1) readonly buffer States { State st[]; };
 layout(std430, binding = 2) buffer Bins { uint bins[]; };
 // Words of items with large ones among them, then a bit for each large item.

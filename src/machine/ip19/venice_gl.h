@@ -18,6 +18,10 @@
 #include "core/types.h"
 #include "machine/ip19/venice_gpu.h"
 
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
+
 namespace vb::ip19 {
 
 // One level of a texture in the board's texture memory.
@@ -108,6 +112,10 @@ private:
         Vec clip{}, color{}, back{}, tex{}, eye{};
         float x = 0, y = 0, z = 0, q = 1;  // in the window; 1 / w
         u32 outside = 0;                    // of which clipping planes
+        // Raw: left for the card to light. `color` is what the program gave, `back` the normal.
+        bool raw = false;
+        mutable u32 corner = 0;             // where the card has it, in this batch:
+        mutable u64 corner_batch = 0;
     };
     struct Light {
         Vec ambient{0, 0, 0, 1}, diffuse{}, specular{}, position{0, 0, 1, 0}, direction{0, 0, -1, 0};
@@ -265,6 +273,10 @@ private:
     void prepare_lights();
     Vec light(const Vec& eye, const std::array<float, 3>& normal, const Material& m) const;
     void set_color(const Vec& c);
+    bool may_be_raw() const;  // the corners of the primitive that begins
+    Vertex settled(const Vertex& v);  // a raw one, lit here
+    void settle_held() { for (unsigned i = 0; i < held_; ++i) held(i) = settled(held(i)); }
+    void describe_lighting();
     void raster_position(const Vec& object);
     void end();
     void polygon(std::span<const Vertex* const> v, u32 edges, const Vertex& flat);
@@ -301,6 +313,8 @@ private:
     bool card_add(gpu::Item& item, int x1, int y1, int x2, int y2, u32 planes, double work, unsigned span = 0);  // in the window
     static constexpr u32 kFragments = ~0u;  // the planes that the state needs
     u32 card_planes() const;
+    bool card_raw(const Vertex& a, const Vertex* b, const Vertex* c, const Vertex* flat, bool back, float offset);
+    u32 card_corner(VeniceGpu& gpu, const Vertex& v);
     bool card_line(const Vertex& a, const Vertex& b, bool steep, int first, int last, int step, int width);
     bool card_disc(const Vertex& v, float radius, const Vec& color, int x1, int y1, int x2, int y2);
     bool card_box(int x, int y, int size, float z, const Vec& color, float distance);
@@ -327,7 +341,16 @@ private:
     static float dot(const Matrix& m, unsigned row, const Vec& v) {
         return m[row] * v[0] + m[4 + row] * v[1] + m[8 + row] * v[2] + m[12 + row] * v[3];
     }
-    static Vec times(const Matrix& m, const Vec& v) { return {dot(m, 0, v), dot(m, 1, v), dot(m, 2, v), dot(m, 3, v)}; }
+    static Vec times(const Matrix& m, const Vec& v) {
+#if defined(__SSE2__)
+        const auto part = [&](unsigned i) { return _mm_mul_ps(_mm_loadu_ps(m.data() + 4 * i), _mm_set1_ps(v[i])); };
+        Vec r;
+        _mm_storeu_ps(r.data(), _mm_add_ps(_mm_add_ps(_mm_add_ps(part(0), part(1)), part(2)), part(3)));
+        return r;
+#else
+        return {dot(m, 0, v), dot(m, 1, v), dot(m, 2, v), dot(m, 3, v)};
+#endif
+    }
 
     VenicePlanes* planes_;  // that are drawn into
     VenicePlanes* window_planes_;  // that the window is in
@@ -363,6 +386,11 @@ private:
     std::array<Lamp, 8> lamps_;
     unsigned lamp_count_ = 0;
     bool lights_stale_ = true;
+    bool raw_ = false;  // the vertices that come now
+    bool lighting_stale_ = true;  // what the card is told about the light, and where that is in the batch
+    gpu::Lighting lighting_{};
+    u64 lighting_batch_ = 0;
+    u32 lighting_index_ = 0;
 
     bool card_stale_ = true, card_usable_ = false, spanning_ = false;
     u64 card_batch_ = 0, card_forgotten_ = 0;

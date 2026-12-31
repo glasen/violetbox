@@ -129,6 +129,97 @@ bool VeniceGl::card_add(gpu::Item& item, int x1, int y1, int x2, int y2, u32 pla
     return true;
 }
 
+// Of the light, what is the same for all corners until something about it changes.
+void VeniceGl::describe_lighting() {
+    lighting_stale_ = false;
+    lighting_batch_ = 0;
+    gpu::Lighting& to = lighting_;
+    const auto put = [](const auto& from, float* at) { std::copy_n(from.begin(), 3, at); };
+    std::copy(normal_matrix_.begin(), normal_matrix_.end(), to.normal);
+    to.flags = (s_.normalize ? gpu::kNormalize : 0) | (s_.two_sided ? gpu::kTwoSided : 0) | (s_.local_viewer ? gpu::kLocalViewer : 0);
+    put(s_.scene_ambient, to.scene);
+    for (u32 i = 0; i < 2; ++i) {
+        const Material& m = s_.materials[i];
+        gpu::Side& side = to.side[i];
+        put(m.ambient, side.ambient), put(m.specular, side.specular), put(m.emission, side.emission);
+        std::copy(m.diffuse.begin(), m.diffuse.end(), side.diffuse);
+        side.shininess = m.shininess;
+        side.from_colour = 0;
+        if (!s_.color_material || (s_.color_material_face != 0x408 && s_.color_material_face != 0x404 + i)) continue;
+        switch (s_.color_material_mode) {
+            case 0x1200: side.from_colour = 1; break;
+            case 0x1201: side.from_colour = 2; break;
+            case 0x1202: side.from_colour = 4; break;
+            case 0x1600: side.from_colour = 8; break;
+            case 0x1602: side.from_colour = 3; break;
+            default: break;
+        }
+    }
+    to.lamps = lamp_count_;
+    for (unsigned i = 0; i < lamp_count_; ++i) {
+        const Lamp& known = lamps_[i];
+        const Light& l = *known.light;
+        gpu::Lamp& lamp = to.lamp[i];
+        const bool near = l.position[3] != 0;
+        lamp.kind = (near ? gpu::kNear : 0) | (l.cutoff != 180 ? gpu::kSpot : 0);
+        put(l.ambient, lamp.ambient), put(l.diffuse, lamp.diffuse), put(l.specular, lamp.specular);
+        for (unsigned k = 0; k < 3; ++k) lamp.to[k] = near ? l.position[k] / l.position[3] : known.to[k];
+        put(known.half, lamp.middle), put(known.axis, lamp.axis), put(l.attenuation, lamp.attenuation);
+        lamp.edge = known.edge, lamp.exponent = l.exponent;
+    }
+}
+
+u32 VeniceGl::card_corner(VeniceGpu& gpu, const Vertex& v) {
+    if (v.corner_batch == card_batch_) return v.corner;
+    gpu::Corner c;
+    c.x = v.x, c.y = v.y, c.z = v.z, c.q = v.q;
+    std::copy_n(v.eye.begin(), 3, c.eye);
+    std::copy(v.color.begin(), v.color.end(), c.colour);
+    std::copy(v.tex.begin(), v.tex.end(), c.tex);
+    std::copy_n(v.back.begin(), 3, c.normal);
+    c.lighting = gpu::kUnlit, c.unused = 0;
+    if (lit()) {
+        if (lights_stale_) prepare_lights();
+        if (normal_stale_) eye_normal();
+        if (lighting_stale_) describe_lighting();
+        if (lighting_batch_ != card_batch_) lighting_batch_ = card_batch_, lighting_index_ = gpu.add_lighting(lighting_);
+        c.lighting = lighting_index_;
+    }
+    v.corner_batch = card_batch_;
+    return v.corner = gpu.add_corner(c);
+}
+
+// The first part of triangle(); gpu/geometry.comp does the rest.
+bool VeniceGl::card_raw(const Vertex& a, const Vertex* b, const Vertex* c, const Vertex* flat, bool back, float offset) {
+    VeniceGpu* const gpu = card();
+    if (!gpu || !card_state(*gpu)) return false;
+    const auto grid = [](float v) {
+        const double x = std::clamp(v, -32768.0f, 32767.0f) * 16;
+        return static_cast<int>(x + std::copysign(0.5, x));
+    };
+    const int ax = grid(a.x), ay = grid(a.y), bx = grid(b->x), by = grid(b->y), cx = grid(c->x), cy = grid(c->y);
+    const auto [left, right] = std::minmax({ax, bx, cx});
+    const auto [low, high] = std::minmax({ay, by, cy});
+    if (right - left >= 32000 || high - low >= 32000) return false;
+    const int area = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay);
+    if (area == 0) return true;
+    if (area < 0) std::swap(b, c);
+    const int x1 = std::max(x1_, left >> 4), x2 = std::min(x2_, (right >> 4) + 1), y1 = std::max(y1_, low >> 4), y2 = std::min(y2_, (high >> 4) + 1);
+    const u32 planes = card_planes();
+    if (x1 >= x2 || y1 >= y2 || !planes) return true;
+    const u64 batch = gpu->begin();
+    if (card_batch_ != batch) card_batch_ = batch, card_index_ = gpu->add_state(card_state_);
+    gpu::Raw t;
+    t.state = card_index_;
+    t.xa = card_state_.ox + x1, t.xb = card_state_.ox + x2 - 1, t.ya = card_state_.oy - (y2 - 1), t.yb = card_state_.oy - y1;
+    t.corner[0] = card_corner(*gpu, a), t.corner[1] = card_corner(*gpu, *b), t.corner[2] = card_corner(*gpu, *c);
+    t.flat_corner = flat ? card_corner(*gpu, *flat) : gpu::kNone, t.back = back;
+    t.offset = offset;
+    const double work = std::min(std::abs(static_cast<double>(area)) / 512, static_cast<double>(x2 - x1) * (y2 - y1));
+    gpu->add(t, planes, work * std::max(1u, samples_));
+    return true;
+}
+
 bool VeniceGl::card_line(const Vertex& a, const Vertex& b, bool steep, int first, int last, int step, int width) {
     VeniceGpu* const gpu = card();
     if (!gpu || !card_state(*gpu) || std::abs(last) > 16384 || std::abs(first) > 16384 || width > 1024) return false;

@@ -55,6 +55,11 @@ public:
     float* span(unsigned pixels, int& at);
     // An item, its box within the screen and not empty; `planes`: a bit for each it may use; `work`: pixels, roughly.
     void add(const gpu::Item& item, u32 planes, double work);
+    // A raw triangle in place of an item; it gets its number here.
+    void add(gpu::Raw raw, u32 planes, double work);
+    // For it (after begin(), which keeps room for its three corners and a lighting): their places in the batch.
+    u32 add_corner(const gpu::Corner& c);
+    u32 add_lighting(const gpu::Lighting& l);
     void flush();
 
     // ---- the planes ----
@@ -75,6 +80,7 @@ private:
     explicit VeniceGpu(VenicePlanes& planes);
     void fetch(unsigned plane, unsigned chunk);
     void restart();
+    void placed(int xa, int xb, int ya, int yb, u32 planes, double work);  // what an item needs beside its description
 
     VenicePlanes& planes_;
     std::unique_ptr<Card> card_;
@@ -88,6 +94,10 @@ private:
     // The batch being collected
     u64 serial_ = 1;
     u32 count_ = 0, states_ = 0, spans_ = 0;
+    // (Collected here, and copied as a whole: many small writes to the card's memory are slow.)
+    std::vector<gpu::Raw> raws_;
+    std::vector<gpu::Corner> corners_;
+    std::vector<gpu::Lighting> lightings_;
     int x0_ = 0, x1_ = 0, y0_ = 0, y1_ = 0;
     double work_ = 0;
     bool right_eye_ = false;  // something is drawn for it
