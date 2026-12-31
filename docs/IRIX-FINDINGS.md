@@ -38,6 +38,8 @@ These recommendations are for Violetbox and rest on fresh installations of both 
 - **IMPACT with 5.3** needs SGI's own edition of 5.3 for the Indigo2 IMPACT, and a PROM of version 5.3.
 - **Onyx:** a disk made with the R4400 does not start with the R10000, nor the other way round.
 
+What SGI's patches solve is listed in [IRIX-PATCHES.md](IRIX-PATCHES.md).
+
 ### After installing IRIX 6.5.22
 
 Nothing has to be patched for correct pictures. These eight patches are worth having on a machine that is really used. They installed without errors, and a load test of seven minutes passed on an Indigo2 R10000 and an Indigo2 Extreme. We have not tried them on the other machines.
