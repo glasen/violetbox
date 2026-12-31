@@ -9,6 +9,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <span>
 #include <string>
 #include <thread>
 #include <vector>
@@ -54,6 +55,11 @@ public:
         else fifo_word(at, v);
     }
 
+    // Many of them at once, as a processor's write gatherer has them: for each write the offset and its word, or the offset with
+    // kPair and two words, of which the second goes to address 0 (what a doubleword does).
+    static constexpr u32 kPair = 0x10000, kFlush = 0xFF << 5;
+    void fifo_take(std::span<const u32> writes);
+
     // The small window (64 KiB): the F chip's doublewords, the FIFO, the FCG's registers.
     bool read(u32 off, unsigned size, u64& v);
     bool write(u32 off, unsigned size, u64 v);
@@ -78,6 +84,7 @@ private:
     void trace(const char* what, u32 off, unsigned size, u64 v);
     void retrace();
     void command(u32 cmd, const std::vector<u32>& words);
+    bool to_thread(u32 cmd) const { return contexts_[context_]->gl->only_draws(cmd) && !raster_.text_screen() && !on_trace; }
     void command_now(u32 cmd, const std::vector<u32>& words);
 
     bool translate(u32 dma, u64& paddr);  // through the IO4's map

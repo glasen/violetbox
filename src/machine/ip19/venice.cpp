@@ -348,8 +348,53 @@ void Venice::fifo_word(u32 at, u32 v) {
     }
 }
 
+// The same as fifo_write() for each word. But a command for the drawing thread that is here as a whole goes there directly.
+void Venice::fifo_take(std::span<const u32> writes) {
+    const u32* p = writes.data();
+    const u32* const end = p + writes.size();
+    bool second = false;  // of a pair, still to come; it is at p[-1]
+    while (p != end || second) {
+        u32 at = 0, v;
+        const auto next = [&] {
+            if (std::exchange(second, false)) {
+                at = 0, v = p[-1];
+                return;
+            }
+            at = p[0] & 0xFFFF, v = p[1];
+            second = (p[0] & kPair) != 0;
+            p += second ? 3 : 2;
+        };
+        next();
+        const bool names = (at & 0xFFE0) != 0;  // a command by its address; else it may be one by its number
+        const u32 cmd = names ? at >> 5 : v & 0x7FF;
+        if (names && at < 0x8000 && cmd != kFlush >> 5 && cmd_ && !left_) {  // it ends the one before
+            command(cmd_, words_);
+            words_.clear();
+            cmd_ = 0;
+        }
+        const u32 count = cmd < kWords.size() ? kWords[cmd] : 0;
+        if (cmd_ || left_ || !count || count >= CommandQueue::kMaxCommand || !to_thread(cmd)) {
+            fifo_write(at, v);
+            continue;
+        }
+        flushed_ = false;
+        in_list_ = !names;
+        u32* const to = queue_.claim();
+        u32 n = 0;
+        if (names) to[++n] = v;
+        while (n < count && (second || (p != end && (*p & 0xFFE0) == 0))) next(), to[++n] = v;
+        if (n < count) {  // the rest comes later, or never
+            cmd_ = cmd;
+            words_.assign(to + 1, to + 1 + n);
+            continue;
+        }
+        *to = cmd << 16 | n;
+        queue_.add(1 + n);
+    }
+}
+
 void Venice::command(u32 cmd, const std::vector<u32>& words) {
-    if (words.size() < CommandQueue::kMaxCommand && contexts_[context_]->gl->only_draws(cmd) && !raster_.text_screen() && !on_trace) {
+    if (words.size() < CommandQueue::kMaxCommand && to_thread(cmd)) {
         u32* const to = queue_.claim();
         *to = cmd << 16 | static_cast<u32>(words.size());
         std::copy(words.begin(), words.end(), to + 1);

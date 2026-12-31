@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "core/scheduler.h"
+#include "core/store_port.h"
 #include "cpu/r4000/r4000.h"
 #include "devices/scsi_disk.h"
 #include "devices/z85230.h"
@@ -83,7 +84,9 @@ public:
     // threads of their own. An idle one needs some of it to be seen as idle.
     static constexpr u64 kLead = 15000;
     // The same (0.5 us) until IRIX has started them all.
-    static constexpr u64 kStartTurn = 75;
+    static constexpr u64 kStartTurn = 75;  // (Threads::Always ignores this, so IRIX does not start with it)
+    // And while it writes to the graphics board (20 us).
+    static constexpr u64 kGatherTurn = 3000;
     // After how long it is decided anew how to run them (1 ms).
     static constexpr u64 kWindow = 150000;
 
@@ -160,15 +163,18 @@ private:
         using Read = bool (Machine::*)(u32, unsigned, u64&);
         using Write = bool (Machine::*)(u32, unsigned, u64);
         Region(Machine& m, const char* n, Read r, Write w) : machine(m), label(n), rd(r), wr(w) {}
+        const StorePort* store_port(u32 o) const override { return this == &machine.local_ ? machine.graphics_port(o) : nullptr; }
         const char* name() const override { return label; }
         bool read(u32 o, unsigned s, u64& v) override {
             const auto lock = machine.lock_devices();
+            machine.empty_gatherer();
             const bool ok = (machine.*rd)(o, s, v);
             machine.check_event();
             return ok;
         }
         bool write(u32 o, unsigned s, u64 v) override {
             const auto lock = machine.lock_devices();
+            machine.empty_gatherer();
             const bool ok = (machine.*wr)(o, s, v);
             machine.check_event();
             return ok;
@@ -202,6 +208,15 @@ private:
         std::array<u8, 0x800> earom{};
         std::vector<u64> bus_tags;
         std::deque<u8> rx;  // from the system controller
+        // The write gatherer: writes to the graphics board that translated code has left here (see StorePort), in the form of
+        // Venice::fifo_take(). They go on when it writes the address that empties it, uses another device, or ends its turn.
+        // Closed (no room) until it writes to the board; while it is open, turns are short (kGatherTurn): the R10000's programs
+        // do not say when they are done, but wait for answers. Closed again after a turn that left nothing here.
+        std::array<u32, 4096> gathered;
+        QueueTail gathered_tail{gathered.data(), gathered.data()};
+        bool gathering() const { return gathered_tail.end != gathered.data(); }
+        void close_gatherer() { gathered_tail.at = gathered_tail.end = gathered.data(); }
+        std::array<StorePort, 16> graphics_ports{};  // the pages of the board's command port
         Timer compare_timer;
         // While each runs on its own thread:
         alignas(64) std::atomic<u64> at{0};      // how far it has come, for the others
@@ -212,6 +227,14 @@ private:
         unsigned highest() const;  // pending level
         void update_lines();
     };
+    const StorePort* graphics_port(u32 off) const;
+    void empty_gatherer() {  // of the processor whose turn it is, with the devices locked
+        if (Cpu& p = me(); p.gathered_tail.at != p.gathered.data()) send_gathered(p);
+    }
+    void send_gathered(Cpu& p);
+    void open_gatherer();
+    void shorten_turn(u64 end) { u64& t = parallel_ ? me().turn_end : turn_end_; t = std::min(t, end); }
+    void end_turn();
     Cpu& me() { return *cpus_[current_]; }  // whose access this is
     u64 now() const { return cpus_[current_]->cpu.cycles(); }  // of the processor whose turn it is
     u64 earliest() const;

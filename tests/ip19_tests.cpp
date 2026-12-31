@@ -5,6 +5,7 @@
 #include <initializer_list>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <vector>
 
 #include "core/scheduler.h"
@@ -694,6 +695,60 @@ TEST(ip19_venice_commands_as_words) {
     CHECK_EQ(at(12, 21), 0u);
     CHECK_EQ(at(101, 49), 0xFF0000u);
     CHECK_EQ(at(103, 49), 0u);
+}
+
+// What a processor's write gatherer brings, in pieces of any length, does the same as each word on its own: commands by address
+// and by number, pairs of words, commands that end early or go on after a flush, and those that are not for the drawing thread.
+TEST(ip19_venice_gathered_writes) {
+    for (const bool beside : {false, true}) {
+        Board one(true, beside), many(true, beside);
+        for (Board* b : {&one, &many}) b->program();
+        u32 seed = 5;
+        const auto next = [&seed] { return seed = seed * 1664525u + 1013904223u, seed >> 16; };
+        std::vector<u32> gathered;
+        const auto take = [&] { many.venice.fifo_take(gathered), gathered.clear(); };
+        for (unsigned round = 0; round < 4000; ++round) {
+            std::vector<std::pair<u32, u32>> writes;  // offset, word
+            const bool early = next() % 8 == 0;  // a vertex lacks a word: only an address can end it
+            const auto command = [&](u32 cmd, std::initializer_list<u32> words) {
+                const bool by_number = !(early && cmd == 0x007) && next() % 3 == 0;
+                if (by_number) writes.emplace_back(0, cmd);
+                bool first = !by_number;
+                for (const u32 w : words) writes.emplace_back(first ? cmd << 5 : 0, w), first = false;
+            };
+            const auto place = [&] { return Board::f(static_cast<float>(next() % 200) / 100 - 1); };
+            const auto shade = [&] { return Board::f(static_cast<float>(next() % 256) / 255); };
+            command(0x07E, {shade(), shade(), shade()});
+            command(0x013, {0});  // a polygon
+            for (unsigned i = 0, corners = 3 + next() % 3; i < corners; ++i) command(0x002, {place(), place(), place()});
+            if (early) writes.emplace_back(0x001 << 5, place());
+            command(0x007, {0});
+            if (next() % 16 == 0) command(0x3D2, {next()});  // not for the thread
+            for (std::size_t i = 0; i < writes.size();) {
+                const auto [at, v] = writes[i];
+                if (next() % 32 == 0) {  // an interrupt flushes, at any place
+                    take();
+                    one.venice.fifo_write(ip19::Venice::kFlush, 0), many.venice.fifo_write(ip19::Venice::kFlush, 0);
+                }
+                one.venice.fifo_write(at, v);
+                if (i + 1 < writes.size() && writes[i + 1].first == 0 && next() % 2) {
+                    one.venice.fifo_write(0, writes[i + 1].second);
+                    gathered.insert(gathered.end(), {ip19::Venice::kPair | at, v, writes[i + 1].second});
+                    i += 2;
+                } else {
+                    gathered.insert(gathered.end(), {at, v});
+                    ++i;
+                }
+                if (next() % 64 == 0) take();
+            }
+        }
+        take();
+        for (Board* b : {&one, &many}) b->venice.fifo_write(ip19::Venice::kFlush, 0);
+        std::vector<u32> a, b;
+        one.venice.raster().compose(a), many.venice.raster().compose(b);
+        CHECK(a == b);
+        CHECK(std::set<u32>(a.begin(), a.end()).size() > 10);  // (there is a picture)
+    }
 }
 
 // A ROM from a file: filled up to the size it names, with the sum it lacks. With a video format the arrow counts the blank

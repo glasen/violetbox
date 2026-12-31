@@ -18,6 +18,7 @@ namespace vb::ip19 {
 namespace {
 
 constexpr u32 kLocal = 0x18000000, kLocalSize = 0x02010000;
+constexpr u32 kGraphicsPort = 0x300000;  // in it: 64 KiB
 constexpr u32 kSmallWindows = 0x10000000, kSmallWindowsSize = 0x08000000;
 constexpr u32 kIoAlias = 0xE0000000;  // where our bus has the I/O of 0x10000000 to 0x1FFFFFFF for uncached accesses; there is no memory
 constexpr u64 kHiddenMemory = 0xFF0000000ull;  // the memory at 0x10000000 to 0x1FFFFFFF, for uncached accesses
@@ -326,7 +327,14 @@ Machine::Cpu::Cpu(Machine& m, unsigned i)
           compare_pending = true;
           m.lines_of(*this);
           m.schedule_compare(*this);
-      }) {}
+      }) {
+    for (u32 page = 0; page < graphics_ports.size(); ++page) {
+        StorePort& port = graphics_ports[page];
+        port.tail = &gathered_tail;
+        port.header4 = page << 12, port.header8 = Venice::kPair | page << 12;
+        for (u32 k = 0; k < port.not_queued.size(); ++k) port.not_queued[k] = ((page << 12 | k * 8) & 0x7FE0) == Venice::kFlush;
+    }
+}
 
 void Machine::Cpu::reset() {
     compare_timer.cancel();
@@ -335,6 +343,7 @@ void Machine::Cpu::reset() {
     compare_pending = uart_pending = sent = false;
     regs.clear();
     rx.clear();
+    close_gatherer();
     std::fill(bus_tags.begin(), bus_tags.end(), 0);
     cpu.reset();
     for (unsigned line = 0; line < 5; ++line) cpu.set_int_line(line, false);
@@ -357,7 +366,7 @@ u64 Machine::earliest() const {
     return t;
 }
 
-// Several processors on one thread take turns: always the one furthest behind,
+// Processors on one thread take turns: always the one furthest behind,
 // until it is a turn's length ahead of the next, up to `end` or the next event.
 // One that reads the bus clock stops there until the others have come as far
 // (see clock_read()): so the clock never goes back from one processor to
@@ -373,26 +382,25 @@ void Machine::run_turns(u64 end) {
         if (first >= end || first >= scheduler_.next_event() || cpu().stop_requested()) break;
         others_ = second;
         const bool long_turns = started_all_ || (firmware_ && firmware_->pending());  // (while the PROM waits for the user, the others wait too)
-        turn_end_ = std::min({end, second + (long_turns ? kLead : kStartTurn), scheduler_.next_event()});
+        turn_end_ = std::min({end, scheduler_.next_event(), cpus_.size() == 1 ? end : second + (long_turns ? kLead : kStartTurn),
+                              me().gathering() ? first + kGatherTurn : end});
         me().cpu.run_until(turn_end_, &turn_end_);
+        end_turn();
     }
 }
 
 void Machine::clock_read() {
     const u64 t = me().cpu.cycles();
     ++me().clock_reads;
-    if (parallel_) me().turn_end = std::min(me().turn_end, t);
-    else if (t > others_) turn_end_ = std::min(turn_end_, t);
+    if (parallel_ || t > others_) shorten_turn(t);
 }
 
 void Machine::check_event() {
     const u64 next = scheduler_.next_event();
     if (parallel_) {
         if (next < window_end_.load(std::memory_order_relaxed)) window_end_.store(next);  // (written with the devices locked)
-        me().turn_end = std::min(me().turn_end, next);
-    } else {
-        turn_end_ = std::min(turn_end_, next);
     }
+    shorten_turn(next);
 }
 
 void Machine::lines_of(Cpu& p) {
@@ -460,8 +468,9 @@ void Machine::run_beside_others(unsigned n) {
         } else if (t >= kLead) {
             wait_for_others(p, t - kLead + 1);
         }
-        p.turn_end = std::min(t + kLead, end);
+        p.turn_end = std::min(t + (p.gathering() ? kGatherTurn : kLead), end);
         p.cpu.run_until(p.turn_end, &p.turn_end);
+        end_turn();
     }
     p.at.store(~u64{0}, std::memory_order_release);  // nobody has to wait for it any more
     Bus::set_running(nullptr);
@@ -531,7 +540,7 @@ u64 Machine::run(u64 cycles) {
     while (earliest() < end) {
         change_disc_if_asked();
         if (serial_waiting() && !serial_timer_.active()) serial_timer_.schedule_in(1);
-        if (cpus_.size() == 1) me().cpu.run_until(end, scheduler_.next_event_ptr());
+        if (cpus_.size() == 1) run_turns(end);
         else {
             const u64 window = std::min(end, earliest() + kWindow);
             if (threads_next_ || config_.threads == Config::Threads::Always) run_threads(window), ++thread_windows_;
@@ -679,7 +688,7 @@ bool Machine::local_read(u32 off, unsigned size, u64& v) {
     }
     else if (off >= 0x1C0000 && off < 0x2C0000) v = me().bus_tags[(reg - 0x1C0000) >> 3];
     else if (off >= 0x1000000 && off < 0x1004000) v = me().earom[(reg >> 3) & 0x7FF];
-    else if (off >= 0x300000 && off < 0x310000) v = 0;  // write gatherer: empty
+    else if (off >= kGraphicsPort && off < kGraphicsPort + 0x10000) v = 0;  // write gatherer: empty
     else {
         v = 0;
         trace("local", kLocal + u64{off}, size, 0, false);
@@ -694,12 +703,35 @@ void Machine::set_trace(const std::function<void(const std::string&)>& cb) {
     s1_->set_trace(cb);
 }
 
+const StorePort* Machine::graphics_port(u32 off) const {
+    return config_.graphics && off >= kGraphicsPort && off < kGraphicsPort + 0x10000 ? &cpus_[current_]->graphics_ports[(off - kGraphicsPort) >> 12] : nullptr;
+}
+
+void Machine::send_gathered(Cpu& p) {
+    const std::span<const u32> writes(p.gathered.data(), p.gathered_tail.at);
+    p.gathered_tail.at = p.gathered.data();
+    venice_->fifo_take(writes);
+}
+
+void Machine::open_gatherer() {
+    me().gathered_tail.end = me().gathered.data() + me().gathered.size();
+    shorten_turn(me().cpu.cycles() + kGatherTurn);
+}
+
+void Machine::end_turn() {
+    if (me().gathered_tail.at == me().gathered.data()) return me().close_gatherer();
+    const auto lock = lock_devices();
+    empty_gatherer();
+    check_event();
+}
+
 bool Machine::local_write(u32 off, unsigned size, u64 v) {
     const u32 reg = off & ~7u;
-    if (off >= 0x300000 && off < 0x310000 && config_.graphics) {
-        // The write gatherer collects words into blocks for the graphics board; here each goes straight on.
+    if (off >= kGraphicsPort && off < kGraphicsPort + 0x10000 && config_.graphics) {
+        // (Region::write() has emptied the write gatherer.)
         if (size == 8) venice_->fifo_write(off & 0xFFFF, static_cast<u32>(v >> 32));
         venice_->fifo_write(size == 8 ? 0 : off & 0xFFFF, static_cast<u32>(v));
+        if (!me().gathering()) open_gatherer();
     }
     else if (off < 0x8000) cc_write(reg, v);
     else if (off < 0x10000) config_write((reg - 0x8000) >> 11, (reg >> 3) & 0xFF, v);
