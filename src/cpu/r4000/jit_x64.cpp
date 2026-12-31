@@ -1111,7 +1111,8 @@ bool R4000::jit_compile(Block& b) {
         // exponents (far from overflow, and from underflow of the error).
         const s32 min_result = dbl ? 64 : 32, min_dividend = dbl ? 128 : 64;
         // Without FMA, the exact error of a product comes from splitting each
-        // factor in two halves (Dekker): x1 = x * y - p, with xmm2, xmm5-7.
+        // factor in two halves (Dekker): x1 = x * y - p, with xmm2, xmm5-7. The
+        // product of the upper halves must not overflow either: p is checked.
         const Mem m_split{kCpu, dbl ? offset_of(this, &jit_split_d_) : offset_of(this, &jit_split_s_)};
         auto split_ok = [=, &e](unsigned x, std::vector<std::size_t>& s) {  // splitting x cannot overflow
             e.movq_from_xmm(rcx, x, dbl);
@@ -1120,7 +1121,8 @@ bool R4000::jit_compile(Block& b) {
             e.alu_imm(Alu::Cmp, rcx, dbl ? 1995 : 240, false);
             s.push_back(e.jcc(Cond::A));
         };
-        auto two_product = [=, &e](unsigned x, unsigned y, unsigned p) {
+        auto two_product = [=, &e](unsigned x, unsigned y, unsigned p, std::vector<std::size_t>& s) {
+            split_ok(p, s);
             using S = Emitter::Sse;
             auto half = [&](unsigned v, unsigned vh, unsigned vl) {  // v = vh + vl
                 if (dbl) e.movq_load(vh, m_split);
@@ -1199,7 +1201,7 @@ bool R4000::jit_compile(Block& b) {
                 e.fmsub231(dbl, 1, a, m);  // a * m - p
             } else {
                 split_ok(a, slow), split_ok(m, slow);
-                two_product(a, m, 0);
+                two_product(a, m, 0, slow);
             }
             nonzero(1);
             e.mov(m_scratch, rcx);  // the product was inexact
@@ -1316,13 +1318,13 @@ bool R4000::jit_compile(Block& b) {
                 e.movapd(0, a);
                 e.sse(Emitter::Sse::Sqrt, dbl, 0, 0);
                 c = a;
-                residual = [=, this, &e](std::vector<std::size_t>&) {
+                residual = [=, this, &e](std::vector<std::size_t>& s) {
                     if (jit_fma_) {
                         e.movapd(1, a);
                         e.fnmadd231(dbl, 1, 0, 0);  // a - r * r
                     } else {  // (a - p) - (r * r - p), p = r * r rounded
                         e.movapd(8, 0), e.sse(Emitter::Sse::Mul, dbl, 8, 0);
-                        two_product(0, 0, 8);
+                        two_product(0, 0, 8, s);
                         e.movapd(2, a), e.sse(Emitter::Sse::Sub, dbl, 2, 8);
                         e.sse(Emitter::Sse::Sub, dbl, 2, 1);
                         e.movapd(1, 2);
@@ -1366,7 +1368,7 @@ bool R4000::jit_compile(Block& b) {
                             e.fmsub231(dbl, 1, a, c);  // a * b - p
                         } else {
                             split_ok(a, s), split_ok(c, s);
-                            two_product(a, c, 0);
+                            two_product(a, c, 0, s);
                         }
                     } else if (jit_fma_) {
                         e.movapd(1, a);
@@ -1374,7 +1376,7 @@ bool R4000::jit_compile(Block& b) {
                     } else {  // (a - p) - (q * b - p), p = q * b rounded
                         split_ok(0, s), split_ok(c, s);
                         e.movapd(8, 0), e.sse(Emitter::Sse::Mul, dbl, 8, c);
-                        two_product(0, c, 8);
+                        two_product(0, c, 8, s);
                         e.movapd(2, a), e.sse(Emitter::Sse::Sub, dbl, 2, 8);
                         e.sse(Emitter::Sse::Sub, dbl, 2, 1);
                         e.movapd(1, 2);
@@ -1485,7 +1487,8 @@ bool R4000::jit_compile(Block& b) {
                     e.shift_imm(Shift::Shl, rcx, 1, false);
                     const std::size_t zero = e.jcc(Cond::E);
                     e.shift_imm(Shift::Shr, rcx, 24, false);
-                    slow.push_back(e.jcc(Cond::E));
+                    e.alu_imm(Alu::Cmp, rcx, 1, false);
+                    slow.push_back(e.jcc(Cond::Be));  // (the smallest normal number: perhaps rounded up from a tiny one)
                     e.alu_imm(Alu::Cmp, rcx, 0xFF, false);
                     slow.push_back(e.jcc(Cond::E));
                     const std::size_t ok = e.jmp();

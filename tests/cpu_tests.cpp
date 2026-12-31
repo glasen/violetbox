@@ -2096,6 +2096,46 @@ TEST(cpu_jit_fpu_state_between_operations_matches_interpreter) {
     R4000::set_jit_fma(true);
 }
 
+// Results at both ends of the range, found with TestFloat's operands: exact
+// ones just below the largest number are not inexact, and a double that only
+// rounds up to the smallest single is still a tiny one (left to software).
+TEST(cpu_jit_fpu_results_at_the_limits_of_the_range) {
+    constexpr u32 kE = 1u << 17, kI = 1u << 12 | 1u << 2;
+    struct Case {
+        u32 fmt, func;
+        u64 a, b;
+        u32 want;  // FCR31
+    };
+    auto cop1 = [](u32 fmt, u32 ft, u32 fs, u32 fd, u32 func) {
+        return (0x11u << 26) | (fmt << 21) | (ft << 16) | (fs << 11) | (fd << 6) | func;
+    };
+    const Case cases[] = {
+        {16, 3, 0x7F7FFFFE, 0x4BFFFFFE, 0},                                  // DIV.S, exact
+        {17, 3, 0x7FEFFFFFFFFFFFFEull, 0x434FFFFFFFFFFFFEull, 0},            // DIV.D, exact
+        {16, 2, 0x5FFFFFFF, 0x5F000000, 0},                                  // MUL.S, exact
+        {16, 4, 0x7F7FFFFF, 0, kI},                                          // SQRT.S, inexact
+        {17, 0x20, 0xB80FFFFFEFFFFBFEull, 0, kE},                            // CVT.S.D, tiny
+        {17, 0x20, 0x3810000000000000ull, 0, 0},                             // CVT.S.D, the smallest normal one
+    };
+    for (const Case& c : cases)
+        for (Engine engine : {Engine::Interpreter, Engine::Blocks, Engine::Jit})
+            for (bool fma : {true, false}) {
+                R4000::set_jit_fma(fma);
+                Rig t;
+                use_engine(t, engine);
+                t.cpu.set_idle_skip(false);
+                t.cpu.cp0_write(cop0::Status, sr::CU1 | sr::FR);
+                t.cpu.fpr[2] = c.a, t.cpu.fpr[4] = c.b;
+                t.load({MFC0(k0, cop0::EPC), ADDIU(k0, k0, 4), MTC0(k0, cop0::EPC), ERET}, 0x180);
+                t.load({ADDIU(s1, zero, 100), cop1(6, zero, 31, 0, 0), cop1(c.fmt, c.func < 4 ? 4 : 0, 2, 6, c.func),
+                        cop1(2, t0, 31, 0, 0), ADDIU(s1, s1, -1), BNE(s1, zero, -5), NOP, BEQ(zero, zero, -1), NOP});
+                t.cpu.run_until(20000);
+                CHECK_EQ(t.cpu.gpr[s1], 0u);
+                CHECK_EQ(t.cpu.gpr[t0], c.want);
+            }
+    R4000::set_jit_fma(true);
+}
+
 static void check_random_fpu_programs_both_ways(u32 first, bool mips4) {
     check_random_fpu_programs(first, mips4);
     R4000::set_jit_fma(false);
