@@ -100,9 +100,8 @@ std::string help_text() {
            "  --cpu MODEL[@MHZ]   processor, e.g. r4400sc@200 (default: the machine's usual one);\n"
            "                      onyx: with 2x or 4x in front, or that alone, so many of them\n"
            "  --ram MB            memory (default 64; onyx: 128)\n"
-           "  --graphics BOARD    graphics board, or none. This computer's graphics\n"
-           "                      card draws the 3D of IMPACT and re2; BOARD,cpu: the\n"
-           "                      processor does (BOARD,gpu: the card again)\n"
+           "  --graphics BOARD    graphics board, or none. IMPACT and the Onyx's need a\n"
+           "                      graphics card with Vulkan 1.2 in this computer\n"
            "  --roms DIR          start with SGI's PROM instead of the built-in one: a folder with\n"
            "                      ROM files, under any names; the right one is found by its contents\n"
            "  --nvram FILE        the machine's settings memory, kept in this file\n"
@@ -235,9 +234,7 @@ bool parse_options(const std::vector<std::string>& args, Options& o, std::string
                 mhz_given = true;
             }
         } else if (a == "--graphics") {
-            const bool gpu = strip(v, ",gpu"), cpu = !gpu && strip(v, ",cpu");
             ok = set_option(s, "graphics", v, error);
-            if (gpu || cpu) s.graphics_gpu = gpu;
             graphics_given = true;
         } else if (a == "--forward") {
             ok = set_option(s, "hostfwd", !v.empty() && v[0] >= '0' && v[0] <= '9' ? "tcp:" + v : v, error);

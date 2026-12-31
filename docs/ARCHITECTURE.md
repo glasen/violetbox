@@ -27,8 +27,8 @@ are. The details are at the top of each header. How to use the program is in the
    another thread, but whoever looks at the result waits for it first. The one
    exception is the Onyx with several processors, which are not in step on a real
    one either.
-5. **The core knows no window.** Everything but `src/app/` is plain C++20; libslirp
-   and Vulkan are optional.
+5. **The core knows no window.** Everything but `src/app/` is plain C++20 and
+   Vulkan; libslirp is optional.
 
 ## Source layout
 
@@ -188,7 +188,7 @@ At its real speed the Newport needs no such thread: it draws at once, and
 only the time the REX3 would have taken passes, for which the CPU may have to wait. The
 other boards have no speed limit.
 
-**On the host's graphics card.** The 3D of IMPACT and RealityEngine² can be drawn with
+**On the host's graphics card.** The 3D of IMPACT and RealityEngine² is drawn with
 Vulkan compute shaders (`impact_gpu.cpp`, `venice_gpu.cpp`, `gpu/*.comp`; common parts in
 `src/core/vulkan_card.cpp`):
 
@@ -199,7 +199,9 @@ Vulkan compute shaders (`impact_gpu.cpp`, `venice_gpu.cpp`, `gpu/*.comp`; common
 - Pixels exist twice, in host memory and on the card. For each part it is known which
   copy is newer, and only parts that both sides use are copied.
 - The software drawing is the reference. The shaders may differ from it by a rounding. It
-  takes over where there is no suitable card, and always with `--graphics BOARD,cpu`.
+  draws in the unit tests, where the two are compared, and what the shaders cannot:
+  IMPACT's overlay, detail textures and drawing into both buffers at once, and IRIS GL's
+  full-screen mode. If the card fails while a machine runs, it takes over.
 
 A change to how something is drawn has to be made in both, the C++ code and the shader.
 

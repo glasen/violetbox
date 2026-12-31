@@ -87,8 +87,8 @@ need 5.3 for old software. With 5.3, Solid IMPACT has textures only after SGI's
 patch 1332.
 
 - **Drawing on the PC's graphics card:** the 3D of the IMPACT boards and the
-  RealityEngine² is drawn with Vulkan where there is a suitable card, else by the
-  processor.
+  RealityEngine² is drawn with Vulkan. These machines need a graphics card with
+  Vulkan 1.2; the Indy and the teal Indigo² do without.
 - **Speed:** hot code is translated to the PC's machine code, and the machine's
   clock keeps the PC's time. The emulated processors generally run faster
   than the originals; `hinv` still shows the real clock.
@@ -118,9 +118,8 @@ You need:
 - a **C++20 compiler**: GCC 12 or later, or Clang 15 or later;
 - **Qt 6** (6.4 or later, Widgets and OpenGLWidgets) for the window;
 - **SDL3** for sound and the window's key codes;
-- **Vulkan** (headers, loader and the `glslc` shader compiler; optional) to
-  draw the 3D of IMPACT and RealityEngine² on the graphics card. Without it the
-  processor draws, which is too slow for many textured programs;
+- **Vulkan** (headers, loader and the `glslc` shader compiler) to draw the
+  3D of IMPACT and RealityEngine² on the graphics card;
 - **libslirp** (optional) for `--net user`, on which shared folders, network
   installation and port forwarding rest. Without it only `--net tap:NAME` is
   available.
@@ -151,8 +150,8 @@ ctest --test-dir build      # unit tests, some minutes
 
 `sudo cmake --install build` puts the program and its icon into the desktop's menu.
 
-Check the configure output: it stops if Qt 6 or SDL3 is missing, and says if
-libslirp or Vulkan was not found.
+Check the configure output: it stops if Qt 6, SDL3 or Vulkan is missing, and says if
+libslirp was not found.
 
 ## Running
 
@@ -217,7 +216,7 @@ what that machine can be fitted with and which PROM it starts with):
 | `--machine indy\|indigo2\|indigo2-impact\|indigo2-r10000\|onyx` | the machine (default Indy): `indigo2` is the teal Indigo² (IP22), `indigo2-impact` the purple Indigo² IMPACT with an R4400 (IP22), `indigo2-r10000` the Indigo² IMPACT 10000 (IP28), `onyx` the Onyx (IP19 or IP25; see *The Onyx*). Combinations of machine, processor, clock, graphics and memory that SGI never sold are refused with the choices that would fit: see the table above |
 | `--cpu MODEL[@MHZ]` | processor module, and the clock it runs at, e.g. `r4400sc@175` (default: the machine's usual module and clock). For the Onyx also how many: `2x`, `4x`, `4xr4400sc@150` |
 | `--ram MB` | memory size: 16, 32, 48, 64, 80, 96, 128, 144, 160, 192 or 256 (one or two banks of 16, 32, 64 or 128; default 64); on the Indigo² up to three banks (384); on the IP28 up to three banks of 64, 128, 256 or 512 (512 in two at most; 1024 in all); the Onyx has 128 (default), 256, 512 or 1024 |
-| `--graphics xl8\|xl24\|xz\|elan\|extreme\|solid-impact\|high-impact\|high-impact-aa\|max-impact\|none` | the machine's own board is the default: the 24-bit Newport in the Indy and the teal Indigo², Maximum IMPACT with 4 MB of texture memory in the two IMPACT models. `high-impact-1mb` and `max-impact-1mb` have 1 MB of texture memory. The Onyx has `re2`, with RM4 raster boards and their 4 MB of texture memory, or `re2-rm5` with 16 MB. The Indy and the teal Indigo² also run with no board (the console is then on the first serial port). The 3D graphics of the IMPACT boards and the RealityEngine² are drawn on this computer's graphics card (Vulkan 1.2), which textured programs need to run at full speed; a colour may differ by a step here and there from what the processor draws. `BOARD,cpu` leaves the drawing to the processor, which also draws where there is no suitable card |
+| `--graphics xl8\|xl24\|xz\|elan\|extreme\|solid-impact\|high-impact\|high-impact-aa\|max-impact\|none` | the machine's own board is the default: the 24-bit Newport in the Indy and the teal Indigo², Maximum IMPACT with 4 MB of texture memory in the two IMPACT models. `high-impact-1mb` and `max-impact-1mb` have 1 MB of texture memory. The Onyx has `re2`, with RM4 raster boards and their 4 MB of texture memory, or `re2-rm5` with 16 MB. The Indy and the teal Indigo² also run with no board (the console is then on the first serial port). The 3D graphics of the IMPACT boards and the RealityEngine² are drawn on this computer's graphics card; without one that has Vulkan 1.2 these machines do not start |
 | `--roms DIR` | start with SGI's PROM, not the built-in one: a folder with ROM files, from which the one the machine needs is chosen |
 | `--nvram FILE` | NVRAM (the DS1386, and on the Indigo² the serial EEPROM), loaded at start and saved whenever the guest changes it |
 | `--console graphics\|serial` | write the PROM's console setting to the NVRAM at power-on: the screen and keyboard, or serial port 1 (default: the screen, if there is a graphics board) |

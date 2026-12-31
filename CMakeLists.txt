@@ -135,35 +135,27 @@ if(VB_WITH_SLIRP)
   endif()
 endif()
 
-# IMPACT's and RealityEngine2's drawing on the host's graphics card (optional): Vulkan, and
-# glslc to compile its shaders into the program
-option(VB_WITH_VULKAN "Build drawing on the host's graphics card with Vulkan" ON)
-if(VB_WITH_VULKAN)
-  find_package(Vulkan QUIET)
-  find_program(VB_GLSLC glslc)
-  if(Vulkan_FOUND AND VB_GLSLC)
-    set(VB_SHADER_OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/shaders)
-    foreach(board ip22 ip19)
-      set(VB_SHADER_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/machine/${board}/gpu)
-      file(MAKE_DIRECTORY ${VB_SHADER_OUTPUT}/${board})
-      foreach(shader small large draw)
-        add_custom_command(OUTPUT ${VB_SHADER_OUTPUT}/${board}/${shader}.spv.inc
-          COMMAND ${VB_GLSLC} -O --target-env=vulkan1.2 -mfmt=c -I${VB_SHADER_SOURCES}
-                  ${VB_SHADER_SOURCES}/${shader}.comp -o ${VB_SHADER_OUTPUT}/${board}/${shader}.spv.inc
-          DEPENDS ${VB_SHADER_SOURCES}/${shader}.comp ${VB_SHADER_SOURCES}/common.glsl ${VB_SHADER_SOURCES}/layout.h
-          COMMENT "Compiling shader ${board}/${shader}.comp"
-          VERBATIM)
-        target_sources(vb_emu PRIVATE ${VB_SHADER_OUTPUT}/${board}/${shader}.spv.inc)
-      endforeach()
-    endforeach()
-    target_include_directories(vb_emu PRIVATE ${VB_SHADER_OUTPUT})
-    target_sources(vb_emu PRIVATE src/core/vulkan_card.cpp)
-    target_compile_definitions(vb_emu PRIVATE VB_HAVE_VULKAN=1)
-    target_link_libraries(vb_emu PUBLIC Vulkan::Vulkan)
-  else()
-    message(STATUS "Vulkan or glslc not found: building without drawing on the graphics card")
-  endif()
-endif()
+# IMPACT and RealityEngine2 draw on the host's graphics card: Vulkan, and glslc to compile the
+# shaders into the program
+find_package(Vulkan REQUIRED)
+find_program(VB_GLSLC glslc REQUIRED)
+set(VB_SHADER_OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/shaders)
+foreach(board ip22 ip19)
+  set(VB_SHADER_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/machine/${board}/gpu)
+  file(MAKE_DIRECTORY ${VB_SHADER_OUTPUT}/${board})
+  foreach(shader small large draw)
+    add_custom_command(OUTPUT ${VB_SHADER_OUTPUT}/${board}/${shader}.spv.inc
+      COMMAND ${VB_GLSLC} -O --target-env=vulkan1.2 -mfmt=c -I${VB_SHADER_SOURCES}
+              ${VB_SHADER_SOURCES}/${shader}.comp -o ${VB_SHADER_OUTPUT}/${board}/${shader}.spv.inc
+      DEPENDS ${VB_SHADER_SOURCES}/${shader}.comp ${VB_SHADER_SOURCES}/common.glsl ${VB_SHADER_SOURCES}/layout.h
+      COMMENT "Compiling shader ${board}/${shader}.comp"
+      VERBATIM)
+    target_sources(vb_emu PRIVATE ${VB_SHADER_OUTPUT}/${board}/${shader}.spv.inc)
+  endforeach()
+endforeach()
+target_include_directories(vb_emu PRIVATE ${VB_SHADER_OUTPUT})
+target_sources(vb_emu PRIVATE src/core/vulkan_card.cpp)
+target_link_libraries(vb_emu PUBLIC Vulkan::Vulkan)
 
 # The FPU relies on the host rounding mode and exception flags.
 if(MSVC)

@@ -174,6 +174,7 @@ Machine::Machine(const Config& config)
     }
     if (builtin) use_builtin_prom();
     reset();
+    ready_ = true;
     for (auto& p : cpus_) p->cpu.set_jit(config_.jit);
 }
 
@@ -209,8 +210,11 @@ void Machine::reset() {
     venice_.emplace(scheduler_, hz_, bus_, map_ram_, [this](u32 vector) { send_interrupt(vector); });
     keyboard_.emplace(scheduler_, hz_, [this](u8 b) { return to_input_port(kKeyboardChannel, b); },
                       [this](u8 b) { return to_input_port(kMouseChannel, b); });
-    if (std::string error; config_.graphics && config_.graphics_gpu && !venice_->use_gpu(error))
-        VB_LOG(Warn, "venice", "drawing on the processor: %s", error.c_str());
+    if (std::string error; config_.graphics && config_.graphics_gpu && !venice_->use_gpu(error)) {
+        const std::string text = "the RealityEngine2 needs a graphics card with Vulkan 1.2 (" + error + ")";
+        if (!ready_) throw std::runtime_error(text);
+        VB_LOG(Error, "venice", "%s: drawing on the processor from here on", text.c_str());  // (at a restart: IRIX goes on)
+    }
     audio_.emplace(scheduler_, hz_, bus_);
     set_audio(audio_sink_, audio_source_);
     buttons_ = 0;

@@ -101,11 +101,6 @@ QWidget* SettingsDialog::machine_page() {
     processors_->setToolTip("Each busy one takes a core of this computer. A single program is\nno faster with several; several programs at once are.");
     form->addRow("Memory", memory_ = new QComboBox);
     form->addRow("Graphics", graphics_ = new QComboBox);
-    graphics_gpu_ = new QCheckBox("Draw 3D graphics on this computer's graphics card");
-    graphics_gpu_->setToolTip("With Vulkan. A colour may differ by a step here and there from what\n"
-                              "the processor draws. Without a suitable card the processor draws as before.");
-    connect(graphics_gpu_, &QCheckBox::clicked, this, [this](bool on) { edit_.graphics_gpu = on; });
-    form->addRow(QString(), graphics_gpu_);
     console_ = new QComboBox;
     console_->addItem("Screen and keyboard", "");
     console_->addItem("Serial port 1", "serial");
@@ -174,8 +169,6 @@ void SettingsDialog::fill_machine() {
     graphics_->clear();
     for (const char* id : platform.graphics) graphics_->addItem(find_graphics_model(id)->label, QString(id));
     select(graphics_, str(edit_.graphics_board));
-    graphics_gpu_->setVisible(is_impact(edit_.graphics_board) || platform.id == std::string("onyx"));
-    graphics_gpu_->setChecked(edit_.graphics_gpu);
     show_prom();
 }
 

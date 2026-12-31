@@ -3,7 +3,6 @@
 
 #include "machine/ip19/venice_gl.h"
 
-#ifdef VB_HAVE_VULKAN
 #include <algorithm>
 #include <cstring>
 
@@ -322,30 +321,3 @@ void VeniceGpu::windows_changing(unsigned chunk) {
 }
 
 }  // namespace vb::ip19
-
-#else
-
-namespace vb::ip19 {
-
-struct VeniceGpu::Card {};
-VeniceGpu::VeniceGpu(VenicePlanes& planes) : planes_(planes) {}
-VeniceGpu::~VeniceGpu() = default;
-std::unique_ptr<VeniceGpu> VeniceGpu::create(VenicePlanes&, std::string& error) {
-    error = "this program was built without Vulkan";
-    return nullptr;
-}
-u64 VeniceGpu::begin(unsigned) { return 0; }
-u32 VeniceGpu::add_state(const gpu::State&) { return 0; }
-bool VeniceGpu::textures(std::span<const std::shared_ptr<const VeniceTexels>>, u32*) { return false; }
-float* VeniceGpu::span(unsigned, int&) { return nullptr; }
-void VeniceGpu::add(const gpu::Item&, u32, double) {}
-void VeniceGpu::flush() {}
-void VeniceGpu::fetch(unsigned, unsigned) {}
-void VeniceGpu::fetch(const std::vector<std::pair<unsigned, unsigned>>&) {}
-void VeniceGpu::sample_room(unsigned) {}
-void VeniceGpu::windows_changing(unsigned) {}
-void VeniceGpu::restart() {}
-
-}  // namespace vb::ip19
-
-#endif

@@ -62,7 +62,7 @@ struct Config {
     std::vector<std::string> cdroms;
     bool graphics = false;      // a RealityEngine2 on the IO4
     bool rm5 = false;           // its raster boards: RM5 with 16 MB of texture memory; or RM4, 4 MB
-    bool graphics_gpu = false;  // drawn by the host's graphics card, where there is one that can
+    bool graphics_gpu = false;  // drawn by the host's graphics card, without which it does not start; or here (tests)
     std::vector<u8> board_rom;  // its ROM; empty: a plain one
     net::NetBackend* network = nullptr;  // null: no cable
     std::array<u8, 6> mac = {0x08, 0x00, 0x69, 0x06, 0x19, 0x01};
@@ -289,6 +289,7 @@ private:
     std::array<u64, kMaxProcessors> seen_instructions_{}, seen_idle_{};
     u64 pace_instructions_ = 0, pace_idle_ = 0;
     Region local_, small_, large_, hidden_;
+    bool ready_ = false;  // the constructor is done
 
     // CPU board
     u64 rtc_start_ = 0;  // the bus clock counter starts at a reset; the PROM checks that

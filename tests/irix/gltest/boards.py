@@ -36,7 +36,6 @@ for name, disk, machine, board, more in (
         ('indy-xl8', '65', 'indy', 'xl8', r4), ('indy-xl24', '65', 'indy', 'xl24', r4), ('indy-xz', '65-xz', 'indy', 'xz', r4),
         ('indigo2-xl24', '65', 'indigo2', 'xl24', r4), ('indigo2-xz', '65-extreme', 'indigo2', 'xz', r4), ('indigo2-elan', '65-extreme', 'indigo2', 'elan', r4), ('indigo2-extreme', '65-extreme', 'indigo2', 'extreme', r4),
         ('solid', '65-r10000', 'indigo2-r10000', 'solid-impact', r10), ('high', '65-r10000', 'indigo2-r10000', 'high-impact', r10), ('high-aa', '65-r10000', 'indigo2-r10000', 'high-impact-aa', r10),
-        ('max-cpu', '65-r10000', 'indigo2-r10000', 'max-impact,cpu', r10),
         ('max', '65-r10000', 'indigo2-r10000', 'max-impact', r10), ('max-r4400', '65-impact', 'indigo2-impact', 'max-impact', []),
         ('53-indy-xl8', '53', 'indy', 'xl8', r4), ('53-indy-xl24', '53-max', 'indy', 'xl24', r4), ('53-indy-xz', '53-xz', 'indy', 'xz', r4), ('53-indy-xl24-plain', '53', 'indy', 'xl24', r4),
         ('53-max', '53-impact', 'indigo2-impact', 'max-impact', [])):

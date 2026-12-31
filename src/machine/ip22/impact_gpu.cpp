@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "machine/ip22/impact_gpu.h"
 
-#ifdef VB_HAVE_VULKAN
 #include <cstring>
 
 #include "core/vulkan_card.h"
@@ -260,28 +259,3 @@ void ImpactGpu::cleared() {
 }
 
 }  // namespace vb::ip22
-
-#else
-
-namespace vb::ip22 {
-
-struct ImpactGpu::Card {};
-ImpactGpu::ImpactGpu(const Memory& memory) : memory_(memory) {}
-ImpactGpu::~ImpactGpu() = default;
-std::unique_ptr<ImpactGpu> ImpactGpu::create(const Memory&, std::string& error) {
-    error = "this program was built without Vulkan";
-    return nullptr;
-}
-u64 ImpactGpu::begin(const Target&) { return 0; }
-u32 ImpactGpu::add_state(const gpu::State&) { return 0; }
-void ImpactGpu::add(const gpu::Item&, bool, bool, double) {}
-void ImpactGpu::flush() {}
-void ImpactGpu::fetch_pages(unsigned) {}
-void ImpactGpu::fetch_zst(unsigned) {}
-void ImpactGpu::copy_back(const std::vector<unsigned>&, const std::vector<unsigned>&) {}
-void ImpactGpu::restart() {}
-void ImpactGpu::cleared() {}
-
-}  // namespace vb::ip22
-
-#endif

@@ -149,7 +149,7 @@ Indy::Indy(const IndyConfig& config)
             auto impact = std::make_unique<Impact>(scheduler_, config.cpu_hz, model);
             impact->set_bus(&bus_);  // its DMA engine is a GIO bus master
             if (std::string error; config.graphics_gpu && !impact->use_gpu(error))
-                VB_LOG(Warn, "impact", "drawing on the processor: %s", error.c_str());
+                throw std::runtime_error("the IMPACT boards need a graphics card with Vulkan 1.2 (" + error + ")");
             gfx_ = std::move(impact);
         }
         bus_.map_device(kGioGfx, kGioGfxSize, &gfx_->slot_device());
