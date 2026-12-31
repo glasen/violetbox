@@ -1,12 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "layout.h"
+#include "tiles.glsl"
 
-layout(push_constant) uniform Push { Batch batch; };
-layout(std430, binding = 0) readonly buffer Items { Item item[]; };
-layout(std430, binding = 1) readonly buffer States { State st[]; };
-layout(std430, binding = 2) buffer Bins { uint bins[]; };
-// Words of items with large ones among them, then a bit for each large item.
-layout(std430, binding = 7) readonly buffer Large { uint large_word[kItemWords]; uint large[kItemWords]; };
+ivec4 box(uint i) { return ivec4(item[i].xa, item[i].ya, item[i].xb, item[i].yb) + ivec2(item[i].ox, item[i].oy).xyxy; }
 
 // Whether item i may touch the tile whose first framebuffer pixel is (fx, fy).
 bool touches(uint i, int fx, int fy) {
@@ -27,9 +23,4 @@ bool touches(uint i, int fx, int fy) {
         return abs(d.x * r.y - d.y * r.x) <= length(d) * (reach + 8);
     }
     return true;
-}
-
-void put_in_bin(uint tile, uint word, uint bits) {
-    atomicOr(bins[tile * kBinWords], 1u << word);
-    atomicOr(bins[tile * kBinWords + 1 + word], bits);
 }

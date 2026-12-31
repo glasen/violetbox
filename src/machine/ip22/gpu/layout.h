@@ -4,20 +4,19 @@
 #ifndef VB_IMPACT_GPU_LAYOUT_H
 #define VB_IMPACT_GPU_LAYOUT_H
 #ifdef __cplusplus
-#include "core/types.h"
+#include "graphics/gpu/tiles.h"
 namespace vb::ip22::gpu {
-using uint = u32;
+using namespace vb::gpu;
+#else
+#include "tiles.h"
 #endif
 
-const uint kItems = 1024u, kStates = 64u;  // to a batch, at most
-const uint kItemWords = kItems / 32u;
-const uint kBinWords = kItemWords + 1u;    // a tile's items: which words are not 0, then a bit an item
+const uint kStates = 64u;  // to a batch, at most
 
 // What a batch draws into.
 struct Batch {
-    int tx0, ty0, ntx, nty;  // its tiles of 8 x 8 framebuffer pixels
-    uint items, big_words;   // items, and words of them with large ones
-    uint page, tiles, two;   // the buffer's first page, its pages to a row, two raster engines
+    Tiles at;               // (in framebuffer pixels)
+    uint page, tiles, two;  // the buffer's first page, its pages to a row, two raster engines
 };
 
 // Flags of a State.

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// IMPACT's GL drawing on the host's graphics card (Vulkan compute, the
-// shaders in gpu/). Drawing is collected in batches; the card draws a batch
-// tile by tile, a tile's items in their order, so the picture is the one
-// impact_gl.cpp draws but for a rounding here and there.
+// IMPACT's GL drawing on the host's graphics card (graphics/tile_batch.h, with
+// the board's shaders in gpu/). The picture is the one impact_gl.cpp draws but
+// for a rounding here and there.
 //
 // Pixel memory, depth and stencil, clip IDs and texture memory exist twice,
 // in the host's memory and on the card. For every page of them it is
@@ -25,11 +24,12 @@
 #include <vector>
 
 #include "core/types.h"
+#include "graphics/tile_batch.h"
 #include "machine/ip22/gpu/layout.h"
 
 namespace vb::ip22 {
 
-class ImpactGpu {
+class ImpactGpu : public TileBatch {
 public:
     // The board's memory: by raster engine, a flag for each row of a page of
     // pixels, set as fetched pages change them; depth and stencil; clip IDs.
@@ -48,11 +48,6 @@ public:
     // worth of them comes back for every frame shown.
     u64* pixels(unsigned engine) const { return pixels_ + std::size_t{engine} * kPages * kPageWords; }
 
-    const std::string& device() const { return device_; }
-    // The card gave up: what it had not handed back is lost, and it must not
-    // be used any more.
-    bool failed() const { return failed_; }
-
     // ---- drawing ----
     struct Target {
         unsigned page = 0, tiles = 1;
@@ -62,7 +57,7 @@ public:
     // Makes room for an item in this buffer; the batch it will be in.
     u64 begin(const Target& t);
     // A state for the batch's items (after begin(), which keeps room for one).
-    u32 add_state(const gpu::State& s);
+    u32 add_state(const gpu::State& s) { return put_state(s); }
     // An item, its box within the framebuffer and not empty; `zst`: it may
     // use depth or stencil, `pixels`: the buffer; `work`: pixels, roughly.
     void add(const gpu::Item& item, bool pixels, bool zst, double work);
@@ -71,16 +66,16 @@ public:
 
     // ---- memory ----
     void host_page(unsigned page, bool write) {
-        if (pages_[page] == Copy::Card) fetch_pages(page);
-        if (write) pages_[page] = Copy::Host;
+        if (pages_.on_card(page)) copy_back(pages_.around(page, 64), {});
+        if (write) pages_.host_wrote(page);
     }
     void host_zst(int fy, bool write) {
         const unsigned c = static_cast<unsigned>(fy) / kZstRows;
-        if (zst_[c] == Copy::Card) fetch_zst(c);
-        if (write) zst_[c] = Copy::Host;
+        if (zst_.on_card(c)) copy_back({}, zst_.around(c, 8));
+        if (write) zst_.host_wrote(c);
     }
-    bool page_on_card(unsigned page) const { return pages_[page] == Copy::Card; }
-    bool zst_on_card(int fy) const { return zst_[static_cast<unsigned>(fy) / kZstRows] == Copy::Card; }
+    bool page_on_card(unsigned page) const { return pages_.on_card(page); }
+    bool zst_on_card(int fy) const { return zst_.on_card(static_cast<unsigned>(fy) / kZstRows); }
     void fetch(const std::vector<unsigned>& pages) { copy_back(pages, {}); }
     void cid_changed(int fy) { cid_dirty_[static_cast<unsigned>(fy) / kZstRows] = true; }
     void tram_changed(const u8* tram, unsigned page) { tram_ = tram, tram_dirty_[page] = true; }  // of kTramPage bytes
@@ -93,33 +88,20 @@ public:
 
 private:
     struct Card;  // the Vulkan side
-    enum class Copy : u8 { Same, Host, Card };  // which is newer
 
-    ImpactGpu(const Memory& memory);
-    void fetch_pages(unsigned page);
-    void fetch_zst(unsigned chunk);
+    explicit ImpactGpu(const Memory& memory);
+    Card& card();
     void copy_back(const std::vector<unsigned>& pages, const std::vector<unsigned>& chunks);
     void restart();
 
     Memory memory_;
     u64* pixels_ = nullptr;
     const u8* tram_ = nullptr;
-    std::unique_ptr<Card> card_;
-    std::string device_;
-    bool failed_ = false;
-    std::array<Copy, kPages> pages_{};
-    std::array<Copy, kFbSize / kZstRows> zst_{};
+    CopyMap<kPages> pages_;
+    CopyMap<kFbSize / kZstRows> zst_;
     std::array<bool, kFbSize / kZstRows> cid_dirty_{};
     std::array<bool, kTramPages> tram_dirty_{};
-    // The batch being collected: its framebuffer box, and what the host has
-    // newer of what it draws into.
-    Target target_;
-    u64 serial_ = 1;
-    u32 count_ = 0, states_ = 0;
-    int x0_ = 0, x1_ = 0, y0_ = 0, y1_ = 0;
-    double work_ = 0;
-    std::array<u32, 2 * gpu::kItemWords> large_{};
-    std::vector<unsigned> pages_up_, zst_up_;
+    Target target_;  // of the batch being collected
 };
 
 }  // namespace vb::ip22

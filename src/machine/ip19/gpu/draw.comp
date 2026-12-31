@@ -434,8 +434,8 @@ void draw_item(ivec2 p) {
 }
 
 void main() {
-    ivec2 g = ivec2(gl_WorkGroupID.xy), p = (ivec2(batch.tx0, batch.ty0) + g) * 8 + ivec2(gl_LocalInvocationID.xy);
-    uint bin = uint(g.y * batch.ntx + g.x) * kBinWords, words = bins[bin];
+    ivec2 g = ivec2(gl_WorkGroupID.xy), p = (ivec2(batch.at.tx0, batch.at.ty0) + g) * 8 + ivec2(gl_LocalInvocationID.xy);
+    uint bin = uint(g.y * batch.at.ntx + g.x) * kBinWords, words = bins[bin];
     if (words == 0) return;
     const uint kPlane = kWidth * kHeight;
     uint at = uint(p.y) * kWidth + uint(p.x);

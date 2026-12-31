@@ -5,14 +5,14 @@
 #ifndef VB_VENICE_GPU_LAYOUT_H
 #define VB_VENICE_GPU_LAYOUT_H
 #ifdef __cplusplus
-#include "core/types.h"
+#include "graphics/gpu/tiles.h"
 namespace vb::ip19::gpu {
-using uint = u32;
+using namespace vb::gpu;
+#else
+#include "tiles.h"
 #endif
 
-const uint kItems = 1024u, kStates = 128u;  // to a batch, at most
-const uint kItemWords = kItems / 32u;
-const uint kBinWords = kItemWords + 1u;    // a tile's items: which words are not 0, then a bit an item
+const uint kStates = 128u;  // to a batch, at most
 const uint kWidth = 1280u, kHeight = 1024u;
 const uint kLevels = 14u;
 const uint kImages = kLevels + 2u;         // a texture's levels, then its detail image and its colour table
@@ -22,8 +22,7 @@ const uint kSampleWords = 3u;              // a sample: colour, depth, stencil
 const uint kSpanWords = 6u;                // a pixel of a span: colour, depth, distance
 
 struct Batch {
-    int tx0, ty0, ntx, nty;  // its tiles of 8 x 8 pixels
-    uint items, big_words;   // items, and words of them with large ones
+    Tiles at;
     uint sample_room;        // samples that a pixel has room for
     uint colours;            // colour buffers in use, from the first: 2, or 4 with those of the right eye
     uint raws;               // raw triangles

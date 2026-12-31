@@ -8,10 +8,10 @@
 #extension GL_GOOGLE_include_directive : require
 #include "common.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
-layout(std430, binding = 3) buffer Pixels { uvec2 pixmem[]; };  // both raster engines, one after the other
-layout(std430, binding = 4) buffer Zst { uint zstmem[]; };
-layout(std430, binding = 5) readonly buffer ClipIds { uint cid[]; };
-layout(std430, binding = 6) readonly buffer Tram { uint tram[]; };
+layout(std430, binding = 4) buffer Pixels { uvec2 pixmem[]; };  // both raster engines, one after the other
+layout(std430, binding = 5) buffer Zst { uint zstmem[]; };
+layout(std430, binding = 6) readonly buffer ClipIds { uint cid[]; };
+layout(std430, binding = 7) readonly buffer Tram { uint tram[]; };
 
 const uint kPageWords = 3072u, kEngineWords = 1024u * kPageWords;
 
@@ -489,8 +489,8 @@ void draw_item(ivec2 f, inout uvec2 word, inout uint zst) {
 }
 
 void main() {
-    ivec2 g = ivec2(gl_WorkGroupID.xy), f = (ivec2(batch.tx0, batch.ty0) + g) * 8 + ivec2(gl_LocalInvocationID.xy);
-    uint bin = uint(g.y * batch.ntx + g.x) * kBinWords, words = bins[bin];
+    ivec2 g = ivec2(gl_WorkGroupID.xy), f = (ivec2(batch.at.tx0, batch.at.ty0) + g) * 8 + ivec2(gl_LocalInvocationID.xy);
+    uint bin = uint(g.y * batch.at.ntx + g.x) * kBinWords, words = bins[bin];
     if (words == 0 || f.x >= 2048 || f.y >= 2048) return;
     // The pixel's place in memory (Impact::word_at()).
     uint row = batch.two != 0 ? uint(f.y) >> 1 : uint(f.y), engine = batch.two != 0 ? uint(f.y) & 1 : 0;

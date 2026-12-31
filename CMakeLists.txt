@@ -140,25 +140,29 @@ endif()
 find_package(Vulkan REQUIRED)
 find_program(VB_GLSLC glslc REQUIRED)
 set(VB_SHADER_OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/shaders)
+set(VB_TILE_SHADERS ${CMAKE_CURRENT_SOURCE_DIR}/src/graphics/gpu)
 foreach(board ip22 ip19)
   set(VB_SHADER_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/machine/${board}/gpu)
   file(MAKE_DIRECTORY ${VB_SHADER_OUTPUT}/${board})
-  set(VB_SHADERS small large draw)
+  # Sorting into tiles is the same for all boards; the rest is in the board's folder.
+  set(VB_SHADERS ${VB_TILE_SHADERS}/small.comp ${VB_TILE_SHADERS}/large.comp ${VB_SHADER_SOURCES}/draw.comp)
   if(board STREQUAL ip19)
-    list(APPEND VB_SHADERS geometry)
+    list(APPEND VB_SHADERS ${VB_SHADER_SOURCES}/geometry.comp)
   endif()
-  foreach(shader ${VB_SHADERS})
+  foreach(source ${VB_SHADERS})
+    get_filename_component(shader ${source} NAME_WE)
     add_custom_command(OUTPUT ${VB_SHADER_OUTPUT}/${board}/${shader}.spv.inc
-      COMMAND ${VB_GLSLC} -O --target-env=vulkan1.2 -mfmt=c -I${VB_SHADER_SOURCES}
-              ${VB_SHADER_SOURCES}/${shader}.comp -o ${VB_SHADER_OUTPUT}/${board}/${shader}.spv.inc
-      DEPENDS ${VB_SHADER_SOURCES}/${shader}.comp ${VB_SHADER_SOURCES}/common.glsl ${VB_SHADER_SOURCES}/layout.h
+      COMMAND ${VB_GLSLC} -O --target-env=vulkan1.2 -mfmt=c -I${VB_SHADER_SOURCES} -I${VB_TILE_SHADERS}
+              ${source} -o ${VB_SHADER_OUTPUT}/${board}/${shader}.spv.inc
+      DEPENDS ${source} ${VB_SHADER_SOURCES}/common.glsl ${VB_SHADER_SOURCES}/layout.h
+              ${VB_TILE_SHADERS}/tiles.glsl ${VB_TILE_SHADERS}/tiles.h
       COMMENT "Compiling shader ${board}/${shader}.comp"
       VERBATIM)
     target_sources(vb_emu PRIVATE ${VB_SHADER_OUTPUT}/${board}/${shader}.spv.inc)
   endforeach()
 endforeach()
 target_include_directories(vb_emu PRIVATE ${VB_SHADER_OUTPUT})
-target_sources(vb_emu PRIVATE src/core/vulkan_card.cpp)
+target_sources(vb_emu PRIVATE src/core/vulkan_card.cpp src/graphics/tile_batch.cpp)
 target_link_libraries(vb_emu PUBLIC Vulkan::Vulkan)
 
 # The FPU relies on the host rounding mode and exception flags.
