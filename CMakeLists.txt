@@ -159,7 +159,7 @@ foreach(board ip22 ip19)
   endforeach()
 endforeach()
 target_include_directories(vb_emu PRIVATE ${VB_SHADER_OUTPUT})
-target_sources(vb_emu PRIVATE src/core/vulkan_card.cpp src/graphics/tile_batch.cpp)
+target_sources(vb_emu PRIVATE src/core/vulkan_card.cpp src/graphics/tile_batch.cpp src/graphics/lighting.cpp)
 target_link_libraries(vb_emu PUBLIC Vulkan::Vulkan)
 
 # The FPU relies on the host rounding mode and exception flags.

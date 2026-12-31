@@ -2022,14 +2022,14 @@ std::array<float, 4> lit_colour(const ImpactGe::State& s, const Vec3& p, Vec3 n)
         float att = 1;
         if (l.position[3] != 0) {
             for (unsigned k = 0; k < 3; ++k) to[k] = l.position[k] / l.position[3] - p[k];
-            const float dist = std::sqrt(dot(to, to)), den = l.atten[0] + l.atten[1] * dist + l.atten[2] * dist * dist;
+            const float dist = std::sqrt(dot(to, to)), den = l.attenuation[0] + l.attenuation[1] * dist + l.attenuation[2] * dist * dist;
             att = den > 0 ? 1 / den : 1;
         }
         to = unit_length(to);
         const Vec3 eye = s.local_viewer ? unit_length({-p[0], -p[1], -p[2]}) : Vec3{0, 0, 1};
         const Vec3 half = unit_length({to[0] + eye[0], to[1] + eye[1], to[2] + eye[2]});
         const float nl = dot(n, to), nh = dot(n, half);
-        const float shine = nl > 0 && nh > 0 ? (m.shininess > 0 ? std::pow(nh, m.shininess) : 1.0f) : 0.0f;
+        const float shine = nl > 0 && (nh > 0 || m.shininess == 0) ? std::pow(std::max(nh, 0.0f), m.shininess) : 0.0f;
         for (unsigned k = 0; k < 3; ++k) {
             float t = m.ambient[k] * l.ambient[k];
             if (nl > 0) t += nl * m.diffuse[k] * l.diffuse[k];
@@ -2072,17 +2072,12 @@ TEST(impact_ge_lighting_follows_every_change) {
             case 5: m.shininess = unit() < 0.2f ? 0.0f : unit() * 128; break;
             case 6: s.local_viewer = unit() < 0.5f, s.normalize = unit() < 0.7f; break;
             case 7: m.specular = {unit(), unit(), unit(), 1}, m.diffuse = {unit(), unit(), unit(), unit()}; break;
-            case 8: s.lmodel_ambient = {unit() * 0.3f, unit() * 0.3f, unit() * 0.3f, 1}, l.atten = {0.5f + unit(), unit(), unit()}; break;
-            case 9: s.mv.m[0].m[unit() < 0.5f ? 0 : 6] = 0.3f + unit() * 0.6f; break;
+            case 8: s.lmodel_ambient = {unit() * 0.3f, unit() * 0.3f, unit() * 0.3f, 1}, l.attenuation = {0.5f + unit(), unit(), unit()}; break;
+            case 9: s.mv.m[0][unit() < 0.5f ? 0 : 6] = 0.3f + unit() * 0.6f; break;
             default:
-                if (unit() < 0.7f) {
-                    s.mv.m[0] = ImpactGe::Mat4{};
-                    for (unsigned d = 0; d < 4; ++d) s.mv.m[0].m[5 * d] = 1;
-                }
+                if (unit() < 0.7f) s.mv.m[0] = gl::kIdentity;
         }
-        ImpactGe::Mat4 id;
-        for (unsigned d = 0; d < 4; ++d) id.m[5 * d] = 1;
-        const bool no_modelview = s.mv.m[0].m == id.m;
+        const bool no_modelview = s.mv.m[0] == gl::kIdentity;
         TriangleList out2;
         std::unique_ptr<ImpactGe> fresh = std::make_unique<ImpactGe>(out2);
         fresh->state() = s;
@@ -2166,7 +2161,7 @@ TEST(impact_ge_reads_the_buffer_named) {
 TEST(impact_ge_power_is_exact) {
     unsigned differ = 0, zero = 0, tiny = 0;
     auto check = [&](float x, float y) {
-        const float p = ImpactGe::power(x, y), q = std::pow(x, y);
+        const float p = gl::power(x, y), q = std::pow(x, y);
         differ += p != q, zero += q == 0, tiny += q > 0 && q < 1e-37f;
     };
     for (int e = 0; e < 40; ++e)
@@ -2178,7 +2173,7 @@ TEST(impact_ge_power_is_exact) {
     CHECK_EQ(differ, 0u);
     CHECK(zero > 100000);
     CHECK(tiny > 10000);
-    CHECK_EQ(ImpactGe::power(1.0f, 128.0f), 1.0f);
+    CHECK_EQ(gl::power(1.0f, 128.0f), 1.0f);
 }
 
 // The geometry engines on a thread of their own give the processor every

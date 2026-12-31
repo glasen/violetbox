@@ -149,7 +149,7 @@ VeniceGl::Vec VeniceGl::before_filter(Vec c) const {
 }
 
 VeniceGl::Vec VeniceGl::after_filter(Vec c) const {
-    if (const Matrix& m = matrices_[3].back(); m != kIdentity || transfer_.matrix_scale != Vec{1, 1, 1, 1} || transfer_.matrix_bias != Vec{}) {
+    if (const Matrix& m = matrices_[3].back(); m != gl::kIdentity || transfer_.matrix_scale != Vec{1, 1, 1, 1} || transfer_.matrix_bias != Vec{}) {
         const Vec v = c;
         for (unsigned i = 0; i < 4; ++i)
             c[i] = (v[0] * m[i] + v[1] * m[4 + i] + v[2] * m[8 + i] + v[3] * m[12 + i]) * transfer_.matrix_scale[i] + transfer_.matrix_bias[i];

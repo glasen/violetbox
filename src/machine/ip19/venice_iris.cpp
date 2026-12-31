@@ -12,6 +12,8 @@
 
 namespace vb::ip19 {
 
+using namespace gl;
+
 namespace {
 
 float real(u32 v) { return std::bit_cast<float>(v); }
@@ -71,7 +73,7 @@ void VeniceGl::iris_color(const Vec& c) {
     s_.color = c;
     if (!s_.lighting || iris_.color_sets < 1 || iris_.color_sets > 5) return;
     constexpr std::array<u32, 6> kModes{0, 0x1600, 0x1200, 0x1201, 0x1202, 0x1602};
-    material_parameter(std::array<u32, 6>{iris_.back_bound ? kFront : 0x408, kModes[iris_.color_sets], bits(c[0]), bits(c[1]), bits(c[2]), bits(c[3])}, false);
+    set_material(s_.materials, iris_.back_bound ? kFront : 0x408, kModes[iris_.color_sets], c);
 }
 
 // In the plain mode a vertex is lit if a normal came after the last colour.
@@ -86,17 +88,12 @@ void VeniceGl::cue(Vertex& v) const {
     v.back = v.color;
 }
 
-// Indexed colours have a lighting of their own: from an ambient to a diffuse and a specular index.
-float VeniceGl::light_index(const Vec& eye, const std::array<float, 3>& normal, unsigned side) const {
-    Material m;
-    m.ambient = m.emission = {0, 0, 0, 0};
-    m.diffuse = {1, 0, 0, 0};
-    m.specular = {0, 1, 0, 0};
-    m.shininess = s_.materials[side].shininess;
-    const Vec c = light(eye, normal, m);
-    const auto& index = iris_.indices[side];
-    const float shine = std::min(c[1], 1.0f);
-    return std::min(index[0] + std::min(c[0], 1.0f) * (1 - shine) * index[1] + shine * index[2], index[0] + std::max(index[1], index[2]));
+// Indexed colours have a lighting of their own: from an ambient to a diffuse and a specular index (these two as differences).
+float VeniceGl::light_index(const Vec& eye, const Vec3& normal, unsigned side) {
+    const Material& m = s_.materials[side];
+    const Brightness is = brightness(lighting(), m.shininess, {eye[0], eye[1], eye[2]}, normal);
+    const float shine = std::min(is.specular, 1.0f);
+    return m.indexes[0] + std::min(std::min(is.diffuse, 1.0f) * (1 - shine) * m.indexes[1] + shine * m.indexes[2], std::max(m.indexes[1], m.indexes[2]));
 }
 
 // A polygon that may have dents: cuts off one corner after the other that no other vertex lies in.
@@ -172,13 +169,13 @@ void VeniceGl::iris_clear(std::span<const u32> w) {
 void VeniceGl::iris_light(std::span<const u32> w) {
     Light& l = s_.lights[w[0] & 7];
     const auto at = [&](unsigned i) { return real(w[i]); };
-    l.on = true;
+    s_.lights_on |= 1u << (w[0] & 7);
     l.ambient = {at(1), at(2), at(3), 1};
     l.diffuse = l.specular = {at(4), at(5), at(6), 1};
     l.position = times(matrices_[1].back(), {at(7), at(8), at(9), at(10)});
     l.exponent = at(11);
     l.cutoff = at(12);
-    l.direction = times(matrices_[1].back(), {at(13), at(14), at(15), 0});
+    set_light(l, 0x1204, {at(13), at(14), at(15), 0}, matrices_[1].back());
 }
 
 void VeniceGl::iris_material(std::span<const u32> w, bool back) {
@@ -189,12 +186,11 @@ void VeniceGl::iris_material(std::span<const u32> w, bool back) {
     m.diffuse = {at(6), at(7), at(8), at(9)};
     m.specular = {at(10), at(11), at(12), at(13)};
     m.shininess = at(14);
-    const std::array<float, 3> index{at(15), at(16), at(17)};
+    m.indexes = {at(15), at(16), at(17)};
     if (back) iris_.back_bound = true;
     for (unsigned side = 0; side < 2; ++side) {
         if (back ? side == 0 : side == 1 && iris_.back_bound) continue;  // without one of their own, backs have the front's
         s_.materials[side] = m;
-        iris_.indices[side] = index;
     }
 }
 
@@ -408,7 +404,7 @@ bool VeniceGl::iris_command(u32 cmd, std::span<const u32> w) {
         case 0x13F: s_.lighting = r(0) != 0; break;
         case 0x17F: break;
         case 0x12A: iris_light(w); break;
-        case 0x1BF: s_.lights[w[0] & 7].on = false; break;
+        case 0x1BF: s_.lights_on &= ~(1u << (w[0] & 7)); break;
         case 0x02B: case 0x06B: iris_material(w, cmd == 0x06B); break;
         case 0x161:
             s_.scene_ambient = {r(0), r(1), r(2), 1};
@@ -450,10 +446,7 @@ bool VeniceGl::iris_command(u32 cmd, std::span<const u32> w) {
             const Vec p{r(2), r(3), r(4), r(5)};
             g.mode = w[1] == 2 ? 0x2400 : w[1] == 3 ? 0x2401 : 0x2402;
             if (w[1] == 3) g.object = p;
-            if (w[1] == 2) {
-                const Matrix m = inverse(matrices_[1].back());
-                for (unsigned c = 0; c < 4; ++c) g.eye[c] = p[0] * m[c * 4] + p[1] * m[c * 4 + 1] + p[2] * m[c * 4 + 2] + p[3] * m[c * 4 + 3];
-            }
+            if (w[1] == 2) g.eye = plane_to_eye(p, matrices_[1].back());
             break;
         }
 

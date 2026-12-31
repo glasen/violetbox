@@ -130,31 +130,6 @@ bool VeniceGl::card_add(gpu::Item& item, int x1, int y1, int x2, int y2, u32 pla
     return true;
 }
 
-// Of the light, what is the same for all corners until something about it changes.
-void VeniceGl::describe_lighting() {
-    lighting_stale_ = false;
-    lighting_batch_ = 0;
-    gpu::Lighting& to = lighting_;
-    const auto put = [](const auto& from, float* at) { std::copy_n(from.begin(), 3, at); };
-    std::copy(normal_matrix_.begin(), normal_matrix_.end(), to.normal);
-    to.flags = (s_.normalize ? gpu::kNormalize : 0) | (s_.two_sided ? gpu::kTwoSided : 0) | (s_.local_viewer ? gpu::kLocalViewer : 0);
-    put(s_.scene_ambient, to.scene);
-    for (u32 i = 0; i < 2; ++i) {
-        const Material& m = s_.materials[i];
-        gpu::Side& side = to.side[i];
-        put(m.ambient, side.ambient), put(m.specular, side.specular), put(m.emission, side.emission);
-        std::copy(m.diffuse.begin(), m.diffuse.end(), side.diffuse);
-        side.shininess = m.shininess;
-        const bool tracks = s_.color_material && (s_.color_material_face == 0x408 || s_.color_material_face == 0x404 + i);
-        side.from_colour = tracks ? colour_material_parts(s_.color_material_mode) : 0;
-    }
-    to.lamps = lamp_count_;
-    for (unsigned i = 0; i < lamp_count_; ++i) {
-        const Light& l = *lamps_[i].light;
-        to.lamp[i] = describe_lamp({l.ambient, l.diffuse, l.specular, l.position, l.direction, l.attenuation, l.cutoff, l.exponent});
-    }
-}
-
 u32 VeniceGl::card_corner(VeniceGpu& gpu, const Vertex& v) {
     if (v.corner_batch == card_batch_) return v.corner;
     gpu::Corner c;
@@ -165,10 +140,8 @@ u32 VeniceGl::card_corner(VeniceGpu& gpu, const Vertex& v) {
     std::copy_n(v.back.begin(), 3, c.normal);
     c.lighting = gpu::kUnlit, c.fog = 1;
     if (lit()) {
-        if (lights_stale_) prepare_lights();
-        if (normal_stale_) eye_normal();
-        if (lighting_stale_) describe_lighting();
-        if (lighting_batch_ != card_batch_) lighting_batch_ = card_batch_, lighting_index_ = gpu.add_lighting(lighting_);
+        const gpu::Lighting& light = lighting();
+        if (lighting_batch_ != card_batch_) lighting_batch_ = card_batch_, lighting_index_ = gpu.add_lighting(light);
         c.lighting = lighting_index_;
     }
     v.corner_batch = card_batch_;

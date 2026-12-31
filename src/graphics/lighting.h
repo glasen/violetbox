@@ -1,50 +1,49 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// OpenGL's lights and materials as the graphics card is told about them (gpu/corners.h), for any board.
+// OpenGL's lights and materials, for any board: what programs set, what the graphics card is told
+// of it (gpu/corners.h), and the light on vertices that the card does not get, as in gpu/corners.glsl.
 #pragma once
 
-#include <algorithm>
-#include <cmath>
-#include <span>
+#include <array>
 
+#include "core/types.h"
 #include "graphics/gpu/corners.h"
+#include "graphics/vectors.h"
 
-namespace vb {
+namespace vb::gl {
 
-// What glColorMaterial's `mode` sets, as in gpu::Side::from_colour.
-inline u32 colour_material_parts(u32 mode) {
-    switch (mode) {
-        case 0x1200: return 1;  // GL_AMBIENT
-        case 0x1201: return 2;  // GL_DIFFUSE
-        case 0x1202: return 4;  // GL_SPECULAR
-        case 0x1600: return 8;  // GL_EMISSION
-        case 0x1602: return 3;  // GL_AMBIENT_AND_DIFFUSE
-        default: return 0;
-    }
-}
-
-// A light: colours, position and spot direction are in eye space; a cutoff of 180 degrees is no spot.
-struct LampSource {
-    std::span<const float> ambient, diffuse, specular, position, direction, attenuation;
-    float cutoff, exponent;
+// Plain data, whose layout IMPACT's contexts have in them. Position and direction are in eye space.
+struct Light {
+    Vec4 ambient{0, 0, 0, 1}, diffuse{0, 0, 0, 1}, specular{0, 0, 0, 1}, position{0, 0, 1, 0};
+    Vec3 direction{0, 0, -1};  // of a spot
+    float exponent = 0, cutoff = 180;
+    Vec3 attenuation{1, 0, 0};
+};
+struct Material {
+    Vec4 ambient{0.2f, 0.2f, 0.2f, 1}, diffuse{0.8f, 0.8f, 0.8f, 1}, specular{0, 0, 0, 1}, emission{0, 0, 0, 1};
+    float shininess = 0;
+    Vec3 indexes{0, 1, 1};  // for colour indexes: ambient, diffuse, specular
 };
 
-inline gpu::Lamp describe_lamp(const LampSource& l) {
-    gpu::Lamp to{};
-    const auto put = [](std::span<const float> from, float* at) { std::copy_n(from.begin(), 3, at); };
-    const auto unit = [](float* v) {
-        const float n = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-        if (n > 0) for (unsigned k = 0; k < 3; ++k) v[k] /= n;
-    };
-    const bool near = l.position[3] != 0;
-    to.kind = (near ? gpu::kNear : 0) | (l.cutoff != 180 ? gpu::kSpot : 0);
-    put(l.ambient, to.ambient), put(l.diffuse, to.diffuse), put(l.specular, to.specular);
-    put(l.position, to.to), put(l.direction, to.axis), put(l.attenuation, to.attenuation);
-    if (near) for (float& v : to.to) v /= l.position[3];
-    else unit(to.to);
-    to.middle[0] = to.to[0], to.middle[1] = to.to[1], to.middle[2] = to.to[2] + 1;  // (used only for a light and a viewer far away)
-    unit(to.middle), unit(to.axis);
-    to.edge = std::cos(l.cutoff * 3.14159265f / 180), to.exponent = l.exponent;
-    return to;
-}
+// glLight and glMaterial, with GL's names for what is set.
+void set_light(Light& l, u32 what, const Vec4& v, const Matrix& modelview);
+void set_material(std::array<Material, 2>& sides, u32 face, u32 what, const Vec4& v);
 
-}  // namespace vb
+// What glColorMaterial's `mode` sets, as in gpu::Side::from_colour.
+u32 colour_material_parts(u32 mode);
+
+// For the card. `from_colour`: these parts are the corner's colour instead.
+gpu::Side describe_side(const Material& m, u32 from_colour);
+gpu::Lamp describe_lamp(const Light& l);
+
+// The colour of a vertex. The normal is in eye space and points to the side that `m` is of; of `l` counts all but its sides.
+Vec4 light(const gpu::Lighting& l, const Material& m, const Vec3& eye, const Vec3& normal);
+// For colour indexes: how bright the diffuse and the specular light is.
+struct Brightness {
+    float diffuse = 0, specular = 0;
+};
+Brightness brightness(const gpu::Lighting& l, float shininess, const Vec3& eye, const Vec3& normal);
+
+// x to the power y, both positive; quicker than std::pow where the result is 0.
+float power(float x, float y);
+
+}  // namespace vb::gl

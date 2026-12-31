@@ -10,6 +10,8 @@
 
 namespace vb::ip19 {
 
+using namespace gl;
+
 namespace {
 
 float f(u32 v) { return std::bit_cast<float>(v); }
@@ -34,12 +36,6 @@ bool compare(u32 func, T a, T b) {
         case 6: return a >= b;
         default: return true;
     }
-}
-
-std::array<float, 3> unit(std::array<float, 3> v) {
-    const float n = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-    if (n > 0) for (float& x : v) x /= n;
-    return v;
 }
 
 constexpr auto pack = pack_color;
@@ -113,7 +109,7 @@ void VeniceGl::set_window(VenicePlanes& planes, int x, int y, int w, int h, u32 
     choose_planes();
     window_x_ = x, window_y_ = y, window_w_ = w, window_h_ = h, window_id_ = id;
     limits_changed();
-    card_stale_ = lights_stale_ = true;
+    card_stale_ = lighting_stale_ = true;
 }
 
 // IRIS GL's draw modes: the window's own planes, or the popup or underlay planes in the same place. Only the first have samples.
@@ -153,13 +149,6 @@ void VeniceGl::target_changed() {  // (often called, seldom with something new)
 }
 
 VeniceGl::Matrix& VeniceGl::matrix() { return matrices_[std::clamp(s_.matrix_mode, 1u, 4u) - 1].back(); }
-
-VeniceGl::Matrix VeniceGl::product(const Matrix& a, const Matrix& m) {
-    Matrix r;
-    for (unsigned c = 0; c < 4; ++c)
-        for (unsigned i = 0; i < 4; ++i) r[c * 4 + i] = a[i] * m[c * 4] + a[4 + i] * m[c * 4 + 1] + a[8 + i] * m[c * 4 + 2] + a[12 + i] * m[c * 4 + 3];
-    return r;
-}
 
 void VeniceGl::multiply(const Matrix& m) {
     matrix() = product(matrix(), m);
@@ -204,7 +193,7 @@ void VeniceGl::enable(u32 what, bool on) {
         default:
             if (what >= 0x3000 && what < 0x3006) s_.clip_enabled = on ? s_.clip_enabled | 1u << (what & 7) : s_.clip_enabled & ~(1u << (what & 7));
             if (what >= 0x0C60 && what < 0x0C64) s_.generators[what & 3].on = on;
-            if (what >= 0x4000 && what < 0x4008) s_.lights[what & 7].on = on;
+            if (what >= 0x4000 && what < 0x4008) s_.lights_on = on ? s_.lights_on | 1u << (what & 7) : s_.lights_on & ~(1u << (what & 7));
             break;
     }
 }
@@ -241,7 +230,7 @@ bool VeniceGl::enabled(u32 what) const {
         default:
             if (what >= 0x3000 && what < 0x3006) return s_.clip_enabled >> (what & 7) & 1;
             if (what >= 0x0C60 && what < 0x0C64) return s_.generators[what & 3].on;
-            if (what >= 0x4000 && what < 0x4008) return s_.lights[what & 7].on;
+            if (what >= 0x4000 && what < 0x4008) return s_.lights_on >> (what & 7) & 1;
             return false;
     }
 }
@@ -340,7 +329,7 @@ void VeniceGl::restore(u32 groups, const State& old) {
     if (groups & 0x20002000) copy(&S::multisample, &S::alpha_to_mask, &S::alpha_to_one, &S::sample_mask);
     if (groups & 0x20000000) copy(&S::mask_value, &S::mask_inverted, &S::sample_at);
     if (groups & 0x40)
-        copy(&S::lights, &S::materials, &S::scene_ambient, &S::local_viewer, &S::two_sided, &S::lighting, &S::color_material,
+        copy(&S::lights, &S::lights_on, &S::materials, &S::scene_ambient, &S::local_viewer, &S::two_sided, &S::lighting, &S::color_material,
              &S::color_material_face, &S::color_material_mode, &S::smooth);
     if (groups & 0x80) copy(&S::fog, &S::fog_mode, &S::fog_density, &S::fog_start, &S::fog_end, &S::fog_color);
     if (groups & 0x100) copy(&S::depth_test, &S::depth_func, &S::depth_write, &S::clear_depth);
@@ -356,32 +345,11 @@ void VeniceGl::restore(u32 groups, const State& old) {
              &S::clear_index, &S::index_mask);
     if (groups & 0x40000) copy(&S::generators);
     if (groups & 0x80000) copy(&S::scissor, &S::scissor_on);
-    if (groups & 0x2000) {
-        std::array<bool, 8> lit;
-        for (unsigned i = 0; i < 8; ++i) lit[i] = old.lights[i].on;
-        copy(&S::alpha_test, &S::blend, &S::clip_enabled, &S::color_material, &S::cull, &S::depth_test, &S::dither, &S::fog, &S::lighting,
+    if (groups & 0x2000)
+        copy(&S::alpha_test, &S::blend, &S::clip_enabled, &S::lights_on, &S::color_material, &S::cull, &S::depth_test, &S::dither, &S::fog, &S::lighting,
              &S::stipple_lines, &S::logic, &S::normalize, &S::stipple_polygons, &S::scissor_on, &S::stencil_test, &S::offset_on,
              &S::smooth_points, &S::smooth_lines, &S::smooth_polygons, &S::auto_normal);
-        for (unsigned i = 0; i < 8; ++i) s_.lights[i].on = lit[i];
-    }
     limits_changed();
-}
-
-VeniceGl::Matrix VeniceGl::inverse(Matrix m) {
-    Matrix r = kIdentity;
-    for (unsigned c = 0; c < 4; ++c) {
-        unsigned best = c;
-        for (unsigned i = c; i < 4; ++i) if (std::abs(m[c * 4 + i]) > std::abs(m[c * 4 + best])) best = i;
-        if (m[c * 4 + best] == 0) break;
-        for (unsigned k = 0; k < 4; ++k) std::swap(m[k * 4 + c], m[k * 4 + best]), std::swap(r[k * 4 + c], r[k * 4 + best]);
-        const float d = m[c * 4 + c];
-        for (unsigned k = 0; k < 4; ++k) m[k * 4 + c] /= d, r[k * 4 + c] /= d;
-        for (unsigned i = 0; i < 4; ++i) {
-            const float t = m[c * 4 + i];
-            if (i != c) for (unsigned k = 0; k < 4; ++k) m[k * 4 + i] -= t * m[k * 4 + c], r[k * 4 + i] -= t * r[k * 4 + c];
-        }
-    }
-    return r;
 }
 
 // Commands 126 (one image) and 12E (all levels): the levels' addresses and how to use them.
@@ -521,12 +489,11 @@ void VeniceGl::generate(Vertex& v, const Vec& object, const std::array<float, 3>
         if (!g.on) continue;
         if (g.mode == 0x2402) {
             const auto u = unit({v.eye[0], v.eye[1], v.eye[2]});
-            const float d = 2 * (n[0] * u[0] + n[1] * u[1] + n[2] * u[2]);
+            const float d = 2 * dot(n, u);
             const float x = u[0] - n[0] * d, y = u[1] - n[1] * d, z = u[2] - n[2] * d + 1, m = 2 * std::sqrt(x * x + y * y + z * z);
             c[i] = m > 0 ? (i == 0 ? x : y) / m + 0.5f : 0.5f;
         } else {
-            const Vec &p = g.mode == 0x2401 ? g.object : g.eye, &at = g.mode == 0x2401 ? object : v.eye;
-            c[i] = p[0] * at[0] + p[1] * at[1] + p[2] * at[2] + p[3] * at[3];
+            c[i] = g.mode == 0x2401 ? dot(g.object, object) : dot(g.eye, v.eye);
         }
     }
     v.tex = times(matrices_[2].back(), c);
@@ -535,143 +502,58 @@ void VeniceGl::generate(Vertex& v, const Vec& object, const std::array<float, 3>
 
 void VeniceGl::light_parameter(std::span<const u32> w, bool integers) {
     if (w.size() < 3) return;
-    Light& l = s_.lights[w[0] & 7];
     Vec v{};
     const bool color = w[1] < 0x1203;
     for (std::size_t i = 0; i < 4 && i + 2 < w.size(); ++i) v[i] = !integers ? f(w[2 + i]) : color ? signed_word32(w[2 + i]) : integer(w[2 + i]);
-    switch (w[1]) {
-        case 0x1200: l.ambient = v; break;
-        case 0x1201: l.diffuse = v; break;
-        case 0x1202: l.specular = v; break;
-        case 0x1203: l.position = times(matrices_[1].back(), v); break;
-        case 0x1204: {
-            v[3] = 0;
-            l.direction = times(matrices_[1].back(), v);
-            break;
-        }
-        case 0x1205: l.exponent = v[0]; break;
-        case 0x1206: l.cutoff = v[0]; break;
-        case 0x1207: case 0x1208: case 0x1209: l.attenuation[w[1] - 0x1207] = v[0]; break;
-        default: break;
-    }
+    set_light(s_.lights[w[0] & 7], w[1], v, matrices_[1].back());
 }
 
 void VeniceGl::material_parameter(std::span<const u32> w, bool integers) {
     if (w.size() < 3) return;
     Vec v{};
-    for (std::size_t i = 0; i < 4 && i + 2 < w.size(); ++i) v[i] = !integers ? f(w[2 + i]) : w[1] == 0x1601 ? integer(w[2 + i]) : signed_word32(w[2 + i]);
-    for (unsigned side = 0; side < 2; ++side) {
-        if (w[0] != 0x408 && w[0] != 0x404 + side) continue;
-        Material& m = s_.materials[side];
-        switch (w[1]) {
-            case 0x1200: m.ambient = v; break;
-            case 0x1201: m.diffuse = v; break;
-            case 0x1202: m.specular = v; break;
-            case 0x1600: m.emission = v; break;
-            case 0x1601: m.shininess = v[0]; break;
-            case 0x1602: m.ambient = m.diffuse = v; break;
-            default: break;
-        }
-    }
+    for (std::size_t i = 0; i < 4 && i + 2 < w.size(); ++i) v[i] = !integers ? f(w[2 + i]) : w[1] == 0x1601 || w[1] == 0x1603 ? integer(w[2 + i]) : signed_word32(w[2 + i]);
+    set_material(s_.materials, w[0], w[1], v);
 }
 
 void VeniceGl::set_color(const Vec& c) {
     s_.color = c;
-    if (!s_.color_material) return;
-    const std::array<u32, 6> w{s_.color_material_face, s_.color_material_mode, bits(c[0]), bits(c[1]), bits(c[2]), bits(c[3])};
-    material_parameter(w, false);
+    if (s_.color_material) set_material(s_.materials, s_.color_material_face, s_.color_material_mode, c);
 }
 
-void VeniceGl::prepare_lights() {
-    lights_stale_ = false;
-    lighting_stale_ = true;
-    lamp_count_ = 0;
-    for (const Light& l : s_.lights) {
-        if (!l.on) continue;
-        Lamp& lamp = lamps_[lamp_count_++];
-        lamp.light = &l;
-        lamp.to = unit({l.position[0], l.position[1], l.position[2]});
-        lamp.half = unit({lamp.to[0], lamp.to[1], lamp.to[2] + 1});
-        lamp.axis = unit({l.direction[0], l.direction[1], l.direction[2]});
-        lamp.edge = std::cos(l.cutoff * 3.14159265f / 180);
+void VeniceGl::describe_lighting() {
+    lighting_stale_ = false;
+    lighting_batch_ = 0;
+    gpu::Lighting& to = lighting_;
+    to.flags = (s_.normalize ? gpu::kNormalize : 0) | (s_.two_sided ? gpu::kTwoSided : 0) | (s_.local_viewer ? gpu::kLocalViewer : 0);
+    std::copy_n(s_.scene_ambient.begin(), 3, to.scene);
+    for (u32 i = 0; i < 2; ++i) {
+        const bool tracks = s_.color_material && (s_.color_material_face == 0x408 || s_.color_material_face == 0x404 + i);
+        to.side[i] = describe_side(s_.materials[i], tracks ? colour_material_parts(s_.color_material_mode) : 0);
     }
+    to.lamps = 0;
+    for (u32 i = 0; i < 8; ++i) if (s_.lights_on >> i & 1) to.lamp[to.lamps++] = describe_lamp(s_.lights[i]);
 }
 
-VeniceGl::Vec VeniceGl::light(const Vec& eye, const std::array<float, 3>& n, const Material& m) const {
-    Vec c;
-    for (unsigned i = 0; i < 3; ++i) c[i] = m.emission[i] + m.ambient[i] * s_.scene_ambient[i];
-    c[3] = m.diffuse[3];
-    for (unsigned lamp = 0; lamp < lamp_count_; ++lamp) {
-        const Lamp& known = lamps_[lamp];
-        const Light& l = *known.light;
-        std::array<float, 3> to = known.to;
-        float strength = 1;
-        const bool near = l.position[3] != 0;
-        if (near) {
-            for (unsigned i = 0; i < 3; ++i) to[i] = l.position[i] / l.position[3] - eye[i];
-            const float d2 = to[0] * to[0] + to[1] * to[1] + to[2] * to[2];
-            strength = 1 / (l.attenuation[0] + l.attenuation[1] * std::sqrt(d2) + l.attenuation[2] * d2);
-            to = unit(to);
-        }
-        if (l.cutoff != 180) {
-            const float along = -(to[0] * known.axis[0] + to[1] * known.axis[1] + to[2] * known.axis[2]);
-            if (along < known.edge) strength = 0;
-            else if (l.exponent != 0) strength *= std::pow(along, l.exponent);
-        }
-        if (strength == 0) continue;
-        const float facing = n[0] * to[0] + n[1] * to[1] + n[2] * to[2];
-        float shine = 0;
-        const bool shines = m.specular[0] * l.specular[0] != 0 || m.specular[1] * l.specular[1] != 0 || m.specular[2] * l.specular[2] != 0;
-        if (facing > 0 && shines) {
-            std::array<float, 3> half = known.half;
-            if (s_.local_viewer) {
-                const auto viewer = unit({-eye[0], -eye[1], -eye[2]});
-                half = unit({to[0] + viewer[0], to[1] + viewer[1], to[2] + viewer[2]});
-            } else if (near) {
-                half = unit({to[0], to[1], to[2] + 1});
-            }
-            const float at = std::max(0.0f, n[0] * half[0] + n[1] * half[1] + n[2] * half[2]);
-            shine = m.shininess == 0 ? 1.0f : at > 0 ? std::pow(at, m.shininess) : 0.0f;
-        }
-        for (unsigned i = 0; i < 3; ++i)
-            c[i] += strength * (m.ambient[i] * l.ambient[i] + std::max(0.0f, facing) * m.diffuse[i] * l.diffuse[i] + shine * m.specular[i] * l.specular[i]);
-    }
-    for (float& x : c) x = std::clamp(x, 0.0f, 1.0f);
-    return c;
+void VeniceGl::light(Vertex& v, const Vec3& n) {
+    const gpu::Lighting& l = lighting();
+    const Vec3 eye{v.eye[0], v.eye[1], v.eye[2]};
+    v.color = gl::light(l, s_.materials[0], eye, n);
+    v.back = s_.two_sided ? gl::light(l, s_.materials[1], eye, {-n[0], -n[1], -n[2]}) : v.color;
 }
-
-namespace {
-
-// How far inside a clipping plane a point is: six of the view volume, then the program's own.
-float inside(unsigned plane, const VeniceGl::Vec& c, const VeniceGl::Vec& eye, const std::array<VeniceGl::Vec, 6>& own) {
-    if (plane < 6) return plane & 1 ? c[3] - c[plane >> 1] : c[3] + c[plane >> 1];
-    const VeniceGl::Vec& p = own[plane - 6];
-    return p[0] * eye[0] + p[1] * eye[1] + p[2] * eye[2] + p[3] * eye[3];
-}
-
-}  // namespace
 
 void VeniceGl::transform(const Vec& object, Vertex& v, bool with_texture) {
-    if (lights_stale_) prepare_lights();
     v.eye = times(matrices_[1].back(), object);
     v.clip = times(matrices_[0].back(), v.eye);
-    u32 outside = 0;
-    for (unsigned i = 0; i < 3; ++i)
-        outside |= (v.clip[3] + v.clip[i] < 0 ? 1u : 0) << 2 * i | (v.clip[3] - v.clip[i] < 0 ? 2u : 0) << 2 * i;
-    for (u32 planes = s_.clip_enabled << 6; planes; planes &= planes - 1) {
-        const unsigned p = static_cast<unsigned>(std::countr_zero(planes));
-        if (inside(p, v.clip, v.eye, s_.clip_planes) < 0) outside |= 1u << p;
-    }
-    v.outside = outside;
-    if (outside) v.x = v.y = v.z = 0, v.q = 1;
+    v.outside = outside(v, s_.clip_planes, s_.clip_enabled);
+    if (v.outside) v.x = v.y = v.z = 0, v.q = 1;
     else to_window(v);
     const bool generated = s_.generators[0].on || s_.generators[1].on || s_.generators[2].on || s_.generators[3].on;
-    std::array<float, 3> n{};
+    Vec3 n{};
     const bool shaded = lit();
     if ((shaded && !raw_) || (generated && with_texture)) n = eye_normal();
     if (with_texture) generate(v, object, n);
     else v.tex = {0, 0, 0, 1};
-    v.raw = raw_;
+    v.raw = raw_, v.edge = true;
     if (raw_) {
         v.color = s_.color, v.back = s_.normal, v.corner_batch = 0;
         return;
@@ -682,9 +564,7 @@ void VeniceGl::transform(const Vec& object, Vertex& v, bool with_texture) {
         if (iris_.cueing) cue(v);
         return;
     }
-    v.color = light(v.eye, n, s_.materials[0]);
-    if (s_.two_sided) v.back = light(v.eye, {-n[0], -n[1], -n[2]}, s_.materials[1]);
-    else v.back = v.color;
+    light(v, n);
 }
 
 bool VeniceGl::may_be_raw() const {
@@ -701,31 +581,23 @@ VeniceGl::Vertex VeniceGl::settled(const Vertex& raw) {
         v.back = v.color;
         return v;
     }
-    if (lights_stale_) prepare_lights();
     const auto materials = s_.materials;
     const Vec color = s_.color, normal = std::exchange(s_.normal, v.back);
     if (s_.color_material) set_color(v.color);
-    const auto n = eye_normal();
-    v.color = light(v.eye, n, s_.materials[0]);
-    v.back = s_.two_sided ? light(v.eye, {-n[0], -n[1], -n[2]}, s_.materials[1]) : v.color;
+    light(v, eye_normal());
     s_.materials = materials, s_.color = color, s_.normal = normal;
     return v;
 }
 
-std::array<float, 3> VeniceGl::eye_normal() {
-    const Matrix& m = matrices_[1].back();
-    if (normal_stale_) {  // the inverse transpose of the upper left part
-        const auto minor = [&](unsigned a, unsigned b, unsigned c, unsigned d) { return m[a] * m[d] - m[b] * m[c]; };
-        normal_matrix_ = {minor(5, 6, 9, 10), minor(8, 10, 4, 6), minor(4, 5, 8, 9), minor(2, 1, 10, 9), minor(0, 2, 8, 10),
-                          minor(1, 0, 9, 8), minor(1, 2, 5, 6), minor(2, 0, 6, 4), minor(0, 1, 4, 5)};
-        const float det = m[0] * normal_matrix_[0] + m[1] * normal_matrix_[1] + m[2] * normal_matrix_[2];
-        if (det != 0) for (float& x : normal_matrix_) x /= det;
-        normal_stale_ = false;
-        lighting_stale_ = true;
-    }
-    const auto& k = normal_matrix_;
-    const Vec& o = s_.normal;
-    std::array<float, 3> n{k[0] * o[0] + k[3] * o[1] + k[6] * o[2], k[1] * o[0] + k[4] * o[1] + k[7] * o[2], k[2] * o[0] + k[5] * o[1] + k[8] * o[2]};
+void VeniceGl::describe_normals() {
+    normal_stale_ = false;
+    std::ranges::copy(normal_matrix(matrices_[1].back()), lighting_.normal);
+    lighting_batch_ = 0;
+}
+
+Vec3 VeniceGl::eye_normal() {
+    if (normal_stale_) describe_normals();
+    const Vec3 n = normal_to_eye(lighting_.normal, {s_.normal[0], s_.normal[1], s_.normal[2]});
     return s_.normalize ? unit(n) : n;
 }
 
@@ -807,32 +679,20 @@ void VeniceGl::end() {
     ++planes_->changes;
 }
 
-namespace {
-
-template <typename V>
-V between(const V& a, const V& b, float t) {
-    V r = a;
+VeniceGl::Vertex VeniceGl::Vertex::between(const Vertex& b, float t) const {
+    Vertex r = *this;
     for (unsigned i = 0; i < 4; ++i) {
-        r.clip[i] += (b.clip[i] - a.clip[i]) * t;
-        r.eye[i] += (b.eye[i] - a.eye[i]) * t;
-        r.color[i] += (b.color[i] - a.color[i]) * t;
-        r.back[i] += (b.back[i] - a.back[i]) * t;
-        r.tex[i] += (b.tex[i] - a.tex[i]) * t;
+        r.clip[i] += (b.clip[i] - clip[i]) * t;
+        r.eye[i] += (b.eye[i] - eye[i]) * t;
+        r.color[i] += (b.color[i] - color[i]) * t;
+        r.back[i] += (b.back[i] - back[i]) * t;
+        r.tex[i] += (b.tex[i] - tex[i]) * t;
     }
     return r;
 }
 
-}  // namespace
-
 float VeniceGl::polygon_offset(const Vertex& a, const Vertex& b, const Vertex& c) const {
-    if (!s_.offset_on) return 0;
-    float offset = 0;
-    const float d = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
-    if (d != 0) {
-        const float zx = ((b.z - a.z) * (c.y - a.y) - (c.z - a.z) * (b.y - a.y)) / d, zy = ((c.z - a.z) * (b.x - a.x) - (b.z - a.z) * (c.x - a.x)) / d;
-        offset = s_.offset_factor * std::max(std::abs(zx), std::abs(zy));
-    }
-    return offset + s_.offset_bias;
+    return s_.offset_on ? s_.offset_factor * steepness(a, b, c) + s_.offset_bias : 0;
 }
 
 // Filled polygons with no part outside need no copies of their vertices.
@@ -841,13 +701,9 @@ void VeniceGl::polygon(std::span<const Vertex* const> v, u32 edges, const Vertex
     for (const Vertex* x : v) outside |= x->outside, everywhere &= x->outside;
     if (everywhere) return;
     if (!outside && mode_ == 0x1C00 && (!s_.smooth_polygons || sampling())) {
-        float area = 0;
-        for (std::size_t i = 0; i < v.size(); ++i) {
-            const Vertex &a = *v[i], &b = *v[i + 1 == v.size() ? 0 : i + 1];
-            area += a.x * b.y - b.x * a.y;
-        }
-        if (area == 0) return;
-        const bool back = faces_back(area);
+        const float size = area(v.size(), [&](std::size_t i) -> const Vertex& { return *v[i]; });
+        if (size == 0) return;
+        const bool back = faces_back(size);
         if (culled(back)) return;
         if (s_.polygon_mode[back] != 0x1B00 && s_.polygon_mode[back] != 0x1B01) {
             const float offset = polygon_offset(*v[0], *v[1], *v[2]);
@@ -877,50 +733,28 @@ void VeniceGl::polygon(const Vertex* v, unsigned n, u32 edges, const Vertex& fla
     u32 outside = 0, everywhere = ~0u;
     for (unsigned i = 0; i < n; ++i) outside |= v[i].outside, everywhere &= v[i].outside;
     if (everywhere) return;
-    std::array<Vertex, 4> few;
-    std::vector<Vertex> many, out;
-    if (n > few.size() || outside) many.assign(v, v + n);
-    else std::copy_n(v, n, few.begin());
-    std::span<Vertex> in = many.empty() ? std::span(few).first(n) : std::span(many);
+    std::vector<Vertex>& in = poly_;
+    in.assign(v, v + n);
+    for (unsigned i = 0; i < n; ++i) in[i].edge = i > 31 || (edges >> i & 1);
     if (!s_.smooth) for (Vertex& x : in) x.color = flat.color, x.back = flat.back;
-    std::vector<bool> edge, edge_out;
-    if (outside || edges == ~0u) for (unsigned i = 0; i < n; ++i) edge.push_back(i > 31 || (edges >> i & 1));  // from this vertex to the next
-    const auto drawn = [&](std::size_t i) { return edge.empty() ? (edges >> i & 1) != 0 : static_cast<bool>(edge[i]); };
-    for (unsigned p = 0; p < 12 && outside; ++p) {
-        if (!(outside >> p & 1)) continue;
-        out.clear();
-        edge_out.clear();
-        for (std::size_t i = 0; i < many.size(); ++i) {
-            const std::size_t j = i + 1 == many.size() ? 0 : i + 1;
-            const float a = inside(p, many[i].clip, many[i].eye, s_.clip_planes), b = inside(p, many[j].clip, many[j].eye, s_.clip_planes);
-            if (a >= 0) out.push_back(many[i]), edge_out.push_back(edge[i]);
-            if ((a >= 0) != (b >= 0)) out.push_back(between(many[i], many[j], a / (a - b))), edge_out.push_back(a < 0 && edge[i]);
-        }
-        many.swap(out);
-        edge.swap(edge_out);
-        if (many.size() < 3) return;
-    }
     if (outside) {
-        in = many;
+        clip_polygon(in, clipped_, outside, s_.clip_planes, false);
+        if (in.empty()) return;
         for (Vertex& x : in) to_window(x);
     }
-    float area = 0;
-    for (std::size_t i = 0; i < in.size(); ++i) {
-        const Vertex &a = in[i], &b = in[i + 1 == in.size() ? 0 : i + 1];
-        area += a.x * b.y - b.x * a.y;
-    }
-    if (area == 0) return;
-    const bool back = faces_back(area);
+    const float size = area(in.size(), [&](std::size_t i) -> const Vertex& { return in[i]; });
+    if (size == 0) return;
+    const bool back = faces_back(size);
     if (culled(back)) return;
     if (back && s_.two_sided) for (Vertex& x : in) x.color = x.back;
     const u32 mode = s_.polygon_mode[back];
     if (mode == 0x1B00) {
-        for (std::size_t i = 0; i < in.size(); ++i) if (drawn(i)) point(in[i]);
+        for (std::size_t i = 0; i < in.size(); ++i) if (in[i].edge) point(in[i]);
         return;
     }
     if (mode == 0x1B01) {
         stipple_at_ = 0;
-        for (std::size_t i = 0; i < in.size(); ++i) if (drawn(i)) segment(in[i], in[i + 1 == in.size() ? 0 : i + 1]);
+        for (std::size_t i = 0; i < in.size(); ++i) if (in[i].edge) segment(in[i], in[i + 1 == in.size() ? 0 : i + 1]);
         return;
     }
     const float offset = polygon_offset(in[0], in[1], in[2]);
@@ -931,14 +765,7 @@ void VeniceGl::polygon(const Vertex* v, unsigned n, u32 edges, const Vertex& fla
 
 void VeniceGl::line(Vertex a, Vertex b) {
     if (!s_.smooth) a.color = b.color;
-    const u32 planes = 0x3F | s_.clip_enabled << 6;
-    for (unsigned p = 0; p < 12; ++p) {
-        if (!(planes >> p & 1)) continue;
-        const float x = inside(p, a.clip, a.eye, s_.clip_planes), y = inside(p, b.clip, b.eye, s_.clip_planes);
-        if (x < 0 && y < 0) return;
-        if (x < 0) a = between(a, b, x / (x - y));
-        else if (y < 0) b = between(b, a, y / (y - x));
-    }
+    if (!clip_line(a, b, s_.clip_planes, s_.clip_enabled)) return;
     to_window(a);
     to_window(b);
     segment(a, b);
@@ -1348,7 +1175,7 @@ void VeniceGl::bitmap(std::span<const u32> rows) {
 }
 
 bool VeniceGl::data(std::span<const u32> words) {
-    card_stale_ = lights_stale_ = true;
+    card_stale_ = lighting_stale_ = true;
     switch (wants_) {
         case Wants::Bitmap: bitmap(words); return true;
         case Wants::Stipple:
@@ -1415,7 +1242,7 @@ bool VeniceGl::command(u32 cmd, std::span<const u32> w) {
         default:
             if (cmd >= 0x00A && cmd <= 0x013) break;
             if (raw_) settle_held(), raw_ = false;  // (within a primitive, seldom)
-            card_stale_ = lights_stale_ = true;
+            card_stale_ = lighting_stale_ = true;
             break;
     }
     if (iris_command(cmd, w)) return true;
@@ -1503,13 +1330,10 @@ bool VeniceGl::command(u32 cmd, std::span<const u32> w) {
             normal_stale_ = true;
             break;
         }
-        case 0x0DA: multiply({1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, real(0), real(1), real(2), 1}); break;
-        case 0x11B: multiply({real(0), 0, 0, 0, 0, real(1), 0, 0, 0, 0, real(2), 0, 0, 0, 0, 1}); break;
+        case 0x0DA: multiply(translation(real(0), real(1), real(2))); break;
+        case 0x11B: multiply(scaling(real(0), real(1), real(2))); break;
         case 0x1F5: {
-            const auto [x, y, z] = unit({real(1), real(2), real(3)});
-            const float angle = real(0) * 3.14159265358979f / 180, c = std::cos(angle), s = std::sin(angle), k = 1 - c;
-            multiply({x * x * k + c, y * x * k + z * s, x * z * k - y * s, 0, x * y * k - z * s, y * y * k + c, y * z * k + x * s, 0,
-                      x * z * k + y * s, y * z * k - x * s, z * z * k + c, 0, 0, 0, 0, 1});
+            multiply(rotation(real(0), {real(1), real(2), real(3)}));
             break;
         }
 
@@ -1594,10 +1418,7 @@ bool VeniceGl::command(u32 cmd, std::span<const u32> w) {
             break;
         }
         case 0x19E: {  // the plane goes to eye coordinates with the inverse of the modelview matrix
-            const Matrix m = inverse(matrices_[1].back());
-            Vec p;
-            for (unsigned c = 0; c < 4; ++c) p[c] = real(1) * m[c * 4] + real(2) * m[c * 4 + 1] + real(3) * m[c * 4 + 2] + real(4) * m[c * 4 + 3];
-            if (at(0) - 0x3000 < 6) s_.clip_planes[at(0) - 0x3000] = p;
+            if (at(0) - 0x3000 < 6) s_.clip_planes[at(0) - 0x3000] = plane_to_eye({real(1), real(2), real(3), real(4)}, matrices_[1].back());
             break;
         }
 
@@ -1648,10 +1469,7 @@ bool VeniceGl::command(u32 cmd, std::span<const u32> w) {
             const Vec v{real(2), real(3), real(4), real(5)};
             if (at(1) == 0x2500) g.mode = at(2) < 0x3000 ? at(2) : static_cast<u32>(real(2));
             if (at(1) == 0x2501) g.object = v;
-            if (at(1) == 0x2502) {
-                const Matrix m = inverse(matrices_[1].back());
-                for (unsigned c = 0; c < 4; ++c) g.eye[c] = v[0] * m[c * 4] + v[1] * m[c * 4 + 1] + v[2] * m[c * 4 + 2] + v[3] * m[c * 4 + 3];
-            }
+            if (at(1) == 0x2502) g.eye = plane_to_eye(v, matrices_[1].back());
             break;
         }
 

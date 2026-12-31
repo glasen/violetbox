@@ -16,11 +16,10 @@
 #include <vector>
 
 #include "core/types.h"
+#include "graphics/clipping.h"
+#include "graphics/lighting.h"
+#include "graphics/vectors.h"
 #include "machine/ip19/venice_gpu.h"
-
-#if defined(__SSE2__)
-#include <emmintrin.h>
-#endif
 
 namespace vb::ip19 {
 
@@ -80,10 +79,9 @@ private:
 
 class VeniceGl {
 public:
-    using Vec = std::array<float, 4>;
-    using Matrix = std::array<float, 16>;  // by columns, as GL has them
+    using Vec = gl::Vec4;
+    using Matrix = gl::Matrix;
     static constexpr u32 kOverlay = 0x20;  // in the ID of a window: it is in an overlay
-    static constexpr Matrix kIdentity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
 
     VeniceGl(VenicePlanes& planes, std::function<void(std::span<const u32>)> answer);
 
@@ -114,18 +112,10 @@ private:
         u32 outside = 0;                    // of which clipping planes
         // Raw: left for the card to light. `color` is what the program gave, `back` the normal.
         bool raw = false;
+        bool edge = true;                   // from this vertex to the next: one of the program's
         mutable u32 corner = 0;             // where the card has it, in this batch:
         mutable u64 corner_batch = 0;
-    };
-    struct Light {
-        Vec ambient{0, 0, 0, 1}, diffuse{}, specular{}, position{0, 0, 1, 0}, direction{0, 0, -1, 0};
-        float exponent = 0, cutoff = 180;
-        std::array<float, 3> attenuation{1, 0, 0};
-        bool on = false;
-    };
-    struct Material {
-        Vec ambient{0.2f, 0.2f, 0.2f, 1}, diffuse{0.8f, 0.8f, 0.8f, 1}, specular{0, 0, 0, 1}, emission{0, 0, 0, 1};
-        float shininess = 0;
+        Vertex between(const Vertex& b, float t) const;
     };
     // What glPushAttrib keeps
     struct State {
@@ -134,13 +124,14 @@ private:
         bool raster_valid = true;
         float index = 1, raster_index = 1, clear_index = 0;
         u32 index_mask = ~0u;
-        std::array<Light, 8> lights;
-        std::array<Material, 2> materials;
+        std::array<gl::Light, 8> lights;
+        u32 lights_on = 0;
+        std::array<gl::Material, 2> materials;
         Vec scene_ambient{0.2f, 0.2f, 0.2f, 1};
         bool local_viewer = false, two_sided = false;
         bool lighting = false, normalize = false, color_material = false;
         u32 color_material_face = 0x408, color_material_mode = 0x1602;
-        std::array<Vec, 6> clip_planes{};
+        gl::Planes clip_planes{};
         u32 clip_enabled = 0;
         std::array<float, 4> viewport{};
         float near = 0, far = 1;
@@ -255,10 +246,9 @@ private:
     void iris_material(std::span<const u32> words, bool back);
     bool lit() const;
     void cue(Vertex& v) const;
-    float light_index(const Vec& eye, const std::array<float, 3>& normal, unsigned side) const;
+    float light_index(const Vec& eye, const gl::Vec3& normal, unsigned side);
 
     Matrix& matrix();
-    static Matrix product(const Matrix& a, const Matrix& m);
     void restore(u32 groups, const State& old);
     void multiply(const Matrix& m);
     void enable(u32 what, bool on);
@@ -270,13 +260,18 @@ private:
         return v;
     }
     void transform(const Vec& object, Vertex& v, bool with_texture);  // sets all of `v`
-    void prepare_lights();
-    Vec light(const Vec& eye, const std::array<float, 3>& normal, const Material& m) const;
+    void light(Vertex& v, const gl::Vec3& normal);  // its colours
     void set_color(const Vec& c);
     bool may_be_raw() const;  // the corners of the primitive that begins
     Vertex settled(const Vertex& v);  // a raw one, lit here
     void settle_held() { for (unsigned i = 0; i < held_; ++i) held(i) = settled(held(i)); }
+    const gpu::Lighting& lighting() {  // (asked for every corner)
+        if (normal_stale_) describe_normals();
+        if (lighting_stale_) describe_lighting();
+        return lighting_;
+    }
     void describe_lighting();
+    void describe_normals();
     void raster_position(const Vec& object);
     void end();
     void polygon(std::span<const Vertex* const> v, u32 edges, const Vertex& flat);
@@ -327,8 +322,8 @@ private:
     void get(u32 what);
     void bind(std::span<const u32> words, bool levels);
     void load_texture();
-    void generate(Vertex& v, const Vec& object, const std::array<float, 3>& normal);
-    std::array<float, 3> eye_normal();
+    void generate(Vertex& v, const Vec& object, const gl::Vec3& normal);
+    gl::Vec3 eye_normal();
     void texture(const std::array<float, 3>& at, float rho, float* color) const;
     Vec sample(const VeniceTexels& image, const std::array<float, 3>& at, bool linear, const std::array<bool, 3>& clamp) const;
     void magnifier(u32 filter);
@@ -337,20 +332,6 @@ private:
     void material_parameter(std::span<const u32> w, bool integers);
     void limits_changed();
     void target_changed();
-    static Matrix inverse(Matrix m);
-    static float dot(const Matrix& m, unsigned row, const Vec& v) {
-        return m[row] * v[0] + m[4 + row] * v[1] + m[8 + row] * v[2] + m[12 + row] * v[3];
-    }
-    static Vec times(const Matrix& m, const Vec& v) {
-#if defined(__SSE2__)
-        const auto part = [&](unsigned i) { return _mm_mul_ps(_mm_loadu_ps(m.data() + 4 * i), _mm_set1_ps(v[i])); };
-        Vec r;
-        _mm_storeu_ps(r.data(), _mm_add_ps(_mm_add_ps(_mm_add_ps(part(0), part(1)), part(2)), part(3)));
-        return r;
-#else
-        return {dot(m, 0, v), dot(m, 1, v), dot(m, 2, v), dot(m, 3, v)};
-#endif
-    }
 
     VenicePlanes* planes_;  // that are drawn into
     VenicePlanes* window_planes_;  // that the window is in
@@ -358,8 +339,6 @@ private:
     State s_;
     std::vector<std::pair<u32, State>> saved_;
     std::array<std::vector<Matrix>, 4> matrices_;  // projection, modelview, texture, colour
-    std::array<float, 9> normal_matrix_{};
-    bool normal_stale_ = true;
 
     int window_x_ = 0, window_y_ = 0, window_w_ = 0, window_h_ = 0;
     u32 window_id_ = 0;
@@ -377,18 +356,11 @@ private:
     bool textured() const { return texture_.on && !indexed() && !texture_.images.empty(); }
 
     gpu::State card_state_{};
-    // What stays the same about a light from vertex to vertex
-    struct Lamp {
-        const Light* light;
-        std::array<float, 3> to, half, axis;  // directions: to the light, half way to the viewer, of the spot
-        float edge;                           // the cosine of the spot's cutoff
-    };
-    std::array<Lamp, 8> lamps_;
-    unsigned lamp_count_ = 0;
-    bool lights_stale_ = true;
     bool raw_ = false;  // the vertices that come now
-    bool lighting_stale_ = true;  // what the card is told about the light, and where that is in the batch
+    // What stays the same about the light from vertex to vertex; whether that, or the matrix for normals in it, has to be
+    // worked out anew; and where it is in the card's batch.
     gpu::Lighting lighting_{};
+    bool lighting_stale_ = true, normal_stale_ = true;
     u64 lighting_batch_ = 0;
     u32 lighting_index_ = 0;
 
@@ -401,6 +373,7 @@ private:
     int primitive_ = -1;
     unsigned count_ = 0;
     std::vector<Vertex> kept_;  // of a polygon; the other primitives need four at most:
+    std::vector<Vertex> poly_, clipped_;  // polygon()'s
     std::array<Vertex, 4> slots_;
     std::array<u8, 4> order_{0, 1, 2, 3};
     unsigned held_ = 0;
@@ -493,7 +466,6 @@ private:
         bool back_bound = false;
         bool subpixel = false;  // else vertices move to the centres of pixels
         bool concave = false;
-        std::array<std::array<float, 3>, 2> indices{};  // a material's: ambient, and how far it is to diffuse and specular
         bool cueing = false;
         float cue_from = 0, cue_to = 0;
         std::array<float, 3> cue_slope{}, cue_offset{};

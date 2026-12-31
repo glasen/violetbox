@@ -17,6 +17,8 @@
 
 namespace vb::ip22 {
 
+using namespace gl;
+
 namespace {
 
 // Tokens (command numbers below 0x200).
@@ -233,98 +235,20 @@ void argsd(const u32* d, unsigned n, float* out, unsigned count) {
 
 using Mat4 = ImpactGe::Mat4;
 
-Mat4 identity() {
-    Mat4 m;
-    m.m[0] = m.m[5] = m.m[10] = m.m[15] = 1;
-    return m;
-}
-
-Mat4 mul(const Mat4& a, const Mat4& b) {
-    Mat4 r;
-    for (unsigned c = 0; c < 4; ++c)
-        for (unsigned row = 0; row < 4; ++row) {
-            float s = 0;
-            for (unsigned k = 0; k < 4; ++k) s += a.m[k * 4 + row] * b.m[c * 4 + k];
-            r.m[c * 4 + row] = s;
-        }
-    return r;
-}
-
-std::array<float, 4> xform(const Mat4& m, const std::array<float, 4>& v) {
-    std::array<float, 4> r{};
-    for (unsigned row = 0; row < 4; ++row)
-        r[row] = m.m[row] * v[0] + m.m[4 + row] * v[1] + m.m[8 + row] * v[2] + m.m[12 + row] * v[3];
-    return r;
-}
-
-bool invert(const Mat4& a, Mat4& out) {
-    const auto& m = a.m;
-    std::array<float, 16> inv{};
-    inv[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] - m[9] * m[6] * m[15] + m[9] * m[7] * m[14] + m[13] * m[6] * m[11] - m[13] * m[7] * m[10];
-    inv[4] = -m[4] * m[10] * m[15] + m[4] * m[11] * m[14] + m[8] * m[6] * m[15] - m[8] * m[7] * m[14] - m[12] * m[6] * m[11] + m[12] * m[7] * m[10];
-    inv[8] = m[4] * m[9] * m[15] - m[4] * m[11] * m[13] - m[8] * m[5] * m[15] + m[8] * m[7] * m[13] + m[12] * m[5] * m[11] - m[12] * m[7] * m[9];
-    inv[12] = -m[4] * m[9] * m[14] + m[4] * m[10] * m[13] + m[8] * m[5] * m[14] - m[8] * m[6] * m[13] - m[12] * m[5] * m[10] + m[12] * m[6] * m[9];
-    inv[1] = -m[1] * m[10] * m[15] + m[1] * m[11] * m[14] + m[9] * m[2] * m[15] - m[9] * m[3] * m[14] - m[13] * m[2] * m[11] + m[13] * m[3] * m[10];
-    inv[5] = m[0] * m[10] * m[15] - m[0] * m[11] * m[14] - m[8] * m[2] * m[15] + m[8] * m[3] * m[14] + m[12] * m[2] * m[11] - m[12] * m[3] * m[10];
-    inv[9] = -m[0] * m[9] * m[15] + m[0] * m[11] * m[13] + m[8] * m[1] * m[15] - m[8] * m[3] * m[13] - m[12] * m[1] * m[11] + m[12] * m[3] * m[9];
-    inv[13] = m[0] * m[9] * m[14] - m[0] * m[10] * m[13] - m[8] * m[1] * m[14] + m[8] * m[2] * m[13] + m[12] * m[1] * m[10] - m[12] * m[2] * m[9];
-    inv[2] = m[1] * m[6] * m[15] - m[1] * m[7] * m[14] - m[5] * m[2] * m[15] + m[5] * m[3] * m[14] + m[13] * m[2] * m[7] - m[13] * m[3] * m[6];
-    inv[6] = -m[0] * m[6] * m[15] + m[0] * m[7] * m[14] + m[4] * m[2] * m[15] - m[4] * m[3] * m[14] - m[12] * m[2] * m[7] + m[12] * m[3] * m[6];
-    inv[10] = m[0] * m[5] * m[15] - m[0] * m[7] * m[13] - m[4] * m[1] * m[15] + m[4] * m[3] * m[13] + m[12] * m[1] * m[7] - m[12] * m[3] * m[5];
-    inv[14] = -m[0] * m[5] * m[14] + m[0] * m[6] * m[13] + m[4] * m[1] * m[14] - m[4] * m[2] * m[13] - m[12] * m[1] * m[6] + m[12] * m[2] * m[5];
-    inv[3] = -m[1] * m[6] * m[11] + m[1] * m[7] * m[10] + m[5] * m[2] * m[11] - m[5] * m[3] * m[10] - m[9] * m[2] * m[7] + m[9] * m[3] * m[6];
-    inv[7] = m[0] * m[6] * m[11] - m[0] * m[7] * m[10] - m[4] * m[2] * m[11] + m[4] * m[3] * m[10] + m[8] * m[2] * m[7] - m[8] * m[3] * m[6];
-    inv[11] = -m[0] * m[5] * m[11] + m[0] * m[7] * m[9] + m[4] * m[1] * m[11] - m[4] * m[3] * m[9] - m[8] * m[1] * m[7] + m[8] * m[3] * m[5];
-    inv[15] = m[0] * m[5] * m[10] - m[0] * m[6] * m[9] - m[4] * m[1] * m[10] + m[4] * m[2] * m[9] + m[8] * m[1] * m[6] - m[8] * m[2] * m[5];
-    const float det = m[0] * inv[0] + m[1] * inv[4] + m[2] * inv[8] + m[3] * inv[12];
-    if (det == 0) return false;
-    for (unsigned i = 0; i < 16; ++i) out.m[i] = inv[i] / det;
-    return true;
-}
-
-Mat4 rotate(float angle, float x, float y, float z) {
-    Mat4 m = identity();
-    const float len = std::sqrt(x * x + y * y + z * z);
-    if (len == 0) return m;
-    x /= len, y /= len, z /= len;
-    const float a = angle * 3.14159265358979f / 180, c = std::cos(a), s = std::sin(a), t = 1 - c;
-    m.m[0] = x * x * t + c, m.m[4] = x * y * t - z * s, m.m[8] = x * z * t + y * s;
-    m.m[1] = y * x * t + z * s, m.m[5] = y * y * t + c, m.m[9] = y * z * t - x * s;
-    m.m[2] = x * z * t - y * s, m.m[6] = y * z * t + x * s, m.m[10] = z * z * t + c;
-    return m;
-}
-
-float dot3(const std::array<float, 3>& a, const std::array<float, 3>& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
-
-std::array<float, 3> normalised(std::array<float, 3> v) {
-    const float l = std::sqrt(dot3(v, v));
-    if (l > 1e-20f) v = {v[0] / l, v[1] / l, v[2] / l};
-    return v;
-}
-
-// A plane times the inverse of `m`: object space to eye space.
-std::array<float, 4> plane_to_eye(const std::array<float, 4>& p, const Mat4& m) {
-    Mat4 inv;
-    if (!invert(m, inv)) inv = identity();
-    std::array<float, 4> r{};
-    for (unsigned c = 0; c < 4; ++c) r[c] = p[0] * inv.m[c * 4] + p[1] * inv.m[c * 4 + 1] + p[2] * inv.m[c * 4 + 2] + p[3] * inv.m[c * 4 + 3];
-    return r;
-}
-
-ImpactGe::PVertex lerp(const ImpactGe::PVertex& a, const ImpactGe::PVertex& b, float t) {
-    ImpactGe::PVertex v;
-    for (unsigned k = 0; k < 4; ++k) {
-        v.h[k] = a.h[k] + (b.h[k] - a.h[k]) * t;
-        v.e[k] = a.e[k] + (b.e[k] - a.e[k]) * t;
-        v.c[k] = a.c[k] + (b.c[k] - a.c[k]) * t;
-        v.cb[k] = a.cb[k] + (b.cb[k] - a.cb[k]) * t;
-        v.t[k] = a.t[k] + (b.t[k] - a.t[k]) * t;
-    }
-    v.fog = a.fog + (b.fog - a.fog) * t;
-    return v;
-}
-
 }  // namespace
+
+ImpactGe::PVertex ImpactGe::PVertex::between(const PVertex& b, float at) const {
+    PVertex v;
+    for (unsigned k = 0; k < 4; ++k) {
+        v.clip[k] = clip[k] + (b.clip[k] - clip[k]) * at;
+        v.eye[k] = eye[k] + (b.eye[k] - eye[k]) * at;
+        v.c[k] = c[k] + (b.c[k] - c[k]) * at;
+        v.cb[k] = cb[k] + (b.cb[k] - cb[k]) * at;
+        v.t[k] = t[k] + (b.t[k] - t[k]) * at;
+    }
+    v.fog = fog + (b.fog - fog) * at;
+    return v;
+}
 
 ImpactGe::ImpactGe(ImpactRaster& raster) : raster_(raster), ucode_(&kIrix65) { reset(); }
 
@@ -347,30 +271,13 @@ void ImpactGe::init_state() {
     n.swapped = s_.swapped, n.banks_known = s_.banks_known;
     s_ = n;
     s_.inited = 1;
-    for (Mat4& m : s_.mv.m) m = identity();
-    for (Mat4& m : s_.proj.m) m = identity();
-    for (Mat4& m : s_.tex.m) m = identity();
-    for (Mat4& m : s_.colour.m) m = identity();
-    for (unsigned i = 0; i < kLights; ++i) {
-        Light& l = s_.lights[i];
-        const float on = i == 0 ? 1.0f : 0.0f;
-        l.ambient = {0, 0, 0, 1};
-        l.diffuse = {on, on, on, 1};
-        l.specular = {on, on, on, 1};
-        l.position = {0, 0, 1, 0};
-        l.spot_dir = {0, 0, -1};
-        l.spot_cutoff = 180;
-        l.atten = {1, 0, 0};
-    }
+    s_.mv.m.fill(kIdentity);
+    s_.proj.m.fill(kIdentity);
+    s_.tex.m.fill(kIdentity);
+    s_.colour.m.fill(kIdentity);
+    s_.lights[0].diffuse = s_.lights[0].specular = {1, 1, 1, 1};
     s_.texgen_obj[0] = s_.texgen_eye[0] = {1, 0, 0, 0};
     s_.texgen_obj[1] = s_.texgen_eye[1] = {0, 1, 0, 0};
-    for (Material& m : s_.mat) {
-        m.ambient = {0.2f, 0.2f, 0.2f, 1};
-        m.diffuse = {0.8f, 0.8f, 0.8f, 1};
-        m.specular = {0, 0, 0, 1};
-        m.emission = {0, 0, 0, 1};
-        m.indexes = {0, 1, 1};
-    }
 }
 
 ImpactGe::Mat4& ImpactGe::top() {
@@ -384,10 +291,10 @@ ImpactGe::Mat4& ImpactGe::top() {
 
 void ImpactGe::matrix_mult(const Mat4& m) {
     Mat4& t = top();
-    t = mul(t, m);
+    t = product(t, m);
 }
 
-ImpactGe::Mat4 ImpactGe::mvp() const { return mul(s_.proj.m[s_.proj.top], s_.mv.m[s_.mv.top]); }
+ImpactGe::Mat4 ImpactGe::mvp() const { return product(s_.proj.m[s_.proj.top], s_.mv.m[s_.mv.top]); }
 
 // ---- state readback -------------------------------------------------------
 
@@ -406,11 +313,11 @@ std::optional<u32> ImpactGe::state_word(u32 asked) {
     if (addr >= 11 && addr <= 14) return bits(s.texcoord[addr - 11]);
     if (addr >= 0x3A && addr <= 0x49) {
         const Mat4& m = s.matrix_mode == 0x1701 ? proj : s.matrix_mode == 0x1702 ? tex : mv;
-        return bits(m.m[addr - 0x3A]);
+        return bits(m[addr - 0x3A]);
     }
-    if (addr >= 0x4A && addr <= 0x59) return bits(proj.m[addr - 0x4A]);
-    if (addr >= 0x6A && addr <= 0x79) return bits(tex.m[addr - 0x6A]);
-    if (addr >= 0x1B9 && addr <= 0x1C8) return bits(s.colour.m[s.colour.top].m[addr - 0x1B9]);
+    if (addr >= 0x4A && addr <= 0x59) return bits(proj[addr - 0x4A]);
+    if (addr >= 0x6A && addr <= 0x79) return bits(tex[addr - 0x6A]);
+    if (addr >= 0x1B9 && addr <= 0x1C8) return bits(s.colour.m[s.colour.top][addr - 0x1B9]);
     if (addr >= 0x2C5 && addr <= 0x2C8) return bits(s.raster_colour[addr - 0x2C5]);
     if (addr >= 0x2C9 && addr <= 0x2CC) return bits(s.raster_tex[addr - 0x2C9]);
     if (addr >= 0x32E && addr <= 0x331) return s.scratch[addr - 0x32E];
@@ -521,46 +428,16 @@ std::optional<u32> ImpactGe::state_word(u32 asked) {
 
 void ImpactGe::light_param(u32 cmd, const u32* d, unsigned n) {
     if (!n || d[0] >= kLights) return;
-    Light& l = s_.lights[d[0]];
-    const auto v = args4(d + 1, n - 1);
-    const Mat4& mv = s_.mv.m[s_.mv.top];
-    switch (cmd) {
-        case kLightAmbient: l.ambient = v; break;
-        case kLightDiffuse: l.diffuse = v; break;
-        case kLightSpecular: l.specular = v; break;
-        case kLightPosition: l.position = xform(mv, {v[0], v[1], v[2], n >= 5 ? v[3] : 1.0f}); break;
-        case kLightPosition + 1: {  // spot direction
-            const auto e = xform(mv, {v[0], v[1], v[2], 0});
-            l.spot_dir = {e[0], e[1], e[2]};
-            break;
-        }
-        case kLightPosition + 2: l.spot_exp = v[0]; break;
-        case kLightPosition + 3: l.spot_cutoff = v[0]; break;
-        case kLightPosition + 4: l.atten[0] = v[0]; break;
-        case kLightPosition + 5: l.atten[1] = v[0]; break;
-        case kLightQuadratic: l.atten[2] = v[0]; break;
-        default: break;
-    }
+    auto v = args4(d + 1, n - 1);
+    // From kLightPosition on: position, spot direction, exponent and cutoff, attenuation.
+    const u32 what = cmd < kLightPosition ? 0x1200 + cmd - kLightAmbient : 0x1203 + cmd - kLightPosition;
+    if (cmd == kLightPosition && n < 5) v[3] = 1;
+    set_light(s_.lights[d[0]], what, v, s_.mv.m[s_.mv.top]);
 }
 
 void ImpactGe::material(const u32* d, unsigned n) {
     if (n < 3) return;
-    const u32 face = d[0], pname = d[1];
-    const auto v = args4(d + 2, n - 2);
-    for (unsigned f = 0; f < 2; ++f) {
-        if ((face == 0x404 && f == 1) || (face == 0x405 && f == 0)) continue;
-        Material& m = s_.mat[f];
-        switch (pname) {
-            case 0x1200: m.ambient = v; break;
-            case 0x1201: m.diffuse = v; break;
-            case 0x1202: m.specular = v; break;
-            case 0x1600: m.emission = v; break;
-            case 0x1601: m.shininess = v[0]; break;
-            case 0x1602: m.ambient = m.diffuse = v; break;
-            case 0x1603: m.indexes = {v[0], v[1], v[2]}; break;
-            default: break;
-        }
-    }
+    set_material(s_.mat, d[0], d[1], args4(d + 2, n - 2));
 }
 
 bool ImpactGe::token(u32 cmd, const u32* d, unsigned n) {
@@ -575,9 +452,7 @@ bool ImpactGe::token(u32 cmd, const u32* d, unsigned n) {
 // glColorMaterial: the current colour sets the tracked material parameter.
 void ImpactGe::colour_material() {
     State& s = s_;
-    if (!s.cmat_on) return;
-    const u32 data[6] = {s.cmat_face, s.cmat_param, bits(s.colour_now[0]), bits(s.colour_now[1]), bits(s.colour_now[2]), bits(s.colour_now[3])};
-    material(data, 6);
+    if (s.cmat_on) set_material(s.mat, s.cmat_face, s.cmat_param, s.colour_now);
 }
 
 bool ImpactGe::run_token(u32 cmd, const u32* d, unsigned n) {
@@ -587,7 +462,7 @@ bool ImpactGe::run_token(u32 cmd, const u32* d, unsigned n) {
     const u32 on = w0 != 0;
     switch (cmd) {
         case kMatrixMode: s.matrix_mode = n ? w0 : 0x1700; break;
-        case kLoadIdentity: top() = identity(); break;
+        case kLoadIdentity: top() = kIdentity; break;
         case kPushMatrix:
             switch (s.matrix_mode) {
                 case 0x1701: if (s.proj.top + 1 < 4) s.proj.m[s.proj.top + 1] = s.proj.m[s.proj.top], ++s.proj.top; break;
@@ -607,7 +482,7 @@ bool ImpactGe::run_token(u32 cmd, const u32* d, unsigned n) {
         case kLoadMatrix:
         case kMultMatrix: {
             Mat4 m;
-            argsd(d, n, m.m.data(), 16);
+            argsd(d, n, m.data(), 16);
             if (cmd == kLoadMatrix) top() = m;
             else matrix_mult(m);
             break;
@@ -615,17 +490,14 @@ bool ImpactGe::run_token(u32 cmd, const u32* d, unsigned n) {
         case kRotate: {
             float a[4];
             argsd(d, n, a, 4);
-            matrix_mult(rotate(a[0], a[1], a[2], a[3]));
+            matrix_mult(rotation(a[0], {a[1], a[2], a[3]}));
             break;
         }
         case kTranslate:
         case kScale: {
             float a[3];
             argsd(d, n, a, 3);
-            Mat4 m = identity();
-            if (cmd == kTranslate) m.m[12] = a[0], m.m[13] = a[1], m.m[14] = a[2];
-            else m.m[0] = a[0], m.m[5] = a[1], m.m[10] = a[2];
-            matrix_mult(m);
+            matrix_mult(cmd == kTranslate ? translation(a[0], a[1], a[2]) : scaling(a[0], a[1], a[2]));
             break;
         }
         case kOrtho:
@@ -633,16 +505,16 @@ bool ImpactGe::run_token(u32 cmd, const u32* d, unsigned n) {
             float a[6];
             argsd(d, n, a, 6);
             const float l = a[0], r = a[1], b = a[2], t = a[3], nr = a[4], f = a[5];
-            Mat4 m;
+            Mat4 m{};
             if (r == l || t == b || f == nr) break;
             if (cmd == kOrtho) {
-                m = identity();
-                m.m[0] = 2 / (r - l), m.m[5] = 2 / (t - b), m.m[10] = -2 / (f - nr);
-                m.m[12] = -(r + l) / (r - l), m.m[13] = -(t + b) / (t - b), m.m[14] = -(f + nr) / (f - nr);
+                m = kIdentity;
+                m[0] = 2 / (r - l), m[5] = 2 / (t - b), m[10] = -2 / (f - nr);
+                m[12] = -(r + l) / (r - l), m[13] = -(t + b) / (t - b), m[14] = -(f + nr) / (f - nr);
             } else {
-                m.m[0] = 2 * nr / (r - l), m.m[5] = 2 * nr / (t - b);
-                m.m[8] = (r + l) / (r - l), m.m[9] = (t + b) / (t - b), m.m[10] = -(f + nr) / (f - nr), m.m[11] = -1;
-                m.m[14] = -2 * f * nr / (f - nr);
+                m[0] = 2 * nr / (r - l), m[5] = 2 * nr / (t - b);
+                m[8] = (r + l) / (r - l), m[9] = (t + b) / (t - b), m[10] = -(f + nr) / (f - nr), m[11] = -1;
+                m[14] = -2 * f * nr / (f - nr);
             }
             matrix_mult(m);
             break;
@@ -748,12 +620,12 @@ bool ImpactGe::run_token(u32 cmd, const u32* d, unsigned n) {
                     case 0x1201: v = l.diffuse; break;
                     case 0x1202: v = l.specular; break;
                     case 0x1203: v = l.position; break;
-                    case 0x1204: v = {l.spot_dir[0], l.spot_dir[1], l.spot_dir[2], 0}; break;
-                    case 0x1205: v[0] = l.spot_exp; break;
-                    case 0x1206: v[0] = l.spot_cutoff; break;
-                    case 0x1207: v[0] = l.atten[0]; break;
-                    case 0x1208: v[0] = l.atten[1]; break;
-                    case 0x1209: v[0] = l.atten[2]; break;
+                    case 0x1204: v = {l.direction[0], l.direction[1], l.direction[2], 0}; break;
+                    case 0x1205: v[0] = l.exponent; break;
+                    case 0x1206: v[0] = l.cutoff; break;
+                    case 0x1207: v[0] = l.attenuation[0]; break;
+                    case 0x1208: v[0] = l.attenuation[1]; break;
+                    case 0x1209: v[0] = l.attenuation[2]; break;
                     default: break;
                 }
             } else {
@@ -902,15 +774,15 @@ bool ImpactGe::run_token(u32 cmd, const u32* d, unsigned n) {
         case kRasterPos: {
             const auto obj = args4(d, n);
             const PVertex v = transform(obj);
-            const bool inside = std::abs(v.h[0]) <= v.h[3] && std::abs(v.h[1]) <= v.h[3] && std::abs(v.h[2]) <= v.h[3] && v.h[3] > 0;
+            const bool in_view = !outside(v, s.clip_planes, s.clip_on) && v.clip[3] > 0;
             const GeVertex w = project(v);
             s.raster = {w.x, w.y, w.z};
             s.raster_colour = v.c;
-            s.raster_valid = inside;
-            if (s.select && inside) hit(&w, 1);  // (feedback has only what is drawn)
-            const auto e = v.e;
+            s.raster_valid = in_view;
+            if (s.select && in_view) hit(&w, 1);  // (feedback has only what is drawn)
+            const auto e = v.eye;
             s.raster_dist = std::sqrt(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
-            s.raster_tex = xform(s.tex.m[s.tex.top], s.texcoord);
+            s.raster_tex = times(s.tex.m[s.tex.top], s.texcoord);
             break;
         }
         case kUpdateRasterPos: {
@@ -1230,100 +1102,36 @@ bool ImpactGe::run_token(u32 cmd, const u32* d, unsigned n) {
 
 // ---- vertices ---------------------------------------------------------------
 
-// x to the power y, both positive. A highlight's edge is full of powers too
-// small for a float, which std::pow is slow to find out: it raises the
-// underflow exception. Here a bound shows them to be 0: a float's bits grow
-// by 2^23 for every power of two, and between two of them log2 is at most
-// 0.0861 above a straight line.
-float ImpactGe::power(float x, float y) {
-    const float log2_at_most = static_cast<float>(std::bit_cast<u32>(x)) / 8388608.0f - 127 + 0.0862f;
-    if (y * log2_at_most < -151.0f) return 0;
-    return std::pow(x, y);
-}
-
-// The direction to light `i`, which is at infinity, and the half-way vector
-// to a viewer at infinity: worked out anew only when the light has moved.
-const ImpactGe::FarLight& ImpactGe::far_light(unsigned i) const {
-    FarLight& f = far_[i];
-    const std::array<float, 4>& at = s_.lights[i].position;
-    if (!f.valid || std::memcmp(&f.of, &at, sizeof at) != 0) {
-        f.to = normalised({at[0], at[1], at[2]});
-        f.half = normalised({f.to[0], f.to[1], f.to[2] + 1});
-        f.of = at;
-        f.valid = true;
-    }
-    return f;
-}
-
-// OpenGL's lighting equation at eye position `eye` with object normal `n`
-// (front face, or back with the normal reversed and the back material). In
-// colour index mode the lights' brightness picks an index between the
-// material's three.
-std::array<float, 4> ImpactGe::light(const std::array<float, 4>& eye, const std::array<float, 3>& n0, bool back) const {
+// Of the light, what is the same for all vertices until something about it changes.
+void ImpactGe::describe_lighting() {
+    lighting_known_ = true;
     const State& s = s_;
-    // The normal to eye space: times the inverse transpose of the modelview.
-    const Mat4& inv = mv_inverse();
-    std::array<float, 3> n{n0[0] * inv.m[0] + n0[1] * inv.m[1] + n0[2] * inv.m[2], n0[0] * inv.m[4] + n0[1] * inv.m[5] + n0[2] * inv.m[6],
-                           n0[0] * inv.m[8] + n0[1] * inv.m[9] + n0[2] * inv.m[10]};
-    if (s.normalize) n = normalised(n);
-    if (back) n = {-n[0], -n[1], -n[2]};
-    const Material& m = s.mat[back ? 1 : 0];
-    std::array<float, 3> c{};
-    for (unsigned k = 0; k < 3; ++k) c[k] = m.emission[k] + m.ambient[k] * s.lmodel_ambient[k];
-    float ci_diffuse = 0, ci_specular = 0;
-    const auto brightness = [](const auto& rgb) { return 0.30f * rgb[0] + 0.59f * rgb[1] + 0.11f * rgb[2]; };
-    const std::array<float, 3> p{eye[3] != 0 ? eye[0] / eye[3] : eye[0], eye[3] != 0 ? eye[1] / eye[3] : eye[1], eye[3] != 0 ? eye[2] / eye[3] : eye[2]};
+    gpu::Lighting to{};
+    std::ranges::copy(normal_matrix(s.mv.m[s.mv.top]), to.normal);
+    to.flags = (s.normalize ? gpu::kNormalize : 0) | (s.two_side ? gpu::kTwoSided : 0) |
+               (s.local_viewer ? gpu::kLocalViewer : 0) | (s.fog && !texturing() ? gpu::kFogged : 0);
+    std::copy_n(s.lmodel_ambient.begin(), 3, to.scene), std::copy_n(s.fog_colour.begin(), 3, to.fog);
+    for (u32 i = 0; i < 2; ++i) {
+        const bool tracks = s.cmat_on && (s.cmat_face == 0x408 || s.cmat_face == 0x404 + i);
+        to.side[i] = describe_side(s.mat[i], tracks ? colour_material_parts(s.cmat_param) : 0);
+    }
     for (unsigned i = 0; i < kLights; ++i) {
-        if (!(s.lights_on & (1u << i))) continue;
-        const Light& l = s.lights[i];
-        std::array<float, 3> L;
-        float att = 1;
-        if (l.position[3] == 0) {
-            L = far_light(i).to;
-        } else {
-            const float w = l.position[3];
-            L = {l.position[0] / w - p[0], l.position[1] / w - p[1], l.position[2] / w - p[2]};
-            const float dist = std::sqrt(dot3(L, L));
-            L = normalised(L);
-            const float den = l.atten[0] + l.atten[1] * dist + l.atten[2] * dist * dist;
-            att = den > 0 ? 1 / den : 1;
-            if (l.spot_cutoff != 180) {
-                const float sd = -dot3(L, normalised(l.spot_dir));
-                const float cut = std::cos(l.spot_cutoff * 3.14159265358979f / 180);
-                att *= sd < cut ? 0.0f : std::pow(std::max(sd, 0.0f), l.spot_exp);
-            }
-        }
-        if (att == 0) continue;
-        const float nl = dot3(n, L);
-        std::array<float, 3> term{};
-        for (unsigned k = 0; k < 3; ++k) term[k] = m.ambient[k] * l.ambient[k];
-        if (nl > 0) {
-            for (unsigned k = 0; k < 3; ++k) term[k] += nl * m.diffuse[k] * l.diffuse[k];
-            ci_diffuse += att * nl * brightness(l.diffuse);
-            std::array<float, 3> h;
-            if (!s.local_viewer && l.position[3] == 0) {
-                h = far_light(i).half;
-            } else if (s.local_viewer) {
-                const auto v = normalised({-p[0], -p[1], -p[2]});
-                h = normalised({L[0] + v[0], L[1] + v[1], L[2] + v[2]});
-            } else {
-                h = normalised({L[0], L[1], L[2] + 1});
-            }
-            const float nh = dot3(n, h);
-            if (nh > 0) {
-                const float sp = m.shininess > 0 ? power(nh, m.shininess) : 1.0f;
-                for (unsigned k = 0; k < 3; ++k) term[k] += sp * m.specular[k] * l.specular[k];
-                ci_specular += att * sp * brightness(l.specular);
-            }
-        }
-        for (unsigned k = 0; k < 3; ++k) c[k] += att * term[k];
+        if (!(s.lights_on & 1u << i)) continue;
+        Light l = s.lights[i];
+        if (l.position[3] == 0) l.cutoff = 180;  // (only near lights are spots here)
+        to.lamp[to.lamps++] = describe_lamp(l);
     }
-    if (s.ci) {
-        const auto [ambient, diffuse, specular] = m.indexes;
-        const float index = ambient + ci_diffuse * (1 - std::min(ci_specular, 1.0f)) * (diffuse - ambient) + ci_specular * (specular - ambient);
-        return {std::clamp(std::min(index, specular) / 4095.0f, 0.0f, 1.0f), 0, 0, 1};
-    }
-    return {std::clamp(c[0], 0.0f, 1.0f), std::clamp(c[1], 0.0f, 1.0f), std::clamp(c[2], 0.0f, 1.0f), std::clamp(m.diffuse[3], 0.0f, 1.0f)};
+    if (std::memcmp(&to, &lighting_.is, sizeof to) != 0) lighting_.is = to, lighting_.batch = 0;
+}
+
+// In colour index mode the lights' brightness picks an index between the material's three.
+std::array<float, 4> ImpactGe::light(const Vec3& eye, const Vec3& n, u32 side) {
+    const Material& m = s_.mat[side];
+    if (!s_.ci) return gl::light(lighting(), m, eye, n);
+    const auto [diffuse, specular] = brightness(lighting(), m.shininess, eye, n);
+    const auto [from, to, bright] = m.indexes;
+    const float index = from + diffuse * (1 - std::min(specular, 1.0f)) * (to - from) + specular * (bright - from);
+    return {std::clamp(std::min(index, bright) / 4095.0f, 0.0f, 1.0f), 0, 0, 1};
 }
 
 float ImpactGe::fog_factor(const std::array<float, 4>& eye) const {
@@ -1341,10 +1149,10 @@ ImpactGe::PVertex ImpactGe::transform(const std::array<float, 4>& obj) {
     State& s = s_;
     PVertex v;
     v.edge = s.edge_flag;
-    v.e = xform(s.mv.m[s.mv.top], obj);
-    v.h = xform(s.proj.m[s.proj.top], v.e);
-    if (s.fog && texturing() && !s.ci) v.fog = fog_factor(v.e);  // applied after the texture environment
-    v.t = xform(s.tex.m[s.tex.top], s.texgen_on ? texgen(obj, v.e) : s.texcoord);
+    v.eye = times(s.mv.m[s.mv.top], obj);
+    v.clip = times(s.proj.m[s.proj.top], v.eye);
+    if (s.fog && texturing() && !s.ci) v.fog = fog_factor(v.eye);  // applied after the texture environment
+    v.t = times(s.tex.m[s.tex.top], s.texgen_on ? texgen(obj, v.eye) : s.texcoord);
     if (raw_) {
         // The first vertex has a place of its own, which a fan needs to the end.
         const u32 place = s.nv ? 1 + ++raw_number_ % 63 : 0;
@@ -1356,15 +1164,19 @@ ImpactGe::PVertex ImpactGe::transform(const std::array<float, 4>& obj) {
     return v;
 }
 
-void ImpactGe::shade(PVertex& v, const std::array<float, 3>& normal) const {
+void ImpactGe::shade(PVertex& v, const std::array<float, 3>& normal) {
     const State& s = s_;
     v.c = v.cb = s.colour_now;
     if (s.lighting && !s.unlit) {
-        v.c = light(v.e, normal, false);
-        v.cb = s.two_side ? light(v.e, normal, true) : v.c;
+        const float by = v.eye[3] != 0 ? 1 / v.eye[3] : 1;
+        const Vec3 eye{v.eye[0] * by, v.eye[1] * by, v.eye[2] * by};
+        Vec3 n = normal_to_eye(lighting().normal, normal);
+        if (s.normalize) n = unit(n);
+        v.c = light(eye, n, 0);
+        v.cb = s.two_side ? light(eye, {-n[0], -n[1], -n[2]}, 1) : v.c;
     }
     if (s.fog && (s.ci || !texturing())) {
-        const float f = fog_factor(v.e);
+        const float f = fog_factor(v.eye);
         if (s.ci) {
             v.c[0] = v.cb[0] = v.c[0] + (1 - f) * static_cast<float>(s.fog_index) / 4095.0f;
         } else {
@@ -1424,21 +1236,15 @@ GeCorner& ImpactGe::corner(const PVertex& v) {
     GeCorner& k = corners_[number & 63];
     if (k.number == number) return k;
     k.number = number, k.batch = 0;
-    k.outside = v.h[3] <= 0 ? 1u << 12 : 0;
-    for (unsigned i = 0; i < 3; ++i) k.outside |= (v.h[3] + v.h[i] < 0 ? 1u : 0) << 2 * i | (v.h[3] - v.h[i] < 0 ? 2u : 0) << 2 * i;
-    for (u32 planes = s.clip_on & 0x3F; planes; planes &= planes - 1) {
-        const unsigned p = static_cast<unsigned>(std::countr_zero(planes));
-        const auto& q = s.clip_planes[p];
-        if (q[0] * v.e[0] + q[1] * v.e[1] + q[2] * v.e[2] + q[3] * v.e[3] < 0) k.outside |= 1u << (6 + p);
-    }
+    k.outside = outside(v, s.clip_planes, s.clip_on) | (v.clip[3] <= 0 ? 1u << 12 : 0);
     if (k.outside) return k;
     const GeVertex w = project(v);
     vb::gpu::Corner& to = k.at;
     to.x = w.x, to.y = w.y, to.z = w.z, to.q = w.w;
-    const float by = v.e[3] != 0 ? 1 / v.e[3] : 1;
-    for (unsigned i = 0; i < 3; ++i) to.eye[i] = v.e[i] * by, to.normal[i] = v.cb[i];
+    const float by = v.eye[3] != 0 ? 1 / v.eye[3] : 1;
+    for (unsigned i = 0; i < 3; ++i) to.eye[i] = v.eye[i] * by, to.normal[i] = v.cb[i];
     k.lit = s.lighting && !s.unlit;
-    to.fog = s.fog ? fog_factor(v.e) : 1;
+    to.fog = s.fog ? fog_factor(v.eye) : 1;
     auto colour = v.c;
     if (!k.lit && s.fog && !texturing()) for (unsigned i = 0; i < 3; ++i) colour[i] = to.fog * colour[i] + (1 - to.fog) * s.fog_colour[i];
     std::copy(colour.begin(), colour.end(), to.colour);
@@ -1446,44 +1252,12 @@ GeCorner& ImpactGe::corner(const PVertex& v) {
     return k;
 }
 
-// Of the light, what is the same for all corners until something about it changes.
-void ImpactGe::describe_lighting() {
-    using namespace vb::gpu;
-    const State& s = s_;
-    lighting_known_ = true;
-    Lighting to{};
-    const auto put = [](const auto& from, float* at) { std::copy_n(from.begin(), 3, at); };
-    const Mat4& inv = mv_inverse();
-    for (unsigned r = 0; r < 3; ++r) for (unsigned c = 0; c < 3; ++c) to.normal[r + 3 * c] = inv.m[4 * r + c];
-    to.flags = (s.normalize ? gpu::kNormalize : 0) | (s.two_side ? gpu::kTwoSided : 0) |
-               (s.local_viewer ? gpu::kLocalViewer : 0) | (s.fog && !texturing() ? gpu::kFogged : 0);
-    put(s.lmodel_ambient, to.scene), put(s.fog_colour, to.fog);
-    for (unsigned i = 0; i < 2; ++i) {
-        const Material& m = s.mat[i];
-        Side& side = to.side[i];
-        if (s.cmat_on && (s.cmat_face == 0x408 || s.cmat_face == 0x404 + i)) side.from_colour = colour_material_parts(s.cmat_param);
-        if (!(side.from_colour & 1)) put(m.ambient, side.ambient);
-        if (!(side.from_colour & 2)) std::copy(m.diffuse.begin(), m.diffuse.end(), side.diffuse);
-        if (!(side.from_colour & 4)) put(m.specular, side.specular);
-        if (!(side.from_colour & 8)) put(m.emission, side.emission);
-        side.shininess = m.shininess;
-    }
-    for (unsigned i = 0; i < kLights; ++i) {
-        const Light& l = s.lights[i];
-        // (Only near lights are spots here.)
-        const float cutoff = l.position[3] != 0 ? l.spot_cutoff : 180;
-        if (s.lights_on & 1u << i)
-            to.lamp[to.lamps++] = describe_lamp({l.ambient, l.diffuse, l.specular, l.position, l.spot_dir, l.atten, cutoff, l.spot_exp});
-    }
-    if (std::memcmp(&to, &lighting_.is, sizeof to) != 0) lighting_.is = to, lighting_.batch = 0;
-}
-
 // Clip coordinates to window coordinates (relative to the window, y up).
 GeVertex ImpactGe::project(const PVertex& v) const {
     const State& s = s_;
     GeVertex w;
-    const float iw = v.h[3] != 0 ? 1 / v.h[3] : 1;
-    const float nx = v.h[0] * iw, ny = v.h[1] * iw, nz = v.h[2] * iw;
+    const float iw = v.clip[3] != 0 ? 1 / v.clip[3] : 1;
+    const float nx = v.clip[0] * iw, ny = v.clip[1] * iw, nz = v.clip[2] * iw;
     w.x = s.viewport[0] + (nx + 1) * s.viewport[2] / 2;
     w.y = s.viewport[1] + (ny + 1) * s.viewport[3] / 2;
     const float n = s.depth_range[0], f = s.depth_range[1];
@@ -1667,7 +1441,7 @@ void ImpactGe::eval_vertex(unsigned dims, float u, float v) {
     if (make_normal) {
         if (maps[0].comps == 4)
             for (unsigned c = 0; c < 3; ++c) du[c] = du[c] * place[3] - place[c] * du[3], dv[c] = dv[c] * place[3] - place[c] * dv[3];
-        s.normal = normalised({du[1] * dv[2] - du[2] * dv[1], du[2] * dv[0] - du[0] * dv[2], du[0] * dv[1] - du[1] * dv[0]});
+        s.normal = unit({du[1] * dv[2] - du[2] * dv[1], du[2] * dv[0] - du[0] * dv[2], du[0] * dv[1] - du[1] * dv[0]});
     } else if (maps[2].comps) {
         const auto r = at(2, {0, 0, 1, 0}, false);
         s.normal = {r[0], r[1], r[2]};
@@ -1720,86 +1494,6 @@ void ImpactGe::surface_mesh(const u32* d) {
     s.prim = kNone, raw_ = false;
 }
 
-// Sutherland-Hodgman against the view volume and the user planes.
-unsigned ImpactGe::clip_polygon(PVertex* v, unsigned n) const {
-    // Mostly everything is in view.
-    if (!(s_.clip_on & 0x3F)) {
-        bool in = true;
-        for (unsigned i = 0; i < n && in; ++i) {
-            const auto& h = v[i].h;
-            in = (h[3] + h[0] >= 0) & (h[3] - h[0] >= 0) & (h[3] + h[1] >= 0) & (h[3] - h[1] >= 0) & (h[3] + h[2] >= 0) & (h[3] - h[2] >= 0);
-        }
-        if (in) return n;
-    }
-    std::array<PVertex, kMaxPoly>& tmp = clipped_;
-    for (unsigned plane = 0; plane < 12 && n; ++plane) {
-        if (plane >= 6 && !(s_.clip_on & (1u << (plane - 6)))) continue;
-        auto dist = [&](const PVertex& p) {
-            switch (plane) {
-                case 0: return p.h[3] + p.h[0];
-                case 1: return p.h[3] - p.h[0];
-                case 2: return p.h[3] + p.h[1];
-                case 3: return p.h[3] - p.h[1];
-                case 4: return p.h[3] + p.h[2];
-                case 5: return p.h[3] - p.h[2];
-                default: {
-                    const auto& q = s_.clip_planes[plane - 6];
-                    return q[0] * p.e[0] + q[1] * p.e[1] + q[2] * p.e[2] + q[3] * p.e[3];
-                }
-            }
-        };
-        bool all_in = true;
-        for (unsigned i = 0; i < n && all_in; ++i) all_in = dist(v[i]) >= 0;
-        if (all_in) continue;
-        unsigned m = 0;
-        for (unsigned i = 0; i < n; ++i) {
-            const PVertex& a = v[i];
-            const PVertex& b = v[(i + 1) % n];
-            const float da = dist(a), db = dist(b);
-            if (da >= 0 && m < kMaxPoly) tmp[m++] = a;
-            if ((da >= 0) != (db >= 0) && m < kMaxPoly) {
-                // Leaving, the new edge runs along the clip boundary: a
-                // boundary edge. Entering, it is the rest of a's edge.
-                tmp[m] = lerp(a, b, da / (da - db));
-                tmp[m++].edge = da >= 0 ? 1 : a.edge;
-            }
-        }
-        std::copy_n(tmp.begin(), m, v);
-        n = m;
-    }
-    return n;
-}
-
-bool ImpactGe::clip_line(PVertex& a, PVertex& b) const {
-    float t0 = 0, t1 = 1;
-    for (unsigned plane = 0; plane < 12; ++plane) {
-        if (plane >= 6 && !(s_.clip_on & (1u << (plane - 6)))) continue;
-        auto dist = [&](const PVertex& p) {
-            switch (plane) {
-                case 0: return p.h[3] + p.h[0];
-                case 1: return p.h[3] - p.h[0];
-                case 2: return p.h[3] + p.h[1];
-                case 3: return p.h[3] - p.h[1];
-                case 4: return p.h[3] + p.h[2];
-                case 5: return p.h[3] - p.h[2];
-                default: {
-                    const auto& q = s_.clip_planes[plane - 6];
-                    return q[0] * p.e[0] + q[1] * p.e[1] + q[2] * p.e[2] + q[3] * p.e[3];
-                }
-            }
-        };
-        const float da = dist(a), db = dist(b);
-        if (da < 0 && db < 0) return false;
-        if (da < 0) t0 = std::max(t0, da / (da - db));
-        else if (db < 0) t1 = std::min(t1, da / (da - db));
-    }
-    if (t0 > t1) return false;
-    const PVertex oa = a, ob = b;
-    if (t0 > 0) a = lerp(oa, ob, t0);
-    if (t1 < 1) b = lerp(oa, ob, t1);
-    return true;
-}
-
 bool ImpactGe::culled(bool front, float area) const {
     if (!s_.cull) return false;
     return area == 0 || (s_.cull_mode == 0x404 ? front : s_.cull_mode == 0x408 || !front);
@@ -1814,20 +1508,17 @@ bool ImpactGe::raw_polygon(std::span<const PVertex* const> v, const PVertex& pro
     for (unsigned i = 0; i < n; ++i) k[i] = &corner(*v[i]), outside |= k[i]->outside, everywhere &= k[i]->outside;
     if (everywhere) return true;
     if (outside) return false;
-    float area = 0;
-    for (unsigned i = 0; i < n; ++i) {
-        const auto &a = k[i]->at, &b = k[i + 1 == n ? 0 : i + 1]->at;
-        area += a.x * b.y - b.x * a.y;
-    }
-    const bool front = (area > 0) == (s.front_ccw != 0);
-    if (culled(front, area)) return true;
+    const float size = area(n, [&](std::size_t i) -> const vb::gpu::Corner& { return k[i]->at; });
+    const bool front = (size > 0) == (s.front_ccw != 0);
+    if (culled(front, size)) return true;
     float offset = 0;
     if (s.polygon_offset_on & 1) {
+        window_.resize(n);
         for (unsigned i = 0; i < n; ++i) window_[i].x = k[i]->at.x, window_[i].y = k[i]->at.y, window_[i].z = k[i]->at.z;
         offset = depth_offset(window_.data(), n);
     }
     const GeDraw& d = draw();
-    if (k[0]->lit && !lighting_known_) describe_lighting();
+    if (k[0]->lit) lighting();
     GeCorner* const flat = s.smooth ? nullptr : &corner(provoking);
     for (unsigned i = 1; i + 1 < n; ++i) {
         if (raster_.ge_raw(d, {k[0], k[i], k[i + 1]}, flat, !front, offset, lighting_)) continue;
@@ -1849,24 +1540,29 @@ bool ImpactGe::raw_polygon(std::span<const PVertex* const> v, const PVertex& pro
 void ImpactGe::polygon(std::span<const PVertex* const> of, const PVertex& last, bool all_edges) {
     State& s = s_;
     if (raw_ && raw_polygon(of, last)) return;
-    PVertex* const v = poly_.data();
-    unsigned n = static_cast<unsigned>(of.size());
-    for (unsigned i = 0; i < n; ++i) {
-        v[i] = raw_ ? settled(*of[i]) : *of[i];
-        if (all_edges) v[i].edge = 1;
+    std::vector<PVertex>& v = poly_;
+    v.clear();
+    u32 cut = 0, everywhere = ~0u;
+    for (const PVertex* x : of) {
+        v.push_back(raw_ ? settled(*x) : *x);
+        if (all_edges) v.back().edge = 1;
+        const u32 planes = outside(*x, s.clip_planes, s.clip_on);
+        cut |= planes, everywhere &= planes;
     }
+    if (everywhere) return;
     const PVertex provoking = raw_ && !s.smooth ? settled(last) : last;
-    n = clip_polygon(v, n);
+    clip_polygon(v, clipped_, cut, s.clip_planes, true);
+    const unsigned n = static_cast<unsigned>(v.size());
     if (n < 3) return;
+    window_.resize(n);
     GeVertex* const w = window_.data();
     for (unsigned i = 0; i < n; ++i) {
-        if (v[i].h[3] <= 0) return;
+        if (v[i].clip[3] <= 0) return;
         w[i] = project(v[i]);
     }
-    float area = 0;
-    for (unsigned i = 0; i < n; ++i) area += w[i].x * w[(i + 1) % n].y - w[(i + 1) % n].x * w[i].y;
-    const bool front = (area > 0) == (s.front_ccw != 0);
-    if (culled(front, area)) return;
+    const float size = area(n, [&](std::size_t i) -> const GeVertex& { return w[i]; });
+    const bool front = (size > 0) == (s.front_ccw != 0);
+    if (culled(front, size)) return;
     const bool back_colours = s.lighting && s.two_side && !front;
     if (back_colours)
         for (unsigned i = 0; i < n; ++i) w[i].c = v[i].cb;
@@ -1914,21 +1610,15 @@ void ImpactGe::polygon(std::span<const PVertex* const> of, const PVertex& last, 
 float ImpactGe::depth_offset(const GeVertex* w, unsigned n) const {
     const auto& po = s_.polygon_offset;
     float m = 0;
-    for (unsigned k = 1; k + 1 < n && m == 0; ++k) {
-        const float ux = w[k].x - w[0].x, uy = w[k].y - w[0].y, uz = w[k].z - w[0].z;
-        const float vx = w[k + 1].x - w[0].x, vy = w[k + 1].y - w[0].y, vz = w[k + 1].z - w[0].z;
-        const float a = ux * vy - uy * vx;
-        if (a == 0) continue;
-        m = std::max(std::abs((uz * vy - uy * vz) / a), std::abs((ux * vz - uz * vx) / a));
-    }
+    for (unsigned k = 1; k + 1 < n && m == 0; ++k) m = steepness(w[0], w[k], w[k + 1]);
     return po[0] * m + (po[2] == 1.0f ? po[1] * kZMax : po[1] * po[2]);
 }
 
 void ImpactGe::line(PVertex a, PVertex b, bool restart) {
     State& s = s_;
     if (restart) s.stipple_pos = 0;
-    if (!clip_line(a, b)) return;
-    if (a.h[3] <= 0 || b.h[3] <= 0) return;
+    if (!clip_line(a, b, s.clip_planes, s.clip_on)) return;
+    if (a.clip[3] <= 0 || b.clip[3] <= 0) return;
     GeVertex wa = project(a);
     const GeVertex wb = project(b);
     if (s.select) return hit(&wa, 1), hit(&wb, 1);
@@ -1941,9 +1631,7 @@ void ImpactGe::line(PVertex a, PVertex b, bool restart) {
 }
 
 void ImpactGe::point(const PVertex& v) {
-    for (unsigned k = 0; k < 3; ++k)
-        if (std::abs(v.h[k]) > v.h[3]) return;
-    if (v.h[3] <= 0) return;
+    if (outside(v, s_.clip_planes, s_.clip_on) || v.clip[3] <= 0) return;
     GeVertex w = project(v);
     if (s_.select) return hit(&w, 1);
     if (s_.feedback) return feedback(0x701, &w, 1);
@@ -2557,18 +2245,6 @@ u32 ImpactGe::te_reg(u32 reg) const {
 // context's TEXMODE1 enables the TE.
 bool ImpactGe::texturing() const { return s_.tex_on && (s_.te[0] & 1); }
 
-// The inverse of the current modelview (identity when it has none), kept
-// until the modelview changes: lighting needs it for every vertex.
-const ImpactGe::Mat4& ImpactGe::mv_inverse() const {
-    const Mat4& m = s_.mv.m[s_.mv.top];
-    if (!inv_valid_ || std::memcmp(&inv_of_, &m, sizeof m) != 0) {
-        if (!invert(m, inv_)) inv_ = identity();
-        inv_of_ = m;
-        inv_valid_ = true;
-    }
-    return inv_;
-}
-
 // The texture registers as the TE samples with them.
 GeTexture ImpactGe::tex_state() const {
     const State& s = s_;
@@ -2590,21 +2266,16 @@ GeTexture ImpactGe::tex_state() const {
 
 // The vertex's texture coordinates before the texture matrix: the current
 // ones, with the generated ones where generation is on.
-std::array<float, 4> ImpactGe::texgen(const std::array<float, 4>& obj, const std::array<float, 4>& eye) const {
+std::array<float, 4> ImpactGe::texgen(const std::array<float, 4>& obj, const std::array<float, 4>& eye) {
     const State& s = s_;
     std::array<float, 4> tc = s.texcoord;
-    auto dot4 = [](const std::array<float, 4>& a, const std::array<float, 4>& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]; };
     std::array<float, 2> sphere{};
     if (s.texgen_on & 3 && (s.texgen_mode[0] == 2 || s.texgen_mode[1] == 2)) {
         // The reflection of the eye-space view vector about the normal.
-        const Mat4& inv = mv_inverse();
-        const auto& n0 = s.normal;
-        std::array<float, 3> nn = normalised({n0[0] * inv.m[0] + n0[1] * inv.m[1] + n0[2] * inv.m[2],
-                                              n0[0] * inv.m[4] + n0[1] * inv.m[5] + n0[2] * inv.m[6],
-                                              n0[0] * inv.m[8] + n0[1] * inv.m[9] + n0[2] * inv.m[10]});
+        const Vec3 nn = unit(normal_to_eye(lighting().normal, s.normal));
         const float ew = eye[3] != 0 ? eye[3] : 1;
-        const std::array<float, 3> u = normalised({eye[0] / ew, eye[1] / ew, eye[2] / ew});
-        const float nu = dot3(nn, u);
+        const std::array<float, 3> u = unit({eye[0] / ew, eye[1] / ew, eye[2] / ew});
+        const float nu = dot(nn, u);
         const std::array<float, 3> r{u[0] - 2 * nn[0] * nu, u[1] - 2 * nn[1] * nu, u[2] - 2 * nn[2] * nu};
         const float m = 2 * std::sqrt(r[0] * r[0] + r[1] * r[1] + (r[2] + 1) * (r[2] + 1));
         if (m > 0) sphere = {r[0] / m + 0.5f, r[1] / m + 0.5f};
@@ -2612,11 +2283,11 @@ std::array<float, 4> ImpactGe::texgen(const std::array<float, 4>& obj, const std
     for (unsigned i = 0; i < 4; ++i) {
         if (!(s.texgen_on & (1u << i))) continue;
         switch (s.texgen_mode[i]) {
-            case 0: tc[i] = dot4(s.texgen_obj[i], obj); break;
+            case 0: tc[i] = dot(s.texgen_obj[i], obj); break;
             case 2:
                 if (i < 2) tc[i] = sphere[i];
                 break;
-            default: tc[i] = dot4(s.texgen_eye[i], eye); break;
+            default: tc[i] = dot(s.texgen_eye[i], eye); break;
         }
     }
     return tc;

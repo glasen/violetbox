@@ -28,6 +28,9 @@
 #include <vector>
 
 #include "core/types.h"
+#include "graphics/clipping.h"
+#include "graphics/lighting.h"
+#include "graphics/vectors.h"
 #include "graphics/gpu/corners.h"
 
 namespace vb::ip22 {
@@ -198,32 +201,22 @@ public:
     static constexpr unsigned kLights = 8;
     static constexpr float kZMax = 16777215.0f;
 
-    struct Mat4 {
-        std::array<float, 16> m{};  // column major, as OpenGL
-    };
+    using Mat4 = gl::Matrix;
     template <unsigned N>
     struct Stack {
         std::array<Mat4, N> m{};
         u32 top = 0;
     };
-    struct Light {
-        std::array<float, 4> ambient{}, diffuse{}, specular{}, position{};  // position in eye space
-        std::array<float, 3> spot_dir{};  // eye space
-        float spot_exp = 0, spot_cutoff = 180;
-        std::array<float, 3> atten{};  // constant, linear, quadratic
-    };
-    struct Material {
-        std::array<float, 4> ambient{}, diffuse{}, specular{}, emission{};
-        float shininess = 0;
-        std::array<float, 3> indexes{};
-    };
+    using Light = gl::Light;
+    using Material = gl::Material;
     // The vertex as the pipeline carries it: clip position, eye position,
     // front and back colours, texture coordinates, fog factor, and its edge
     // flag (the edge it starts is a boundary edge).
     struct PVertex {
-        std::array<float, 4> h{}, e{}, c{}, cb{}, t{};
+        std::array<float, 4> clip{}, eye{}, c{}, cb{}, t{};
         float fog = 1;
         u32 edge = 1;
+        PVertex between(const PVertex& b, float t) const;
     };
     static constexpr unsigned kMaxPoly = 64;
 
@@ -261,7 +254,7 @@ public:
         u32 fog_index = 0;
         // user clip planes, eye space
         u32 clip_on = 0;
-        std::array<std::array<float, 4>, 6> clip_planes{};
+        gl::Planes clip_planes{};
         // rasterisation
         u32 smooth = 1, cull = 0, cull_mode = 0x405, front_ccw = 1, edge_flag = 1;
         std::array<u32, 2> polygon_mode{0x1B02, 0x1B02};
@@ -390,8 +383,6 @@ public:
     };
 
     explicit ImpactGe(ImpactRaster& raster);
-    // std::pow of two positive numbers, quicker where the result is 0.
-    static float power(float x, float y);
     void reset();
 
     // One GE token with its data words (already converted to floats where
@@ -464,8 +455,13 @@ private:
     void matrix_mult(const Mat4& m);
     Mat4 mvp() const;
     PVertex transform(const std::array<float, 4>& obj);
-    std::array<float, 4> light(const std::array<float, 4>& eye, const std::array<float, 3>& n, bool back) const;
-    void shade(PVertex& v, const std::array<float, 3>& normal) const;  // its colours, in the current state
+    const gpu::Lighting& lighting() {
+        if (!lighting_known_) describe_lighting();
+        return lighting_.is;
+    }
+    void describe_lighting();
+    std::array<float, 4> light(const gl::Vec3& eye, const gl::Vec3& n, u32 side);  // both in eye space
+    void shade(PVertex& v, const std::array<float, 3>& normal);  // its colours, in the current state
     float fog_factor(const std::array<float, 4>& eye) const;
     GeVertex project(const PVertex& v) const;
     void vertex(const std::array<float, 4>& obj);
@@ -478,7 +474,6 @@ private:
     PVertex settled(const PVertex& raw);  // lit here
     void settle();            // all that are held; the rest of the primitive is not raw
     GeCorner& corner(const PVertex& raw);
-    void describe_lighting();
     bool raw_polygon(std::span<const PVertex* const> v, const PVertex& provoking);
     bool culled(bool front, float area) const;
     void colour_material();
@@ -495,8 +490,6 @@ private:
     void tram_restore(const u32* words, unsigned n);
     void line(PVertex a, PVertex b, bool restart);
     void point(const PVertex& v);
-    unsigned clip_polygon(PVertex* v, unsigned n) const;
-    bool clip_line(PVertex& a, PVertex& b) const;
     void light_param(u32 cmd, const u32* d, unsigned n);
     void material(const u32* d, unsigned n);
     void clear_colour_buffer();
@@ -514,13 +507,12 @@ private:
     void colour_write_masks(u32& lsb, u32& msb) const;
     std::array<int, 4> scissor_rect() const;
 
-    const Mat4& mv_inverse() const;
     bool te_write(u32 reg, u32 v);
     u32 te_reg(u32 reg) const;
     unsigned table_entry_ = 0;  // of the texture colour tables, the next written
     bool texturing() const;
     GeTexture tex_state() const;
-    std::array<float, 4> texgen(const std::array<float, 4>& obj, const std::array<float, 4>& eye) const;
+    std::array<float, 4> texgen(const std::array<float, 4>& obj, const std::array<float, 4>& eye);
     void tex_load(const u32* words, unsigned n);
     void tex_load_slice(const u32* words, unsigned n, unsigned slice);
 
@@ -539,29 +531,17 @@ private:
     State s_;
     // polygon()'s working space, too large to set up anew
     // for every vertex.
-    std::array<PVertex, kMaxPoly> poly_{};
-    std::array<GeVertex, kMaxPoly> window_{};
-    mutable std::array<PVertex, kMaxPoly> clipped_{};  // clip_polygon()'s
+    std::vector<PVertex> poly_, clipped_;
+    std::vector<GeVertex> window_;
     GeDraw draw_;              // draw()'s last answer,
     bool draw_known_ = false;  // which still holds
     u64 draw_serial_ = 0;
     bool raw_ = false;  // the primitive's vertices are
     u32 raw_number_ = 0;
     std::array<GeCorner, 64> corners_{};  // of the latest; the first is the current primitive's first vertex
-    GeLighting lighting_;           // what they are lit with,
+    GeLighting lighting_;           // what stays the same about the light from vertex to vertex,
     bool lighting_known_ = false;  // if that still holds
     bool bracket_ = false;
-    // mv_inverse's cache: the modelview it was made from, and its inverse.
-    mutable Mat4 inv_of_, inv_;
-    mutable bool inv_valid_ = false;
-    // The same for lights at infinity: the position, and what light() needs.
-    struct FarLight {
-        std::array<float, 4> of{};
-        std::array<float, 3> to{}, half{};
-        bool valid = false;
-    };
-    const FarLight& far_light(unsigned i) const;
-    mutable std::array<FarLight, kLights> far_{};
     // Selection's result, a record a hit: its number, how many names, the
     // nearest and farthest depth, the names. The board has two geometry
     // engines, whose results libGLcore merges by number: all is in the first.
