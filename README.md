@@ -29,12 +29,12 @@ built in; SGI's original PROMs work too.
 <table>
   <tr>
     <td width="33%"><img src="docs/screenshots/onyx-builtin-prom.png" alt="The menu of Violetbox's built-in PROM on an Onyx with four R10000 processors, RealityEngine2 with RM5 raster boards and 1 GB of memory"></td>
-    <td width="33%"><img src="docs/screenshots/indy-prom-menu.png" alt="The System Maintenance Menu of the Indy's boot PROM"></td>
+    <td width="33%"><img src="docs/screenshots/indy-prom-menu.png" alt="The menu of Violetbox's built-in PROM on the Indy"></td>
     <td width="33%"><img src="docs/screenshots/irix53-login.png" alt="The graphical login of IRIX 5.3"></td>
   </tr>
   <tr>
     <td align="center"><sub>The built-in PROM on the largest Onyx</sub></td>
-    <td align="center"><sub>SGI's PROM of the Indy, from a dump</sub></td>
+    <td align="center"><sub>The built-in PROM on the Indy</sub></td>
     <td align="center"><sub>The login of IRIX 5.3</sub></td>
   </tr>
 </table>
