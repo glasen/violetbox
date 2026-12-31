@@ -546,8 +546,8 @@ with performance layers on top that must give exactly the same results:
   appear one below the other. Missing are the sound option's serial ports, the
   parallel port and the hardware's error registers.
 - **[Faults of IRIX](docs/IRIX-FINDINGS.md)** look like the emulator's: 5.3 and its patches 1332 and 1826
-- **[SGI's patches](docs/IRIX-PATCHES.md)** for 5.3 and 6.5.22, and what they solve
   have several in OpenGL, IRIS GL and the X server that 6.5.22 does not have.
+- **[SGI's patches](docs/IRIX-PATCHES.md)** for 5.3 and 6.5.22, and what they solve
 - **Nothing was compared with a real machine:** the emulation follows SGI's
   documents and what IRIX and its programs expect.
 - Other systems than IRIX have not been tried.
