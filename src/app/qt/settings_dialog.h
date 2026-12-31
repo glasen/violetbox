@@ -32,7 +32,6 @@ public:
     static constexpr const char* kDiscFilter = "CD-ROM images (*.iso *.img *.bin *.raw *.cdr);;All files (*)";
     static constexpr const char* kNvramFilter = "NVRAM images (*.bin *.nvram *.nvr);;All files (*)";
     static constexpr const char* kDiskFilter = "Disk images (*.img *.raw *.dsk *.hd *.hdd);;All files (*)";
-    static constexpr const char* kSettingsFilter = "Settings (*.ini *.conf *.cfg);;All files (*)";
     // Where a file chooser starts: beside `current`, else in that folder of
     // the user's Violetbox folder.
     static QString share_help();  // how to use the shared folder in IRIX

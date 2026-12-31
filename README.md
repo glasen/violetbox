@@ -298,7 +298,6 @@ stays open, and if you close it, Violetbox ends with the machine.
 - **Settings** covers everything the command-line options do, and the machine's name.
 - **Delete** moves the machine's settings to the trash. Its disk and NVRAM are
   kept, unless you choose to move them there too.
-- *Machine > Add from Settings File* puts a machine described by a settings file on the list.
 
 Violetbox keeps each machine's settings in `~/.config/violetbox/machines/NAME.ini` and its
 other files in `~/.local/share/violetbox` (or where `XDG_CONFIG_HOME` and

@@ -162,7 +162,6 @@ MachinesWindow::MachinesWindow(const WindowOptions& options) : options_(options)
     const auto icon = [this](const char* name, QStyle::StandardPixmap other) { return QIcon::fromTheme(name, style()->standardIcon(other)); };
     QMenu* menu = menuBar()->addMenu("Machine");
     QAction* make = menu->addAction(icon("document-new", QStyle::SP_FileIcon), "New...", this, &MachinesWindow::new_machine);
-    menu->addAction("Add from Settings File...", this, &MachinesWindow::add_from_file);
     menu->addSeparator();
     settings_ = menu->addAction(icon("preferences-system", QStyle::SP_FileDialogDetailedView), "Settings...", this, [this] { open_settings(0); });
     copy_ = menu->addAction(icon("edit-copy", QStyle::SP_FileDialogNewFolder), "Copy...", this, &MachinesWindow::copy);
@@ -258,16 +257,6 @@ void MachinesWindow::warn(const QString& text) { QMessageBox::warning(this, "Vio
 void MachinesWindow::new_machine() {
     NewMachineDialog dialog(this);
     if (dialog.exec() == QDialog::Accepted) fill(dialog.name());
-}
-
-void MachinesWindow::add_from_file() {
-    const QString f = QFileDialog::getOpenFileName(this, "Add from Settings File", QDir::homePath(), SettingsDialog::kSettingsFilter);
-    if (f.isEmpty()) return;
-    Settings s;
-    std::string error;
-    const std::string name = free_machine_name(QFileInfo(f).completeBaseName().toStdString());
-    if (load_settings(f.toStdString(), s, error) && check_files_unshared(s, {}, error) && add_machine(name, s, error)) fill(str(name));
-    else warn("No machine was added:\n\n" + str(error));
 }
 
 void MachinesWindow::copy() {

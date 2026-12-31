@@ -38,7 +38,6 @@ private:
     void show_preview();
     void warn(const QString& text);
     void new_machine();
-    void add_from_file();
     void copy();
     void remove();
     void open_settings(int page);
