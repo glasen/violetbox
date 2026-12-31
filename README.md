@@ -12,7 +12,7 @@ built in; SGI's original PROMs work too.
 
 <p align="center">
   <img src="docs/screenshots/irix53-onyx-fsn.png" alt="IRIX 5.3 on the emulated Onyx with RealityEngine²: fsn shows /usr/lib as a landscape, a spotlight on the file libInventor.so.2" width="100%"><br>
-  <sub>IRIX 5.3 on the Onyx: SGI's <code>fsn</code>, the 3D file manager from the film Jurassic Park</sub>
+  <sub>“It's a UNIX system! I know this!”</sub>
 </p>
 
 <table>
