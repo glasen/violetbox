@@ -17,6 +17,7 @@ const uint kBinWords = kItemWords + 1u;    // a tile's items: which words are no
 struct Tiles {
     int tx0, ty0, ntx, nty;  // the batch's tiles of 8 x 8 pixels
     uint items, big_words;   // items, and words of them with large ones
+    uint raws;               // items that the geometry shader makes (corners.h)
 };
 
 #ifdef __cplusplus

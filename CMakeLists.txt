@@ -145,17 +145,14 @@ foreach(board ip22 ip19)
   set(VB_SHADER_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/machine/${board}/gpu)
   file(MAKE_DIRECTORY ${VB_SHADER_OUTPUT}/${board})
   # Sorting into tiles is the same for all boards; the rest is in the board's folder.
-  set(VB_SHADERS ${VB_TILE_SHADERS}/small.comp ${VB_TILE_SHADERS}/large.comp ${VB_SHADER_SOURCES}/draw.comp)
-  if(board STREQUAL ip19)
-    list(APPEND VB_SHADERS ${VB_SHADER_SOURCES}/geometry.comp)
-  endif()
+  set(VB_SHADERS ${VB_TILE_SHADERS}/small.comp ${VB_TILE_SHADERS}/large.comp ${VB_SHADER_SOURCES}/geometry.comp ${VB_SHADER_SOURCES}/draw.comp)
   foreach(source ${VB_SHADERS})
     get_filename_component(shader ${source} NAME_WE)
     add_custom_command(OUTPUT ${VB_SHADER_OUTPUT}/${board}/${shader}.spv.inc
       COMMAND ${VB_GLSLC} -O --target-env=vulkan1.2 -mfmt=c -I${VB_SHADER_SOURCES} -I${VB_TILE_SHADERS}
               ${source} -o ${VB_SHADER_OUTPUT}/${board}/${shader}.spv.inc
       DEPENDS ${source} ${VB_SHADER_SOURCES}/common.glsl ${VB_SHADER_SOURCES}/layout.h
-              ${VB_TILE_SHADERS}/tiles.glsl ${VB_TILE_SHADERS}/tiles.h
+              ${VB_TILE_SHADERS}/tiles.glsl ${VB_TILE_SHADERS}/tiles.h ${VB_TILE_SHADERS}/corners.glsl ${VB_TILE_SHADERS}/corners.h
       COMMENT "Compiling shader ${board}/${shader}.comp"
       VERBATIM)
     target_sources(vb_emu PRIVATE ${VB_SHADER_OUTPUT}/${board}/${shader}.spv.inc)

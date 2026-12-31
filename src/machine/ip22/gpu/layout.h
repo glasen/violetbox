@@ -4,11 +4,11 @@
 #ifndef VB_IMPACT_GPU_LAYOUT_H
 #define VB_IMPACT_GPU_LAYOUT_H
 #ifdef __cplusplus
-#include "graphics/gpu/tiles.h"
+#include "graphics/gpu/corners.h"
 namespace vb::ip22::gpu {
 using namespace vb::gpu;
 #else
-#include "tiles.h"
+#include "corners.h"
 #endif
 
 const uint kStates = 64u;  // to a batch, at most
@@ -32,6 +32,7 @@ const uint kDetail = 1u << 26;
 
 struct State {
     uint flags;
+    int ox, oy;  // the window in the framebuffer
     uint type, op, mask_lo, mask_hi;  // pixel type, logic op, plane mask
     uint alpha_func;
     float alpha_ref;
@@ -68,7 +69,6 @@ const uint kClearZst = 6u;     // u[0], u[1]: value and mask
 struct Item {
     uint kind, state;
     int xa, xb, ya, yb;  // its box, window coordinates
-    int ox, oy;          // the window
     float x[3], y[3], z[3], fog[3];
     float c[12], tq[9];  // colour, and s/w, t/w, q/w, a vertex
     float ex[3], ey[3], area;

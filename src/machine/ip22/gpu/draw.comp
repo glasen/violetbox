@@ -8,10 +8,10 @@
 #extension GL_GOOGLE_include_directive : require
 #include "common.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
-layout(std430, binding = 4) buffer Pixels { uvec2 pixmem[]; };  // both raster engines, one after the other
-layout(std430, binding = 5) buffer Zst { uint zstmem[]; };
-layout(std430, binding = 6) readonly buffer ClipIds { uint cid[]; };
-layout(std430, binding = 7) readonly buffer Tram { uint tram[]; };
+layout(std430, binding = 7) buffer Pixels { uvec2 pixmem[]; };  // both raster engines, one after the other
+layout(std430, binding = 8) buffer Zst { uint zstmem[]; };
+layout(std430, binding = 9) readonly buffer ClipIds { uint cid[]; };
+layout(std430, binding = 10) readonly buffer Tram { uint tram[]; };
 
 const uint kPageWords = 3072u, kEngineWords = 1024u * kPageWords;
 
@@ -441,7 +441,7 @@ bool visible(ivec2 f) {
 }
 
 void draw_item(ivec2 f, inout uvec2 word, inout uint zst) {
-    ivec2 q = f - ivec2(item[n].ox, item[n].oy);
+    ivec2 q = f - ivec2(st[item[n].state].ox, st[item[n].state].oy);
     if (q.x < item[n].xa || q.x > item[n].xb || q.y < item[n].ya || q.y > item[n].yb) return;
     uint kind = item[n].kind, cover = 16;
     vec3 e;

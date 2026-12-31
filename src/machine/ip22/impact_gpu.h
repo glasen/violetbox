@@ -58,9 +58,11 @@ public:
     u64 begin(const Target& t);
     // A state for the batch's items (after begin(), which keeps room for one).
     u32 add_state(const gpu::State& s) { return put_state(s); }
-    // An item, its box within the framebuffer and not empty; `zst`: it may
+    // An item in the window at (ox, oy), its box within the framebuffer and not empty; `zst`: it may
     // use depth or stencil, `pixels`: the buffer; `work`: pixels, roughly.
-    void add(const gpu::Item& item, bool pixels, bool zst, double work);
+    void add(const gpu::Item& item, int ox, int oy, bool pixels, bool zst, double work);
+    // A raw triangle in place of an item.
+    void add(const gpu::Raw& raw, int ox, int oy, bool zst, double work);
     // Sends off what has been collected.
     void flush();
 
@@ -93,6 +95,7 @@ private:
     Card& card();
     void copy_back(const std::vector<unsigned>& pages, const std::vector<unsigned>& chunks);
     void restart();
+    void placed(int x0, int x1, int y0, int y1, bool pixels, bool zst, double work);  // the item added last
 
     Memory memory_;
     u64* pixels_ = nullptr;

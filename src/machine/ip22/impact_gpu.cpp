@@ -10,6 +10,9 @@ namespace vb::ip22 {
 namespace {
 
 // The shaders, compiled by the build.
+constexpr u32 kGeometryCode[] =
+#include "ip22/geometry.spv.inc"
+    ;
 constexpr u32 kSmallCode[] =
 #include "ip22/small.spv.inc"
     ;
@@ -33,7 +36,8 @@ struct ImpactGpu::Card : TileCard {
     Buffer pixels, zst, cid, tram, down;
     Buffer board;  // the board's pixel memory, laid out like `pixels`
 
-    Card() : TileCard({kSmallCode, kLargeCode, kDrawCode}, {sizeof(gpu::Item), sizeof(gpu::State), sizeof(gpu::Batch), gpu::kStates, (kFbSize / 8) * (kFbSize / 8), 4, kPixelBytes}) {
+    Card() : TileCard({kGeometryCode, kSmallCode, kLargeCode, kDrawCode},
+                      {sizeof(gpu::Item), sizeof(gpu::State), sizeof(gpu::Batch), gpu::kStates, (kFbSize / 8) * (kFbSize / 8), 4, kPixelBytes}) {
         pixels = make(kPixelBytes, kLocal, kLocal);
         zst = make(kZstBytes, kLocal, kLocal);
         board = make(kPixelBytes, kRead, kRead);
@@ -74,9 +78,19 @@ u64 ImpactGpu::begin(const Target& t) {
     return serial();
 }
 
-void ImpactGpu::add(const gpu::Item& item, bool pixels, bool zst, double work) {
+void ImpactGpu::add(const gpu::Item& item, int ox, int oy, bool pixels, bool zst, double work) {
     if (failed()) return;
-    const int x0 = item.xa + item.ox, x1 = item.xb + item.ox, y0 = item.ya + item.oy, y1 = item.yb + item.oy;
+    put_item(item);
+    placed(item.xa + ox, item.xb + ox, item.ya + oy, item.yb + oy, pixels, zst, work);
+}
+
+void ImpactGpu::add(const gpu::Raw& raw, int ox, int oy, bool zst, double work) {
+    if (failed()) return;
+    put_raw(raw);
+    placed(raw.xa + ox, raw.xb + ox, raw.ya + oy, raw.yb + oy, true, zst, work);
+}
+
+void ImpactGpu::placed(int x0, int x1, int y0, int y1, bool pixels, bool zst, double work) {
     if (pixels) {  // the pages it may write are the card's from here on
         const unsigned r0 = (static_cast<unsigned>(y0) >> target_.two) / kPageRows, r1 = (static_cast<unsigned>(y1) >> target_.two) / kPageRows;
         for (unsigned r = r0; r <= r1; ++r)
@@ -84,7 +98,6 @@ void ImpactGpu::add(const gpu::Item& item, bool pixels, bool zst, double work) {
                 pages_.drawn((target_.page + r * target_.tiles + x) % kPages);
     }
     if (zst) for (unsigned c = static_cast<unsigned>(y0) / kZstRows; c <= static_cast<unsigned>(y1) / kZstRows; ++c) zst_.drawn(c);
-    put_item(item);
     place(x0, x1, y0, y1, work);
 }
 

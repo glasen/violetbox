@@ -24,9 +24,11 @@
 #include <algorithm>
 #include <array>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include "core/types.h"
+#include "graphics/gpu/corners.h"
 
 namespace vb::ip22 {
 
@@ -121,11 +123,33 @@ struct GeDraw {
     bool operator==(const GeDraw&) const = default;
 };
 
+// A vertex in the window that the raster side is to light, and where it has it
+// already: in which batch, and at which place.
+struct GeCorner {
+    u32 number = 0;   // of the vertex
+    u32 outside = 0;  // of which clipping planes
+    bool lit = false;
+    vb::gpu::Corner at{};
+    u64 batch = 0;
+    u32 place = 0;
+};
+// The light for them, in the same way.
+struct GeLighting {
+    vb::gpu::Lighting is{};
+    u64 batch = 0;
+    u32 place = 0;
+};
+
 // What the raster side does for the GE.
 class ImpactRaster {
 public:
     virtual ~ImpactRaster() = default;
     virtual void ge_triangle(const GeDraw& d, const GeVertex& a, const GeVertex& b, const GeVertex& c) = 0;
+    // Whether triangles in this state are welcome as corners still to be lit.
+    virtual bool ge_takes_raw(const GeDraw&) { return false; }
+    // Such a triangle: `flat` (or null) gives it its colour as a whole, `back`: its back is seen, `offset`: of its
+    // depth. False if it has to come through ge_triangle() after all.
+    virtual bool ge_raw(const GeDraw&, std::array<GeCorner*, 3>, GeCorner* /*flat*/, bool /*back*/, float /*offset*/, GeLighting&) { return false; }
     // A line; `stipple_pos` carries the stipple counter across a strip.
     virtual void ge_line(const GeDraw& d, const GeVertex& a, const GeVertex& b, float width, bool stipple,
                          u32 pattern, u32 repeat, u32& stipple_pos) = 0;
@@ -410,7 +434,7 @@ public:
     void set_window(u32 origin, u32 mode, u32 pp1winmode, const std::array<std::array<u32, 2>, 4>& masks, u32 drb);
 
     State& state() {
-        draw_known_ = false;
+        changing();
         return s_;
     }
     const State& state() const { return s_; }
@@ -419,11 +443,15 @@ public:
     static constexpr u32 kFormatSent = 1u << 31;
 
 private:
-    // Around everything that may change what draw() depends on, and may call
-    // it on the way.
+    // Around everything that may change what draw() or the light depends on,
+    // and may call it on the way.
+    void changing() {
+        if (raw_) settle();
+        draw_known_ = lighting_known_ = false;
+    }
     struct Changes {
-        explicit Changes(ImpactGe& ge) : ge_(ge) { ge_.draw_known_ = false; }
-        ~Changes() { ge_.draw_known_ = false; }
+        explicit Changes(ImpactGe& ge) : ge_(ge) { ge_.changing(); }
+        ~Changes() { ge_.draw_known_ = ge_.lighting_known_ = false; }
         Changes(const Changes&) = delete;
         Changes& operator=(const Changes&) = delete;
         ImpactGe& ge_;
@@ -437,10 +465,22 @@ private:
     Mat4 mvp() const;
     PVertex transform(const std::array<float, 4>& obj);
     std::array<float, 4> light(const std::array<float, 4>& eye, const std::array<float, 3>& n, bool back) const;
+    void shade(PVertex& v, const std::array<float, 3>& normal) const;  // its colours, in the current state
     float fog_factor(const std::array<float, 4>& eye) const;
     GeVertex project(const PVertex& v) const;
     void vertex(const std::array<float, 4>& obj);
+    void begin_primitive(u32 prim);
     void end_primitive();
+    // Raw vertices are left for the raster side to light. In a State, where
+    // their colours would be, they have the current colour (c), the normal
+    // and their number (cb).
+    bool may_be_raw() const;  // the vertices of the primitive that begins
+    PVertex settled(const PVertex& raw);  // lit here
+    void settle();            // all that are held; the rest of the primitive is not raw
+    GeCorner& corner(const PVertex& raw);
+    void describe_lighting();
+    bool raw_polygon(std::span<const PVertex* const> v, const PVertex& provoking);
+    bool culled(bool front, float area) const;
     void colour_material();
     void hit(const GeVertex* w, unsigned n);
     void end_hit();
@@ -449,8 +489,8 @@ private:
     void eval_vertex(unsigned dims, float u, float v);
     void curve_mesh(u32 mode, u32 first, u32 count);
     void surface_mesh(const u32* d);
-    void polygon(PVertex* v, unsigned n, const PVertex& provoking);
-    void offset_depth(GeVertex* w, unsigned n) const;
+    void polygon(std::span<const PVertex* const> of, const PVertex& last, bool all_edges);
+    float depth_offset(const GeVertex* w, unsigned n) const;
     unsigned xzoom_rep() const;
     void tram_restore(const u32* words, unsigned n);
     void line(PVertex a, PVertex b, bool restart);
@@ -497,7 +537,7 @@ private:
     ImpactRaster& raster_;
     const struct ImpactMicrocode* ucode_;
     State s_;
-    // vertex()'s and polygon()'s working space, too large to set up anew
+    // polygon()'s working space, too large to set up anew
     // for every vertex.
     std::array<PVertex, kMaxPoly> poly_{};
     std::array<GeVertex, kMaxPoly> window_{};
@@ -505,6 +545,11 @@ private:
     GeDraw draw_;              // draw()'s last answer,
     bool draw_known_ = false;  // which still holds
     u64 draw_serial_ = 0;
+    bool raw_ = false;  // the primitive's vertices are
+    u32 raw_number_ = 0;
+    std::array<GeCorner, 64> corners_{};  // of the latest; the first is the current primitive's first vertex
+    GeLighting lighting_;           // what they are lit with,
+    bool lighting_known_ = false;  // if that still holds
     bool bracket_ = false;
     // mv_inverse's cache: the modelview it was made from, and its inverse.
     mutable Mat4 inv_of_, inv_;

@@ -110,9 +110,8 @@ ImpactGpu* Impact::gpu() {
     return gpu_.get();
 }
 
-// An item in the state `d`, its box cut to what can be drawn. The kind, and
-// what goes with it, is set already.
-bool Impact::gpu_add(const GeDraw& d, gpu::Item& item, int xa, int xb, int ya, int yb, double work, bool clear_zst) {
+// Describes the state `d`, unless it is the last one still; whether the card can draw with it.
+bool Impact::gpu_ready(const GeDraw& d) {
     using namespace gpu;
     GpuState& s = gpu_state_;
     if (!s.known || !(d.serial && s.d.serial ? d.serial == s.d.serial : d == s.d)) {
@@ -128,6 +127,7 @@ bool Impact::gpu_add(const GeDraw& d, gpu::Item& item, int xa, int xb, int ya, i
             on(d.alpha_test, kAlphaTest), on(d.depth_test, kDepthTest), on(d.depth_write, kDepthWrite), on(d.stencil, kStencil);
             on(d.blend, kBlend), on(d.ci, kIndex), on(d.poly_stipple, kStipple);
             on(p.dither, kDither), on(p.size36, kSize36), on(p.logic, kLogic), on(field == 2 || field == 4, kPairB);
+            o.ox = half(d.origin), o.oy = half(d.origin >> 16);
             o.type = p.type, o.op = p.op;
             o.mask_lo = static_cast<u32>(p.mask[0]), o.mask_hi = static_cast<u32>(p.mask[0] >> 32);
             o.alpha_func = d.alpha_func, o.alpha_ref = d.alpha_ref, o.depth_func = d.depth_func;
@@ -146,13 +146,25 @@ bool Impact::gpu_add(const GeDraw& d, gpu::Item& item, int xa, int xb, int ya, i
             if (d.tex.on) set_texture(o, d.tex, tram_);
         }
     }
-    item.ox = half(d.origin), item.oy = half(d.origin >> 16);
-    if (!s.usable || (!clear_zst && !rows_apart(xb + item.ox, yb + item.oy))) return false;
+    return s.usable;
+}
+
+// The place of that state in the batch that the next item goes to.
+u32 Impact::gpu_place() {
+    GpuState& s = gpu_state_;
     const u64 batch = gpu_->begin({s.plan.page[0], std::max(1u, (rss_[kDrbSize] >> 2) & 15), engines() == 2});
     if (s.batch != batch) s.batch = batch, s.index = gpu_->add_state(s.state);
-    item.state = s.index;
+    return s.index;
+}
+
+// An item in the state `d`, its box cut to what can be drawn. The kind, and
+// what goes with it, is set already.
+bool Impact::gpu_add(const GeDraw& d, gpu::Item& item, int xa, int xb, int ya, int yb, double work, bool clear_zst) {
+    const int ox = half(d.origin), oy = half(d.origin >> 16);
+    if (!gpu_ready(d) || (!clear_zst && !rows_apart(xb + ox, yb + oy))) return false;
+    item.state = gpu_place();
     item.xa = xa, item.xb = xb, item.ya = ya, item.yb = yb;
-    gpu_->add(item, !clear_zst, clear_zst || d.depth_test || d.stencil, work);
+    gpu_->add(item, ox, oy, !clear_zst, clear_zst || d.depth_test || d.stencil, work);
     pixels_drawn_ += static_cast<u64>(work);  // about
     return true;
 }
@@ -174,6 +186,41 @@ bool Impact::gpu_triangle(const GeDraw& d, const GeVertex& a, const GeVertex& b,
     }
     t.area = std::abs(area);
     return gpu_add(d, t, xa, xb, ya, yb, std::min(static_cast<double>(t.area) / 2, static_cast<double>(xb - xa + 1) * (yb - ya + 1)));
+}
+
+bool Impact::ge_takes_raw(const GeDraw& d) { return gpu() && gpu_ready(d); }
+
+// As ge_triangle() and gpu_triangle(); gpu/geometry.comp does the rest.
+bool Impact::ge_raw(const GeDraw& d, std::array<GeCorner*, 3> v, GeCorner* flat, bool back, float offset, GeLighting& lighting) {
+    const auto &a = v[0]->at, &b = v[1]->at, &c = v[2]->at;
+    const float area = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
+    if (area == 0 || !std::isfinite(area)) return true;
+    const int ox = half(d.origin), oy = half(d.origin >> 16);
+    gpu::Raw t{};
+    t.xa = static_cast<int>(std::floor(std::min({a.x, b.x, c.x}))), t.xb = static_cast<int>(std::ceil(std::max({a.x, b.x, c.x})));
+    t.ya = static_cast<int>(std::floor(std::min({a.y, b.y, c.y}))), t.yb = static_cast<int>(std::ceil(std::max({a.y, b.y, c.y})));
+    if (!gl_box(d, t.xa, t.xb, t.ya, t.yb)) return true;
+    if (!gpu() || !gpu_ready(d) || !rows_apart(t.xb + ox, t.yb + oy)) return false;
+    ++display_version_;
+    t.state = gpu_place();
+    const u64 batch = gpu_state_.batch;
+    const auto place = [&](GeCorner& corner) {
+        if (corner.batch == batch) return corner.place;
+        corner.at.lighting = gpu::kUnlit;
+        if (corner.lit) {
+            if (lighting.batch != batch) lighting.batch = batch, lighting.place = gpu_->add_lighting(lighting.is);
+            corner.at.lighting = lighting.place;
+        }
+        corner.batch = batch;
+        return corner.place = gpu_->add_corner(corner.at);
+    };
+    if (area < 0) std::swap(v[1], v[2]);  // counter-clockwise
+    for (unsigned i = 0; i < 3; ++i) t.corner[i] = place(*v[i]);
+    t.flat_corner = flat ? place(*flat) : gpu::kNone, t.back = back, t.offset = offset;
+    const double work = std::min(static_cast<double>(std::abs(area)) / 2, static_cast<double>(t.xb - t.xa + 1) * (t.yb - t.ya + 1));
+    gpu_->add(t, ox, oy, d.depth_test || d.stencil, work);
+    pixels_drawn_ += static_cast<u64>(work);  // about
+    return true;
 }
 
 bool Impact::gpu_line(const GeDraw& d, const GeVertex& a, const GeVertex& b, float width, bool stipple, u32 pattern, u32 repeat,

@@ -231,6 +231,8 @@ private:
 
     // ---- GL drawing (the geometry engines' primitives) ----
     void ge_triangle(const GeDraw& d, const GeVertex& a, const GeVertex& b, const GeVertex& c) override;
+    bool ge_takes_raw(const GeDraw& d) override;
+    bool ge_raw(const GeDraw& d, std::array<GeCorner*, 3> v, GeCorner* flat, bool back, float offset, GeLighting& lighting) override;
     void ge_line(const GeDraw& d, const GeVertex& a, const GeVertex& b, float width, bool stipple, u32 pattern, u32 repeat,
                  u32& stipple_pos) override;
     void smooth_line(const GeDraw& d, const GeVertex& a, const GeVertex& b, float width, bool stipple, u32 pattern, u32 repeat,
@@ -317,6 +319,8 @@ private:
     bool gpu_fragment(const GeDraw& d, int x, int y, const std::array<float, 4>& colour, float z);
     bool gpu_clear_colour(const GeDraw& d, u32 colour, int x0, int x1, int y0, int y1);
     void gpu_clear_zst(const GeDraw& d, u32 value, u32 mask, int x0, int x1, int y0, int y1);
+    bool gpu_ready(const GeDraw& d);
+    u32 gpu_place();
     bool gpu_add(const GeDraw& d, gpu::Item& item, int xa, int xb, int ya, int yb, double work, bool clear_zst = false);
     void host_area(const StorePlan& plan, int x0, int x1, int y0, int y1);  // the host is about to draw there
     void fetch_shown() const;  // the pages on screen

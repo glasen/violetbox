@@ -36,27 +36,18 @@ constexpr u32 kSpanPixels = 1u << 15;  // to a batch
 }  // namespace
 
 struct VeniceGpu::Card : TileCard {
-    struct Own {
-        Buffer spans, corners, lightings, raws;
-    };
     Buffer colours, depth, stencil, windows, texels, samples, down;
     VkDeviceSize room = 0;  // for samples, to a pixel
-    std::array<Own, kSlots> own;  // by slot
+    std::array<Buffer, kSlots> spans;  // by slot
 
-    Card() : TileCard({kSmallCode, kLargeCode, kDrawCode, kGeometryCode},
-                      {sizeof(gpu::Item), sizeof(gpu::State), sizeof(gpu::Batch), gpu::kStates, static_cast<u32>(kPixels / 64), 10, kPixels * gpu::kSamples * kSampleBytes}) {
+    Card() : TileCard({kGeometryCode, kSmallCode, kLargeCode, kDrawCode},
+                      {sizeof(gpu::Item), sizeof(gpu::State), sizeof(gpu::Batch), gpu::kStates, static_cast<u32>(kPixels / 64), 7, kPixels * gpu::kSamples * kSampleBytes}) {
         colours = make(kPixels * 4 * VeniceGpu::kColors, kLocal, kLocal);
         depth = make(kPixels * 4, kLocal, kLocal);
         stencil = make(kPixels * 4, kLocal, kLocal);
         windows = make(kPixels, kLocal, kLocal);
         texels = make(kTexels * 4, kLocal, kLocal);
-        for (unsigned i = 0; i < kSlots; ++i) {
-            Own& o = own[i];
-            o.spans = make(VkDeviceSize{kSpanPixels} * gpu::kSpanWords * 4, kMapped | kLocal, kMapped);
-            o.corners = make(gpu::kCorners * sizeof(gpu::Corner), kMapped | kLocal, kMapped);
-            o.raws = make(gpu::kItems * sizeof(gpu::Raw), kMapped | kLocal, kMapped);
-            o.lightings = make(gpu::kLightings * sizeof(gpu::Lighting), kMapped | kLocal, kMapped);
-        }
+        for (Buffer& b : spans) b = make(VkDeviceSize{kSpanPixels} * gpu::kSpanWords * 4, kMapped | kLocal, kMapped);
         make_samples(0);
     }
     void make_samples(unsigned wanted) {
@@ -64,13 +55,9 @@ struct VeniceGpu::Card : TileCard {
         drop(samples);
         room = wanted;
         samples = make(std::max<VkDeviceSize>(kPixels * room * kSampleBytes, 4), kLocal, kLocal);
-        for (unsigned i = 0; i < kSlots; ++i) {
-            const Own& o = own[i];
-            bind_own(i, std::array{colours.buffer, depth.buffer, stencil.buffer, windows.buffer, texels.buffer, o.spans.buffer, samples.buffer,
-                                   o.corners.buffer, o.lightings.buffer, o.raws.buffer});
-        }
+        for (unsigned i = 0; i < kSlots; ++i)
+            bind_own(i, std::array{colours.buffer, depth.buffer, stencil.buffer, windows.buffer, texels.buffer, spans[i].buffer, samples.buffer});
     }
-    Own& mine() { return own[next()]; }
 
     VkDeviceSize chunk_bytes(unsigned plane) const { return plane == kSamplesAt ? kChunkPixels * room * kSampleBytes : kChunkBytes; }
     std::pair<VkBuffer, VkDeviceSize> place(unsigned plane, unsigned chunk) const {
@@ -100,25 +87,14 @@ std::unique_ptr<VeniceGpu> VeniceGpu::create(VenicePlanes& planes, std::string& 
 void VeniceGpu::restart() {
     TileBatch::restart();
     spans_ = 0;
-    raws_.clear(), corners_.clear(), lightings_.clear();
     right_eye_ = false;
     for (auto& plane : copies_) plane.sent();
     textures_up_.clear();
 }
 
 u64 VeniceGpu::begin(unsigned span) {
-    if (lightings_.size() == gpu::kLightings || spans_ + span > kSpanPixels || full()) flush();
+    if (spans_ + span > kSpanPixels || full()) flush();
     return serial();
-}
-
-u32 VeniceGpu::add_corner(const gpu::Corner& c) {
-    corners_.push_back(c);
-    return static_cast<u32>(corners_.size() - 1);
-}
-
-u32 VeniceGpu::add_lighting(const gpu::Lighting& l) {
-    lightings_.push_back(l);
-    return static_cast<u32>(lightings_.size() - 1);
 }
 
 bool VeniceGpu::textures(std::span<const std::shared_ptr<const VeniceTexels>> images, u32* at) {
@@ -156,7 +132,7 @@ bool VeniceGpu::textures(std::span<const std::shared_ptr<const VeniceTexels>> im
 float* VeniceGpu::span(unsigned pixels, int& at) {
     at = static_cast<int>(spans_ * gpu::kSpanWords);
     spans_ += pixels;
-    return reinterpret_cast<float*>(card().mine().spans.map) + at;
+    return reinterpret_cast<float*>(card().spans[card().next()].map) + at;
 }
 
 void VeniceGpu::add(const gpu::Item& item, u32 planes, double work) {
@@ -166,11 +142,10 @@ void VeniceGpu::add(const gpu::Item& item, u32 planes, double work) {
     place(item.xa, item.xb, item.ya, item.yb, work);
 }
 
-void VeniceGpu::add(gpu::Raw raw, u32 planes, double work) {
+void VeniceGpu::add(const gpu::Raw& raw, u32 planes, double work) {
     if (failed()) return;
     drawn(raw.ya, raw.yb, planes);
-    raw.item = count();
-    raws_.push_back(raw);
+    put_raw(raw);
     place(raw.xa, raw.xb, raw.ya, raw.yb, work);
 }
 
@@ -210,11 +185,8 @@ void VeniceGpu::flush() {
         for (unsigned c = 0; c < kChunks; ++c)
             if (std::exchange(windows_[c], false)) up.push_back({card.windows.buffer, c * kChunkPixels, kChunkPixels, &planes_.window[c * kChunkPixels]});
         for (const auto& [image, at] : textures_up_) up.push_back({card.texels.buffer, VkDeviceSize{at} * 4, image->texels.size() * 4, image->texels.data()});
-        const auto copy = [](const Card::Buffer& into, const auto& from) { if (!from.empty()) std::memcpy(into.map, from.data(), from.size() * sizeof from[0]); };
-        const Card::Own& own = card.mine();
-        copy(own.raws, raws_), copy(own.corners, corners_), copy(own.lightings, lightings_);
-        const gpu::Batch b{tiles(), static_cast<u32>(card.room), right_eye_ ? 4u : 2u, static_cast<u32>(raws_.size())};
-        card.send(up, b.at, &b, b.raws);
+        const gpu::Batch b{tiles(), static_cast<u32>(card.room), right_eye_ ? 4u : 2u};
+        card.send(up, b.at, &b);
     });
     restart();
 }

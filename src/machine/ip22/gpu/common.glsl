@@ -2,11 +2,11 @@
 #include "layout.h"
 #include "tiles.glsl"
 
-ivec4 box(uint i) { return ivec4(item[i].xa, item[i].ya, item[i].xb, item[i].yb) + ivec2(item[i].ox, item[i].oy).xyxy; }
+ivec4 box(uint i) { return ivec4(item[i].xa, item[i].ya, item[i].xb, item[i].yb) + ivec2(st[item[i].state].ox, st[item[i].state].oy).xyxy; }
 
 // Whether item i may touch the tile whose first framebuffer pixel is (fx, fy).
 bool touches(uint i, int fx, int fy) {
-    int x = fx - item[i].ox, y = fy - item[i].oy;
+    int x = fx - st[item[i].state].ox, y = fy - st[item[i].state].oy;
     if (x > item[i].xb || x + 7 < item[i].xa || y > item[i].yb || y + 7 < item[i].ya) return false;
     if (item[i].kind == kTriangle) {
         // Outside when the tile's innermost pixel centre is outside an edge,

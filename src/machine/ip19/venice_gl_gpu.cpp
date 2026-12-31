@@ -7,6 +7,7 @@
 #include <cstring>
 
 #include "core/log.h"
+#include "graphics/lighting.h"
 #include "machine/ip19/venice_gl.h"
 
 namespace vb::ip19 {
@@ -144,28 +145,13 @@ void VeniceGl::describe_lighting() {
         put(m.ambient, side.ambient), put(m.specular, side.specular), put(m.emission, side.emission);
         std::copy(m.diffuse.begin(), m.diffuse.end(), side.diffuse);
         side.shininess = m.shininess;
-        side.from_colour = 0;
-        if (!s_.color_material || (s_.color_material_face != 0x408 && s_.color_material_face != 0x404 + i)) continue;
-        switch (s_.color_material_mode) {
-            case 0x1200: side.from_colour = 1; break;
-            case 0x1201: side.from_colour = 2; break;
-            case 0x1202: side.from_colour = 4; break;
-            case 0x1600: side.from_colour = 8; break;
-            case 0x1602: side.from_colour = 3; break;
-            default: break;
-        }
+        const bool tracks = s_.color_material && (s_.color_material_face == 0x408 || s_.color_material_face == 0x404 + i);
+        side.from_colour = tracks ? colour_material_parts(s_.color_material_mode) : 0;
     }
     to.lamps = lamp_count_;
     for (unsigned i = 0; i < lamp_count_; ++i) {
-        const Lamp& known = lamps_[i];
-        const Light& l = *known.light;
-        gpu::Lamp& lamp = to.lamp[i];
-        const bool near = l.position[3] != 0;
-        lamp.kind = (near ? gpu::kNear : 0) | (l.cutoff != 180 ? gpu::kSpot : 0);
-        put(l.ambient, lamp.ambient), put(l.diffuse, lamp.diffuse), put(l.specular, lamp.specular);
-        for (unsigned k = 0; k < 3; ++k) lamp.to[k] = near ? l.position[k] / l.position[3] : known.to[k];
-        put(known.half, lamp.middle), put(known.axis, lamp.axis), put(l.attenuation, lamp.attenuation);
-        lamp.edge = known.edge, lamp.exponent = l.exponent;
+        const Light& l = *lamps_[i].light;
+        to.lamp[i] = describe_lamp({l.ambient, l.diffuse, l.specular, l.position, l.direction, l.attenuation, l.cutoff, l.exponent});
     }
 }
 
@@ -177,7 +163,7 @@ u32 VeniceGl::card_corner(VeniceGpu& gpu, const Vertex& v) {
     std::copy(v.color.begin(), v.color.end(), c.colour);
     std::copy(v.tex.begin(), v.tex.end(), c.tex);
     std::copy_n(v.back.begin(), 3, c.normal);
-    c.lighting = gpu::kUnlit, c.unused = 0;
+    c.lighting = gpu::kUnlit, c.fog = 1;
     if (lit()) {
         if (lights_stale_) prepare_lights();
         if (normal_stale_) eye_normal();

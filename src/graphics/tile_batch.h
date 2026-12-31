@@ -15,7 +15,7 @@
 #include <vector>
 
 #include "core/types.h"
-#include "graphics/gpu/tiles.h"
+#include "graphics/gpu/corners.h"
 
 namespace vb {
 
@@ -58,6 +58,11 @@ public:
     // The card gave up: what it had not handed back is lost, and it must not be used any more.
     bool failed() const { return failed_; }
 
+    // For the raw triangles of the batch being collected (the board's begin() keeps room for one with all it needs): their
+    // places in it.
+    u32 add_corner(const gpu::Corner& c);
+    u32 add_lighting(const gpu::Lighting& l);
+
 protected:
     // `states`: to a batch, at most.
     TileBatch(std::unique_ptr<TileCard> card, u32 states);
@@ -74,7 +79,9 @@ protected:
     u32 put_state(const State& s) { return put_state(&s, sizeof s); }
     template <typename Item>
     void put_item(const Item& item) { put_item(&item, sizeof item); }
-    // Counts the next item, whether put_item() was given it or a shader makes it: its box on the screen, and pixels, roughly.
+    // A raw triangle in place of an item; it gets its number here.
+    void put_raw(gpu::Raw raw) { raw.item = count_, raws_.push_back(raw); }
+    // Counts the next item, after put_item() or put_raw(): its box on the screen, and pixels, roughly.
     void place(int x0, int x1, int y0, int y1, double work);
     // For the board's Batch, just before it is sent.
     gpu::Tiles tiles();
@@ -98,6 +105,10 @@ private:
     int x0_ = 0, x1_ = 0, y0_ = 0, y1_ = 0;
     double work_ = 0;
     std::array<u32, 2 * gpu::kItemWords> large_{};
+    // (Collected here, and copied as a whole: many small writes to the card's memory are slow.)
+    std::vector<gpu::Corner> corners_;
+    std::vector<gpu::Lighting> lightings_;
+    std::vector<gpu::Raw> raws_;
 };
 
 }  // namespace vb

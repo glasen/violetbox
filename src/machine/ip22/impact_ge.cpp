@@ -3,6 +3,7 @@
 #include "machine/ip22/impact_ge.h"
 
 #include "core/endian.h"
+#include "graphics/lighting.h"
 #include "machine/ip22/impact_te.h"
 
 #include <algorithm>
@@ -11,6 +12,7 @@
 #include <cstring>
 #include <span>
 #include <functional>
+#include <initializer_list>
 #include <utility>
 
 namespace vb::ip22 {
@@ -562,8 +564,10 @@ void ImpactGe::material(const u32* d, unsigned n) {
 }
 
 bool ImpactGe::token(u32 cmd, const u32* d, unsigned n) {
-    // What comes with every vertex has no part in the drawing state.
-    if (cmd == kVertex || cmd == kColour || cmd == kNormal || cmd == kIrisNormal || cmd == kTexCoord) return run_token(cmd, d, n);
+    // What primitives are made of has no part in the drawing state.
+    if (cmd == kVertex || cmd == kColour || cmd == kNormal || cmd == kIrisNormal || cmd == kTexCoord || cmd == kSwapTmesh ||
+        (cmd >= kBeginPoints && cmd <= kEndPolygon))
+        return run_token(cmd, d, n);
     const Changes changes(*this);
     return run_token(cmd, d, n);
 }
@@ -1202,13 +1206,11 @@ bool ImpactGe::run_token(u32 cmd, const u32* d, unsigned n) {
             break;
         default:
             if (cmd >= kBeginPoints && cmd <= kBeginPolygon) {
-                s.prim = cmd - kBeginPoints;
-                s.nv = 0;
+                begin_primitive(cmd - kBeginPoints);
                 break;
             }
             if (cmd >= kEndPoints && cmd <= kEndPolygon) {
                 end_primitive();
-                s.prim = kNone;
                 break;
             }
             if (cmd == kVertex) {
@@ -1341,14 +1343,27 @@ ImpactGe::PVertex ImpactGe::transform(const std::array<float, 4>& obj) {
     v.edge = s.edge_flag;
     v.e = xform(s.mv.m[s.mv.top], obj);
     v.h = xform(s.proj.m[s.proj.top], v.e);
+    if (s.fog && texturing() && !s.ci) v.fog = fog_factor(v.e);  // applied after the texture environment
+    v.t = xform(s.tex.m[s.tex.top], s.texgen_on ? texgen(obj, v.e) : s.texcoord);
+    if (raw_) {
+        // The first vertex has a place of its own, which a fan needs to the end.
+        const u32 place = s.nv ? 1 + ++raw_number_ % 63 : 0;
+        v.c = s.colour_now;
+        v.cb = {s.normal[0], s.normal[1], s.normal[2], std::bit_cast<float>((s.nv ? raw_number_ : ++raw_number_) << 6 | place)};
+    } else {
+        shade(v, s.normal);
+    }
+    return v;
+}
+
+void ImpactGe::shade(PVertex& v, const std::array<float, 3>& normal) const {
+    const State& s = s_;
     v.c = v.cb = s.colour_now;
     if (s.lighting && !s.unlit) {
-        v.c = light(v.e, s.normal, false);
-        v.cb = s.two_side ? light(v.e, s.normal, true) : v.c;
+        v.c = light(v.e, normal, false);
+        v.cb = s.two_side ? light(v.e, normal, true) : v.c;
     }
-    if (s.fog && texturing() && !s.ci) {
-        v.fog = fog_factor(v.e);  // applied after the texture environment
-    } else if (s.fog) {
+    if (s.fog && (s.ci || !texturing())) {
         const float f = fog_factor(v.e);
         if (s.ci) {
             v.c[0] = v.cb[0] = v.c[0] + (1 - f) * static_cast<float>(s.fog_index) / 4095.0f;
@@ -1359,8 +1374,108 @@ ImpactGe::PVertex ImpactGe::transform(const std::array<float, 4>& obj) {
             }
         }
     }
-    v.t = xform(s.tex.m[s.tex.top], s.texgen_on ? texgen(obj, v.e) : s.texcoord);
+}
+
+bool ImpactGe::may_be_raw() const {
+    const State& s = s_;
+    const auto filled = [](u32 mode) { return mode != 0x1B00 && mode != 0x1B01; };
+    if (s.prim < kTriangles || s.prim > kPolygon || s.ci || s.select || s.feedback || s.lmc_colour ||
+        !filled(s.polygon_mode[0]) || !filled(s.polygon_mode[1]))
+        return false;
+    // The material still has to be the current colour where it follows that.
+    if (s.lighting && s.cmat_on)
+        for (unsigned i = 0; i < 2; ++i) {
+            if (s.cmat_face != 0x408 && s.cmat_face != 0x404 + i) continue;
+            const u32 parts = colour_material_parts(s.cmat_param);
+            const Material& m = s.mat[i];
+            if (((parts & 1) && m.ambient != s.colour_now) || ((parts & 2) && m.diffuse != s.colour_now) ||
+                ((parts & 4) && m.specular != s.colour_now) || ((parts & 8) && m.emission != s.colour_now))
+                return false;
+        }
+    return true;
+}
+
+void ImpactGe::begin_primitive(u32 prim) {
+    s_.prim = prim, s_.nv = 0;
+    raw_ = may_be_raw() && raster_.ge_takes_raw(draw());
+}
+
+ImpactGe::PVertex ImpactGe::settled(const PVertex& raw) {
+    State& s = s_;
+    PVertex v = raw;
+    const auto materials = s.mat;
+    const auto colour = std::exchange(s.colour_now, raw.c);
+    colour_material();
+    shade(v, {raw.cb[0], raw.cb[1], raw.cb[2]});
+    s.colour_now = colour, s.mat = materials;
     return v;
+}
+
+void ImpactGe::settle() {
+    const unsigned held = s_.prim == kPolygon ? std::min(s_.nv, kMaxPoly - 12) : std::min(s_.nv, 4u);
+    for (unsigned i = 0; i < held; ++i) s_.vb[i] = settled(s_.vb[i]);
+    raw_ = false;
+}
+
+// A raw vertex in the window, worked out once.
+GeCorner& ImpactGe::corner(const PVertex& v) {
+    const State& s = s_;
+    const u32 number = std::bit_cast<u32>(v.cb[3]);
+    GeCorner& k = corners_[number & 63];
+    if (k.number == number) return k;
+    k.number = number, k.batch = 0;
+    k.outside = v.h[3] <= 0 ? 1u << 12 : 0;
+    for (unsigned i = 0; i < 3; ++i) k.outside |= (v.h[3] + v.h[i] < 0 ? 1u : 0) << 2 * i | (v.h[3] - v.h[i] < 0 ? 2u : 0) << 2 * i;
+    for (u32 planes = s.clip_on & 0x3F; planes; planes &= planes - 1) {
+        const unsigned p = static_cast<unsigned>(std::countr_zero(planes));
+        const auto& q = s.clip_planes[p];
+        if (q[0] * v.e[0] + q[1] * v.e[1] + q[2] * v.e[2] + q[3] * v.e[3] < 0) k.outside |= 1u << (6 + p);
+    }
+    if (k.outside) return k;
+    const GeVertex w = project(v);
+    vb::gpu::Corner& to = k.at;
+    to.x = w.x, to.y = w.y, to.z = w.z, to.q = w.w;
+    const float by = v.e[3] != 0 ? 1 / v.e[3] : 1;
+    for (unsigned i = 0; i < 3; ++i) to.eye[i] = v.e[i] * by, to.normal[i] = v.cb[i];
+    k.lit = s.lighting && !s.unlit;
+    to.fog = s.fog ? fog_factor(v.e) : 1;
+    auto colour = v.c;
+    if (!k.lit && s.fog && !texturing()) for (unsigned i = 0; i < 3; ++i) colour[i] = to.fog * colour[i] + (1 - to.fog) * s.fog_colour[i];
+    std::copy(colour.begin(), colour.end(), to.colour);
+    std::copy(v.t.begin(), v.t.end(), to.tex);
+    return k;
+}
+
+// Of the light, what is the same for all corners until something about it changes.
+void ImpactGe::describe_lighting() {
+    using namespace vb::gpu;
+    const State& s = s_;
+    lighting_known_ = true;
+    Lighting to{};
+    const auto put = [](const auto& from, float* at) { std::copy_n(from.begin(), 3, at); };
+    const Mat4& inv = mv_inverse();
+    for (unsigned r = 0; r < 3; ++r) for (unsigned c = 0; c < 3; ++c) to.normal[r + 3 * c] = inv.m[4 * r + c];
+    to.flags = (s.normalize ? gpu::kNormalize : 0) | (s.two_side ? gpu::kTwoSided : 0) |
+               (s.local_viewer ? gpu::kLocalViewer : 0) | (s.fog && !texturing() ? gpu::kFogged : 0);
+    put(s.lmodel_ambient, to.scene), put(s.fog_colour, to.fog);
+    for (unsigned i = 0; i < 2; ++i) {
+        const Material& m = s.mat[i];
+        Side& side = to.side[i];
+        if (s.cmat_on && (s.cmat_face == 0x408 || s.cmat_face == 0x404 + i)) side.from_colour = colour_material_parts(s.cmat_param);
+        if (!(side.from_colour & 1)) put(m.ambient, side.ambient);
+        if (!(side.from_colour & 2)) std::copy(m.diffuse.begin(), m.diffuse.end(), side.diffuse);
+        if (!(side.from_colour & 4)) put(m.specular, side.specular);
+        if (!(side.from_colour & 8)) put(m.emission, side.emission);
+        side.shininess = m.shininess;
+    }
+    for (unsigned i = 0; i < kLights; ++i) {
+        const Light& l = s.lights[i];
+        // (Only near lights are spots here.)
+        const float cutoff = l.position[3] != 0 ? l.spot_cutoff : 180;
+        if (s.lights_on & 1u << i)
+            to.lamp[to.lamps++] = describe_lamp({l.ambient, l.diffuse, l.specular, l.position, l.spot_dir, l.atten, cutoff, l.spot_exp});
+    }
+    if (std::memcmp(&to, &lighting_.is, sizeof to) != 0) lighting_.is = to, lighting_.batch = 0;
 }
 
 // Clip coordinates to window coordinates (relative to the window, y up).
@@ -1385,12 +1500,8 @@ void ImpactGe::vertex(const std::array<float, 4>& obj) {
     if (s.prim == kNone) return;
     const PVertex v = transform(obj);
     const unsigned n = s.nv++;
-    PVertex* const poly = poly_.data();
     // Edge flags count in separate triangles, quads and polygons only.
-    const auto strip = [&](unsigned m) {
-        for (unsigned k = 0; k < m; ++k) poly[k].edge = 1;
-        polygon(poly, m, v);
-    };
+    const auto strip = [&](std::initializer_list<const PVertex*> of) { polygon(of, v, true); };
     switch (s.prim) {
         case kPoints: point(v); break;
         case kLines:
@@ -1406,8 +1517,7 @@ void ImpactGe::vertex(const std::array<float, 4>& obj) {
         case kTriangles:
             s.vb[n % 3] = v;
             if (n % 3 == 2) {
-                std::copy(s.vb.begin(), s.vb.begin() + 3, poly);
-                polygon(poly, 3, v);
+                polygon(std::array<const PVertex*, 3>{&s.vb[0], &s.vb[1], &s.vb[2]}, v, false);
             }
             break;
         case kTriStrip:
@@ -1415,11 +1525,8 @@ void ImpactGe::vertex(const std::array<float, 4>& obj) {
             // newest vertex provokes.
             if (n == 0) s.tflip = 0;
             if (n >= 2) {
-                poly[0] = s.tflip ? s.vb[1] : s.vb[0];
-                poly[1] = s.tflip ? s.vb[0] : s.vb[1];
-                poly[2] = v;
+                strip({&s.vb[s.tflip ? 1 : 0], &s.vb[s.tflip ? 0 : 1], &v});
                 s.tflip ^= 1;
-                strip(3);
             }
             s.vb[0] = s.vb[1];
             s.vb[1] = v;
@@ -1429,24 +1536,19 @@ void ImpactGe::vertex(const std::array<float, 4>& obj) {
                 s.vb[0] = v;
                 break;
             }
-            if (n >= 2) {
-                poly[0] = s.vb[0], poly[1] = s.vb[1], poly[2] = v;
-                strip(3);
-            }
+            if (n >= 2) strip({&s.vb[0], &s.vb[1], &v});
             s.vb[1] = v;
             break;
         case kQuads:
             s.vb[n % 4] = v;
             if (n % 4 == 3) {
-                std::copy(s.vb.begin(), s.vb.begin() + 4, poly);
-                polygon(poly, 4, v);
+                polygon(std::array<const PVertex*, 4>{&s.vb[0], &s.vb[1], &s.vb[2], &s.vb[3]}, v, false);
             }
             break;
         case kQuadStrip:
             s.vb[n % 4] = v;
             if (n >= 3 && n % 2 == 1) {
-                poly[0] = s.vb[(n - 3) % 4], poly[1] = s.vb[(n - 2) % 4], poly[2] = s.vb[n % 4], poly[3] = s.vb[(n - 1) % 4];
-                strip(4);
+                strip({&s.vb[(n - 3) % 4], &s.vb[(n - 2) % 4], &s.vb[n % 4], &s.vb[(n - 1) % 4]});
             }
             break;
         case kPolygon:
@@ -1463,11 +1565,11 @@ void ImpactGe::end_primitive() {
         line(s.vb[1 + (n - 1) % 2], s.vb[0], false);
     } else if (s.prim == kPolygon && n >= 3) {
         const unsigned m = std::min(n, kMaxPoly - 12);
-        PVertex poly[kMaxPoly];
-        std::copy(s.vb.begin(), s.vb.begin() + m, poly);
-        const PVertex prov = poly[0];
-        polygon(poly, m, prov);
+        std::array<const PVertex*, kMaxPoly> all;
+        for (unsigned i = 0; i < m; ++i) all[i] = &s.vb[i];
+        polygon(std::span(all).first(m), s.vb[0], false);
     }
+    s.prim = kNone, raw_ = false;
 }
 
 // Selection: what would be drawn counts as a hit, with its depths.
@@ -1583,7 +1685,7 @@ float grid_at(const ImpactGe::State::Grid& g, u32 i) { return i == g.n ? g.to : 
 // line through them.
 void ImpactGe::curve_mesh(u32 mode, u32 first, u32 count) {
     State& s = s_;
-    s.prim = mode ? kLineStrip : kPoints, s.nv = 0;
+    begin_primitive(mode ? kLineStrip : kPoints);
     for (u32 i = 0; i < std::min(count, 0x100u); ++i) eval_vertex(1, grid_at(s.curve_grid, first + i), 0);
     s.prim = kNone;
 }
@@ -1594,7 +1696,7 @@ void ImpactGe::surface_mesh(const u32* d) {
     State& s = s_;
     const u32 mode = d[0], u0 = d[2], nu = std::min(d[3], 0x100u), v0 = d[4], nv = std::min(d[5], 0x100u);
     const auto at = [&](u32 i, u32 j) { eval_vertex(2, grid_at(s.surface_grid[0], u0 + i), grid_at(s.surface_grid[1], v0 + j)); };
-    const auto begin = [&](u32 prim) { s.prim = prim, s.nv = 0; };
+    const auto begin = [&](u32 prim) { begin_primitive(prim); };
     if (mode == 0) {
         begin(kPoints);
         for (u32 i = 0; i < nu; ++i)
@@ -1615,7 +1717,7 @@ void ImpactGe::surface_mesh(const u32* d) {
             for (u32 i = 0; i < nu; ++i) at(i, j), at(i, j + 1);
         }
     }
-    s.prim = kNone;
+    s.prim = kNone, raw_ = false;
 }
 
 // Sutherland-Hodgman against the view volume and the user planes.
@@ -1698,10 +1800,62 @@ bool ImpactGe::clip_line(PVertex& a, PVertex& b) const {
     return true;
 }
 
+bool ImpactGe::culled(bool front, float area) const {
+    if (!s_.cull) return false;
+    return area == 0 || (s_.cull_mode == 0x404 ? front : s_.cull_mode == 0x408 || !front);
+}
+
+// A polygon of raw vertices, filled. False, with nothing drawn, if it has to be clipped.
+bool ImpactGe::raw_polygon(std::span<const PVertex* const> v, const PVertex& provoking) {
+    const State& s = s_;
+    const unsigned n = static_cast<unsigned>(v.size());
+    std::array<GeCorner*, kMaxPoly> k;
+    u32 outside = 0, everywhere = ~0u;
+    for (unsigned i = 0; i < n; ++i) k[i] = &corner(*v[i]), outside |= k[i]->outside, everywhere &= k[i]->outside;
+    if (everywhere) return true;
+    if (outside) return false;
+    float area = 0;
+    for (unsigned i = 0; i < n; ++i) {
+        const auto &a = k[i]->at, &b = k[i + 1 == n ? 0 : i + 1]->at;
+        area += a.x * b.y - b.x * a.y;
+    }
+    const bool front = (area > 0) == (s.front_ccw != 0);
+    if (culled(front, area)) return true;
+    float offset = 0;
+    if (s.polygon_offset_on & 1) {
+        for (unsigned i = 0; i < n; ++i) window_[i].x = k[i]->at.x, window_[i].y = k[i]->at.y, window_[i].z = k[i]->at.z;
+        offset = depth_offset(window_.data(), n);
+    }
+    const GeDraw& d = draw();
+    if (k[0]->lit && !lighting_known_) describe_lighting();
+    GeCorner* const flat = s.smooth ? nullptr : &corner(provoking);
+    for (unsigned i = 1; i + 1 < n; ++i) {
+        if (raster_.ge_raw(d, {k[0], k[i], k[i + 1]}, flat, !front, offset, lighting_)) continue;
+        const auto here = [&](const PVertex& x) {
+            GeVertex w = project(x);
+            const PVertex lit = settled(s.smooth ? x : provoking);
+            w.c = !front && s.two_side ? lit.cb : lit.c;
+            w.z = std::clamp(w.z + offset, 0.0f, kZMax);
+            return w;
+        };
+        raster_.ge_triangle(d, here(*v[0]), here(*v[i]), here(*v[i + 1]));
+    }
+    return true;
+}
+
 // A convex polygon: clipped, culled, then drawn in its polygon mode (a fan
-// of triangles, its edges, or its vertices). `prov` gives the flat colour.
-void ImpactGe::polygon(PVertex* v, unsigned n, const PVertex& provoking) {
+// of triangles, its edges, or its vertices). `last` gives the flat colour;
+// with `all_edges` all are boundary edges, whatever the vertices say.
+void ImpactGe::polygon(std::span<const PVertex* const> of, const PVertex& last, bool all_edges) {
     State& s = s_;
+    if (raw_ && raw_polygon(of, last)) return;
+    PVertex* const v = poly_.data();
+    unsigned n = static_cast<unsigned>(of.size());
+    for (unsigned i = 0; i < n; ++i) {
+        v[i] = raw_ ? settled(*of[i]) : *of[i];
+        if (all_edges) v[i].edge = 1;
+    }
+    const PVertex provoking = raw_ && !s.smooth ? settled(last) : last;
     n = clip_polygon(v, n);
     if (n < 3) return;
     GeVertex* const w = window_.data();
@@ -1712,10 +1866,7 @@ void ImpactGe::polygon(PVertex* v, unsigned n, const PVertex& provoking) {
     float area = 0;
     for (unsigned i = 0; i < n; ++i) area += w[i].x * w[(i + 1) % n].y - w[(i + 1) % n].x * w[i].y;
     const bool front = (area > 0) == (s.front_ccw != 0);
-    if (s.cull) {
-        const bool culled = s.cull_mode == 0x404 ? front : s.cull_mode == 0x408 ? true : !front;
-        if (culled || area == 0) return;
-    }
+    if (culled(front, area)) return;
     const bool back_colours = s.lighting && s.two_side && !front;
     if (back_colours)
         for (unsigned i = 0; i < n; ++i) w[i].c = v[i].cb;
@@ -1735,7 +1886,10 @@ void ImpactGe::polygon(PVertex* v, unsigned n, const PVertex& provoking) {
         }
         return;
     }
-    if (s.polygon_offset_on & (mode == 0x1B00 ? 4u : mode == 0x1B01 ? 2u : 1u)) offset_depth(w, n);
+    if (s.polygon_offset_on & (mode == 0x1B00 ? 4u : mode == 0x1B01 ? 2u : 1u)) {
+        const float offset = depth_offset(w, n);
+        for (unsigned i = 0; i < n; ++i) w[i].z = std::clamp(w[i].z + offset, 0.0f, kZMax);
+    }
     const GeDraw& d = draw();
     // Points and lines only where a vertex starts a boundary edge.
     if (mode == 0x1B00) {
@@ -1757,7 +1911,7 @@ void ImpactGe::polygon(PVertex* v, unsigned n, const PVertex& provoking) {
 // GE's own arithmetic is not known: this is OpenGL 1.1's rule, with the third
 // word libGLcore sends taken as that step in depth-buffer units (1.1), and
 // glPolygonOffsetEXT's bias (third word 1.0) as a fraction of the depth range.
-void ImpactGe::offset_depth(GeVertex* w, unsigned n) const {
+float ImpactGe::depth_offset(const GeVertex* w, unsigned n) const {
     const auto& po = s_.polygon_offset;
     float m = 0;
     for (unsigned k = 1; k + 1 < n && m == 0; ++k) {
@@ -1767,8 +1921,7 @@ void ImpactGe::offset_depth(GeVertex* w, unsigned n) const {
         if (a == 0) continue;
         m = std::max(std::abs((uz * vy - uy * vz) / a), std::abs((ux * vz - uz * vx) / a));
     }
-    const float off = po[0] * m + (po[2] == 1.0f ? po[1] * kZMax : po[1] * po[2]);
-    for (unsigned i = 0; i < n; ++i) w[i].z = std::clamp(w[i].z + off, 0.0f, kZMax);
+    return po[0] * m + (po[2] == 1.0f ? po[1] * kZMax : po[1] * po[2]);
 }
 
 void ImpactGe::line(PVertex a, PVertex b, bool restart) {

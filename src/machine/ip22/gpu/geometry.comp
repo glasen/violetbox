@@ -1,0 +1,38 @@
+#version 460
+// SPDX-License-Identifier: GPL-2.0-or-later
+// One invocation lights the corners of one raw triangle and makes it an item:
+// the same as ImpactGe::light() and Impact::gpu_triangle().
+#extension GL_GOOGLE_include_directive : require
+#define VB_ITEMS_CHANGE
+#include "common.glsl"
+#include "corners.glsl"
+layout(local_size_x = 64) in;
+
+void main() {
+    uint r = gl_GlobalInvocationID.x;
+    if (r >= batch.at.raws) return;
+    uint i = raw[r].item, n[3] = raw[r].corner, flat_corner = raw[r].flat_corner;
+    bool back = raw[r].back != 0;
+    item[i].kind = kTriangle, item[i].state = raw[r].state;
+    item[i].xa = raw[r].xa, item[i].xb = raw[r].xb, item[i].ya = raw[r].ya, item[i].yb = raw[r].yb;
+    vec4 whole = flat_corner != kNone ? colour_of(flat_corner, back) : vec4(0);
+    precise float ex[3], ey[3];
+    uint counted = 0;
+    for (int k = 0; k < 3; ++k) {
+        uint c = n[k], next = n[(k + 1) % 3];
+        item[i].x[k] = corner[c].x, item[i].y[k] = corner[c].y, item[i].fog[k] = corner[c].fog;
+        item[i].z[k] = clamp(corner[c].z + raw[r].offset, 0, 16777215);
+        vec4 colour = flat_corner != kNone ? whole : colour_of(c, back);
+        for (int m = 0; m < 4; ++m) item[i].c[4 * k + m] = colour[m];
+        item[i].tq[3 * k] = corner[c].tex[0] * corner[c].q;
+        item[i].tq[3 * k + 1] = corner[c].tex[1] * corner[c].q;
+        item[i].tq[3 * k + 2] = corner[c].tex[3] * corner[c].q;
+        ex[k] = corner[next].x - corner[c].x, ey[k] = corner[next].y - corner[c].y;
+        item[i].ex[k] = ex[k], item[i].ey[k] = ey[k];
+        if (ey[k] < 0 || (ey[k] == 0 && ex[k] > 0)) counted |= 1u << k;  // left and bottom edges
+    }
+    // Twice the area: from the first corner to the second, and to the third.
+    precise float area = ex[0] * -ey[2] - -ex[2] * ey[0];
+    item[i].area = abs(area);
+    item[i].u[0] = counted, item[i].u[1] = item[i].u[2] = item[i].u[3] = 0;
+}

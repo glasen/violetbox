@@ -22,24 +22,26 @@ constexpr u32 kEarlyItems = 128;
 
 TileCard::TileCard(const Shaders& shaders, const Sizes& sizes)
     : VulkanCard(kOwnBuffers + sizes.buffers, static_cast<u32>(sizes.batch), sizes.range) {
-    if (!shaders.geometry.empty()) geometry_ = pipeline(shaders.geometry);
-    small_ = pipeline(shaders.small), large_ = pipeline(shaders.large), draw_ = pipeline(shaders.draw);
+    geometry_ = pipeline(shaders.geometry), small_ = pipeline(shaders.small), large_ = pipeline(shaders.large), draw_ = pipeline(shaders.draw);
     bins_ = make(VkDeviceSize{sizes.tiles} * gpu::kBinWords * 4, kLocal, kLocal);
     for (Common& o : common_) {
         o.items = make(gpu::kItems * sizes.item, kMapped | kLocal, kMapped);
         o.states = make(sizes.states * sizes.state, kMapped | kLocal, kMapped);
         o.large = make(kLargeBytes, kMapped | kLocal, kMapped);
+        o.corners = make(gpu::kCorners * sizeof(gpu::Corner), kMapped | kLocal, kMapped);
+        o.lightings = make(gpu::kLightings * sizeof(gpu::Lighting), kMapped | kLocal, kMapped);
+        o.raws = make(gpu::kItems * sizeof(gpu::Raw), kMapped | kLocal, kMapped);
     }
 }
 
 void TileCard::bind_own(unsigned i, std::span<const VkBuffer> buffers) {
     const Common& o = common_[i];
-    std::vector<VkBuffer> all{o.items.buffer, o.states.buffer, bins_.buffer, o.large.buffer};
+    std::vector<VkBuffer> all{o.items.buffer, o.states.buffer, bins_.buffer, o.large.buffer, o.corners.buffer, o.lightings.buffer, o.raws.buffer};
     all.insert(all.end(), buffers.begin(), buffers.end());
     bind(slot(i), all);
 }
 
-void TileCard::send(std::span<const Upload> uploads, const gpu::Tiles& tiles, const void* batch, u32 made) {
+void TileCard::send(std::span<const Upload> uploads, const gpu::Tiles& tiles, const void* batch) {
     VkDeviceSize size = 0;
     for (const Upload& u : uploads) size += u.size;
     Slot& s = filling();
@@ -57,9 +59,9 @@ void TileCard::send(std::span<const Upload> uploads, const gpu::Tiles& tiles, co
         vkCmdFillBuffer(c, bins_.buffer, 0, VkDeviceSize{count} * gpu::kBinWords * 4, 0);
         barrier(c);
         start(c, s, batch);
-        if (made) {
+        if (tiles.raws) {
             vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_COMPUTE, geometry_);
-            vkCmdDispatch(c, (made + 63) / 64, 1, 1);
+            vkCmdDispatch(c, (tiles.raws + 63) / 64, 1, 1);
             barrier(c);
         }
         vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_COMPUTE, small_);
@@ -79,7 +81,7 @@ TileBatch::TileBatch(std::unique_ptr<TileCard> card, u32 states) : tile_card_(st
 TileBatch::~TileBatch() = default;
 
 bool TileBatch::full() const {
-    return count_ == gpu::kItems || states_ == most_states_ || work_ > kBatchWork || (count_ && count_ % kEarlyItems == 0 && tile_card_->idle());
+    return count_ == gpu::kItems || states_ == most_states_ || lightings_.size() == gpu::kLightings || work_ > kBatchWork || (count_ && count_ % kEarlyItems == 0 && tile_card_->idle());
 }
 
 u32 TileBatch::put_state(const void* s, std::size_t size) {
@@ -99,19 +101,34 @@ void TileBatch::place(int x0, int x1, int y0, int y1, double work) {
     ++count_;
 }
 
+u32 TileBatch::add_corner(const gpu::Corner& c) {
+    corners_.push_back(c);
+    return static_cast<u32>(corners_.size() - 1);
+}
+
+u32 TileBatch::add_lighting(const gpu::Lighting& l) {
+    lightings_.push_back(l);
+    return static_cast<u32>(lightings_.size() - 1);
+}
+
 gpu::Tiles TileBatch::tiles() {
     gpu::Tiles t{};
     t.tx0 = x0_ >> 3, t.ty0 = y0_ >> 3;
     t.ntx = (x1_ >> 3) - t.tx0 + 1, t.nty = (y1_ >> 3) - t.ty0 + 1;
     t.items = count_;
     for (u32 w = 0; w < gpu::kItemWords; ++w) if (large_[gpu::kItemWords + w]) large_[t.big_words++] = w;
-    std::memcpy(tile_card_->common().large.map, large_.data(), sizeof large_);
+    t.raws = static_cast<u32>(raws_.size());
+    const TileCard::Common& common = tile_card_->common();
+    std::memcpy(common.large.map, large_.data(), sizeof large_);
+    const auto copy = [](const auto& into, const auto& from) { if (!from.empty()) std::memcpy(into.map, from.data(), from.size() * sizeof from[0]); };
+    copy(common.corners, corners_), copy(common.lightings, lightings_), copy(common.raws, raws_);
     return t;
 }
 
 void TileBatch::restart() {
     count_ = states_ = 0, work_ = 0;
     large_.fill(0);
+    corners_.clear(), lightings_.clear(), raws_.clear();
     ++serial_;
 }
 
