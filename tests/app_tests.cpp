@@ -642,24 +642,18 @@ TEST(nvram_file_knows_its_machine) {
     for (std::size_t i = 0; i < 8192; ++i) small[i] = big[256 + i] = static_cast<u8>(i * 7 + (i >> 8));
     for (std::size_t i = 0; i < 256; ++i) big[i] = small[64 + i];
     for (std::size_t i = 0; i < 4096; ++i) other[i] = static_cast<u8>(i * 5);
-    const auto raw = [&](const std::vector<u8>& b) {
-        std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(b.data()), static_cast<std::streamsize>(b.size()));
-    };
     std::string error;
-    for (const bool old : {false, true}) {  // the old form: the contents alone
-        const auto save = [&](const app::Platform& p, const std::vector<u8>& b) { old ? raw(b) : static_cast<void>(app::write_nvram(path, p, b)); };
-        save(indy, small);
-        CHECK(app::read_nvram(path, indy, got, error) && got == small);
-        CHECK(app::read_nvram(path, indigo2, got, error) && got == big);
-        CHECK(!app::read_nvram(path, onyx, got, error) && got.empty());
-        save(indigo2, big);
-        CHECK(app::read_nvram(path, indigo2, got, error) && got == big);
-        CHECK(app::read_nvram(path, *app::find_platform("indigo2-r10000"), got, error) && got == big);
-        CHECK(app::read_nvram(path, indy, got, error) && got == small);
-        save(onyx, other);
-        CHECK(app::read_nvram(path, onyx, got, error) && got == other);
-        CHECK(!app::read_nvram(path, indy, got, error));
-    }
+    app::write_nvram(path, indy, small);
+    CHECK(app::read_nvram(path, indy, got, error) && got == small);
+    CHECK(app::read_nvram(path, indigo2, got, error) && got == big);
+    CHECK(!app::read_nvram(path, onyx, got, error) && got.empty());
+    app::write_nvram(path, indigo2, big);
+    CHECK(app::read_nvram(path, indigo2, got, error) && got == big);
+    CHECK(app::read_nvram(path, *app::find_platform("indigo2-r10000"), got, error) && got == big);
+    CHECK(app::read_nvram(path, indy, got, error) && got == small);
+    app::write_nvram(path, onyx, other);
+    CHECK(app::read_nvram(path, onyx, got, error) && got == other);
+    CHECK(!app::read_nvram(path, indy, got, error));
     // One wrong character, or an end that is missing.
     app::write_nvram(path, indy, small);
     std::string text;
@@ -670,9 +664,7 @@ TEST(nvram_file_knows_its_machine) {
         error.clear();
         CHECK(!app::read_nvram(path, indy, got, error) && !error.empty() && got.empty());
     }
-    raw(std::vector<u8>(8192, 0xFF));  // new
-    CHECK(app::read_nvram(path, onyx, got, error) && got.empty());
-    raw(std::vector<u8>(1 << 20));  // an empty disk image
+    std::ofstream(path, std::ios::binary) << std::string(8192, '\0');  // some other file
     CHECK(!app::read_nvram(path, indy, got, error));
     std::filesystem::remove(path);
 }
@@ -683,19 +675,20 @@ TEST(session_keeps_the_nvram_file_it_was_powered_on_with) {
         std::ifstream f(path, std::ios::binary);
         return std::string(std::istreambuf_iterator<char>(f), {});
     };
-    std::ofstream(first, std::ios::binary) << std::string(8192, '\0');  // as older versions made them
     std::ofstream(second, std::ios::binary) << "second";
     app::Settings s;
     s.nvram = first;
-    app::Session session(s);
     std::string error;
+    std::filesystem::remove(first);
+    CHECK(app::create_nvram(first, app::platform_of(s), error));
+    app::Session session(s);
     CHECK(session.power_on(error));
     s.nvram = second;
     session.set_settings(s);
     session.power_off();
     CHECK_STR(contents(second), std::string("second"));
     std::vector<u8> image;
-    CHECK(contents(first).starts_with("#") && app::read_nvram(first, app::platform_of(s), image, error));
+    CHECK(app::read_nvram(first, app::platform_of(s), image, error));
     CHECK_EQ(image.size(), 8192u);
     std::filesystem::remove(first);
     std::filesystem::remove(second);

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // The file a machine's NVRAM is kept in: key=value lines like the settings',
 // with the machine that wrote it, a checksum, and the contents
-// (Machine::nvram_image()) in base64, none in a new one. Older files are the contents alone; they are read too,
-// and get the new form when they are next saved.
+// (Machine::nvram_image()) in base64, none in a new one.
 #pragma once
 
 #include <string>

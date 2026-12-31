@@ -41,30 +41,21 @@ bool read_nvram(const std::string& path, const Platform& machine, std::vector<u8
 
     const Platform* from = nullptr;
     QByteArray data;
-    if (file.contains(kFormat)) {
-        QByteArray sum;
-        for (const QByteArray& line : file.split('\n')) {
-            const qsizetype eq = line.indexOf('=');
-            const QByteArray key = line.first(std::max<qsizetype>(eq, 0)), value = line.sliced(eq + 1).trimmed();
-            if (key == "machine") from = find_platform(value.toStdString());
-            else if (key == "sha256") sum = value;
-            else if (key == "data") data = QByteArray::fromBase64(value);
-        }
-        if (!from || sum != checksum(data) ||
-            (!data.isEmpty() && static_cast<std::size_t>(data.size()) != size_for(*from))) {
-            error = "The NVRAM " + path + " is damaged. Choose another or make a new one.";
-            return false;
-        }
-    } else {  // an older one: its size tells
-        data = file;
-        if (data.size() <= static_cast<qsizetype>(kSettings + kClockChip) && std::all_of(data.begin(), data.end(), [&](char c) { return c == data[0]; }))
-            return true;  // new
-        for (const Platform& p : platforms())
-            if (!from && static_cast<std::size_t>(data.size()) == size_for(p)) from = &p;
-        if (!from) {
-            error = path + " is not an NVRAM file.";
-            return false;
-        }
+    if (!file.contains(kFormat)) {
+        error = path + " is not an NVRAM file.";
+        return false;
+    }
+    QByteArray sum;
+    for (const QByteArray& line : file.split('\n')) {
+        const qsizetype eq = line.indexOf('=');
+        const QByteArray key = line.first(std::max<qsizetype>(eq, 0)), value = line.sliced(eq + 1).trimmed();
+        if (key == "machine") from = find_platform(value.toStdString());
+        else if (key == "sha256") sum = value;
+        else if (key == "data") data = QByteArray::fromBase64(value);
+    }
+    if (!from || sum != checksum(data) || (!data.isEmpty() && static_cast<std::size_t>(data.size()) != size_for(*from))) {
+        error = "The NVRAM " + path + " is damaged. Choose another or make a new one.";
+        return false;
     }
     if (data.isEmpty()) return true;
     if (!from->board != !machine.board) {
