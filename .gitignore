@@ -21,6 +21,7 @@ disks/
 /tests/irix/gltest/xtest
 /tests/irix/gltest/gltest
 /tests/irix/gltest/gltest53
+/tests/irix/gltest/memfill
 /tests/irix/gltest/igltest
 /tests/irix/gltest/igltest53
 __pycache__/

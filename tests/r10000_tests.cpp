@@ -324,6 +324,23 @@ TEST(r10000_cached_accesses_to_an_uncached_only_range_fail) {
     CHECK_EQ(t.cpu.cp0_read(cop0::EPC), kCode + 4);
 }
 
+// Where I/O lies over memory, uncached accesses reach the I/O and cached ones the memory.
+TEST(r10000_uncached_accesses_reach_the_io_over_memory) {
+    R4000::Options o = r10000();
+    o.io_base = 0x100000, o.io_end = 0x110000, o.io_alias = 0x40000;
+    Rig t(o);
+    store_be<u32>(&t.ram[0x100040], 0x600DF00Du);
+    store_be<u32>(&t.ram[0x140040], 0x10101010u);
+    t.cpu.gpr[t0] = 0x9000000000100040ull;
+    t.cpu.gpr[t2] = 0xA800000000100040ull;
+    t.load({LW(t1, 0, t0), LW(t3, 0, t2), SW(t1, 4, t0)});
+    t.steps(3);
+    CHECK_EQ(t.cpu.gpr[t1], 0x10101010ull);
+    CHECK_EQ(t.cpu.gpr[t3], 0x600DF00Dull);
+    CHECK_EQ(load_be<u32>(&t.ram[0x140044]), 0x10101010u);
+    CHECK_EQ(load_be<u32>(&t.ram[0x100044]), 0u);
+}
+
 // Performance counters count cycles (event 0) and graduated instructions
 // (counter 1 event 1) in the modes their control registers name; an
 // overflow with IE raises IP7 (as the timer does) until bit 31 is cleared.

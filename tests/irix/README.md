@@ -9,6 +9,7 @@ X server and libraries, and read the picture back. The results so far are in
 | `gltest/xtest.c` | the X server; every pixel against its own calculation | `btpcs` |
 | `gltest/gltest.c` | OpenGL | `rdctsaxmE`, and `V` for all visuals |
 | `gltest/igltest.c` | IRIS GL | `bwfpin` |
+| `gltest/memfill.c` | memory: `memfill 3 280` fills 840 MB and reads it back (`cc -o32 -mips2`, for 5.3 and 6.5) | |
 | Viewperf 6.1.1 (not included) | 41 scenes against pictures drawn by the PC | |
 
 A line per check, `ok` or `BAD` with what was read and what was expected.

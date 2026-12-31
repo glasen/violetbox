@@ -132,7 +132,7 @@ const Platform& platform_of(const Settings& s) {
 }
 
 std::vector<unsigned> Platform::ram_sizes() const {
-    if (!board) return {128, 256};
+    if (!board) return {ip19::kRamSizes.begin(), ip19::kRamSizes.end()};
     std::vector<unsigned> sizes;
     for (unsigned mb = 16; mb <= 1024; mb += 16)
         if (ip22::ram_size_fits(mb, *board)) sizes.push_back(mb);

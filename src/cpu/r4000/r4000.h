@@ -149,6 +149,9 @@ public:
         // system that keeps the R10000's speculative accesses out of its I/O
         // space (the IP28 board). Empty: none.
         u64 uncached_only_base = 0, uncached_only_end = 0;
+        // Physical addresses that are memory for cached accesses and I/O for
+        // uncached ones (Everest): the bus has that I/O at `io_alias` higher.
+        u64 io_base = 0, io_end = 0, io_alias = 0;
         // Slots for decoded blocks, as a power of two (see blocks_): one per
         // instruction word of 1 MiB of code. Fewer make a CPU quicker to set up.
         unsigned block_bits = 18;
@@ -577,6 +580,7 @@ private:
     // The cache algorithm an access at `vaddr` uses (Config.K0, xkphys bits
     // 61:59 or the TLB entry's C field); 2 (uncached) for unmapped uncached space.
     unsigned cache_algorithm(u64 vaddr) const;
+    static bool uncached(unsigned algorithm) { return algorithm == 2 || algorithm == 7; }
     template <Access A>
     bool lookup(u64 vaddr, u8*& host, u64& paddr);
     void flush_fast_tlb();

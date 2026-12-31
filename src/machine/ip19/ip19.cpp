@@ -19,6 +19,8 @@ namespace {
 
 constexpr u32 kLocal = 0x18000000, kLocalSize = 0x02010000;
 constexpr u32 kSmallWindows = 0x10000000, kSmallWindowsSize = 0x08000000;
+constexpr u32 kIoAlias = 0xE0000000;  // where our bus has the I/O of 0x10000000 to 0x1FFFFFFF for uncached accesses; there is no memory
+constexpr u64 kHiddenMemory = 0xFF0000000ull;  // the memory at 0x10000000 to 0x1FFFFFFF, for uncached accesses
 constexpr u64 kSmallWindowsHigh = 0x400000000ull, kLargeWindows = 0x440000000ull, kLargeWindowsSize = 0x1C0000000ull;
 
 // CPU board registers (offsets from kLocal)
@@ -70,6 +72,7 @@ inline void pause_cpu() {
 
 mips::R4000::Options cpu_options(const Config& config, Board board) {
     mips::R4000::Options o;
+    o.io_base = kSmallWindows, o.io_end = 0x20000000, o.io_alias = kIoAlias;
     o.shared_memory = config.processors > 1;
     o.scache_bytes = 1u << 20;
     if (board == Board::IP25) {
@@ -91,6 +94,7 @@ Machine::Machine(const Config& config)
       local_(*this, "ip19-local", &Machine::local_read, &Machine::local_write),
       small_(*this, "io4-small-windows", &Machine::small_read, &Machine::small_write),
       large_(*this, "io4-large-windows", &Machine::large_read, &Machine::large_write),
+      hidden_(*this, "memory-behind-io", &Machine::hidden_read, &Machine::hidden_write),
       // Until a boot master answers, the controller keeps asking for one,
       // each processor in turn: '@' is processor 0, 'A' processor 1.
       controller_timer_(scheduler_, [this] {
@@ -127,18 +131,22 @@ Machine::Machine(const Config& config)
     else if (config_.cpu_prom.size() != 0x20000) throw std::invalid_argument("the processor board's PROM must be 128 KiB");
     if (config_.processors != 1 && config_.processors != 2 && config_.processors != 4)
         throw std::invalid_argument("the Onyx has 1, 2 or 4 processors here");
-    if (config_.ram_mb != 128 && config_.ram_mb != 256) throw std::invalid_argument("the Onyx has 128 or 256 MiB here");
+    if (std::ranges::find(kRamSizes, config_.ram_mb) == kRamSizes.end()) throw std::invalid_argument("the Onyx has 128, 256, 512 or 1024 MiB here");
     for (unsigned i = 0; i < config_.processors; ++i) cpus_.push_back(std::make_unique<Cpu>(*this, i));
     nvram_.resize(4096);
     fix_large_window_code();
     skip_cache_fills();
     scheduler_.set_clock([this] { return now(); });
+    // From 256 to 512 MiB, uncached accesses reach the I/O and cached ones the memory, where there is that much.
+    for (const u32 alias : {0u, kIoAlias}) {
+        bus_.map_ram(kProm + alias, config_.cpu_prom.size(), config_.cpu_prom.data(), false);
+        bus_.map_device(kLocal + alias, kLocalSize, &local_);
+        bus_.set_read_stall(kLocal + alias, kLocalSize, kLocalReadCycles / 2);  // (that is for a word, a doubleword takes twice as long)
+        bus_.map_device(kSmallWindows + alias, kSmallWindowsSize, &small_);
+    }
     bus_.map_ram(0, ram_.size(), ram_.data());
-    bus_.map_ram(kProm, config_.cpu_prom.size(), config_.cpu_prom.data(), false);
-    bus_.map_device(kLocal, kLocalSize, &local_);
-    bus_.set_read_stall(kLocal, kLocalSize, kLocalReadCycles / 2);  // (that is for a word, a doubleword takes twice as long)
-    bus_.map_device(kSmallWindows, kSmallWindowsSize, &small_);
     bus_.map_high_device(kSmallWindowsHigh, kSmallWindowsSize, &small_);
+    bus_.map_high_device(kHiddenMemory, 0x10000000, &hidden_);
     // Seven 1 GiB windows; the device's 32-bit offset wraps, so give each its own range.
     bus_.map_high_device(kLargeWindows, u64{3} << 30, &large_);  // windows 1-3 are all this machine can use
     (void)kLargeWindowsSize;
@@ -244,12 +252,12 @@ void Machine::describe_boards() {
     word(0x2C, kBusHz);
     for (auto& p : cpus_) p->earom = earom;
 
-    // Memory board: banks of 64 MiB in each leaf, the others empty.
+    // Memory board: banks in each leaf, of 64 MiB (1) or 256 MiB (3), the others empty.
     auto& mem = cfg_[kMemSlot];
     mem[0x01] = 2;
     mem[0x02] = 1;  // the later revision: with an earlier one, the PROM asks on the serial console whether to test the memory
     for (unsigned leaf = 0; leaf < 2; ++leaf)
-        for (unsigned bank = 0; bank < 4; ++bank) mem[0x10 + leaf * 0x40 + bank * 4] = bank < config_.ram_mb / 128 ? 1 : 7;
+        for (unsigned bank = 0; bank < 4; ++bank) mem[0x10 + leaf * 0x40 + bank * 4] = bank < bank_pairs() ? (bank_mb() == 64 ? 1 : 3) : 7;
     // CPU board: a bit for each processor, and 0x40 registers of its own.
     cfg_[kCpuSlot][0x00] = (1u << processors()) - 1;
     cfg_[kCpuSlot][0x01] = 1;
@@ -926,6 +934,20 @@ bool Machine::small_write(u32 off, unsigned size, u64 v) {
     if (io4 && !present) bad_adapter();
     trace("window", kSmallWindows + u64{off}, size, v, true);
     return true;
+}
+
+bool Machine::hidden_read(u32 off, unsigned size, u64& v) {
+    const u64 at = kSmallWindows + u64{off};
+    if (at >= ram_.size()) return false;
+    v = get_be(ram_, static_cast<u32>(at), size);
+    return true;
+}
+
+bool Machine::hidden_write(u32 off, unsigned size, u64 v) {
+    std::array<u8, 8> bytes;
+    for (unsigned i = 0; i < size; ++i) bytes[i] = static_cast<u8>(v >> 8 * (size - 1 - i));
+    const u64 at = kSmallWindows + u64{off};
+    return at < ram_.size() && bus_.write_block(at, bytes.data(), size);
 }
 
 bool Machine::large_read(u32 off, unsigned size, u64& v) {

@@ -35,6 +35,8 @@
 
 namespace vb::ip19 {
 
+inline constexpr std::array<unsigned, 4> kRamSizes = {128, 256, 512, 1024};
+
 struct Config {
     std::vector<u8> cpu_prom;   // 128 KiB, at 0x1FC00000; it decides which processor board this is. Empty: the built-in PROM
     Board board = Board::IP19;  // with that one
@@ -43,7 +45,7 @@ struct Config {
     // The system controller's virtual DIP switches, for tests: 0x10 skips the CPU PROM's self-tests.
     u16 dip_switches = 0;
     unsigned processors = 1;  // 1, 2 or 4, all on one board
-    unsigned ram_mb = 128;    // or 256: one or two banks of 64 MiB in each leaf of the memory board
+    unsigned ram_mb = 128;    // one of kRamSizes
     // Several processors: each on its own thread of the host, always or while
     // two or more have work. Otherwise they take turns on one, which is
     // cheaper for idle ones and repeats exactly.
@@ -142,6 +144,9 @@ private:
     std::function<void(const std::string&)> on_trace_;
     static constexpr unsigned kNvramVersion = 1, kNvramConsole = 2, kNvramNonstop = 0x113, kNvramRequest = 0x31B, kNvramChecksum = 0x368;
     enum Request : u8 { kHalt = 1, kPowerDown, kRestart, kReboot };  // (kRestart: to the PROM's menu, what `init 0` asks for)
+    // The memory board's banks, one or two in each of its halves.
+    unsigned bank_mb() const { return config_.ram_mb > 256 ? 256 : 64; }
+    unsigned bank_pairs() const { return config_.ram_mb / (2 * bank_mb()); }
     static constexpr u32 kProm = 0x1FC00000, kBuiltinPromSize = 512u << 10;
     static constexpr unsigned kCpuSlot = 1, kMemSlot = 2, kIo4Slot = 3;
     // Of the R10000 board, for each processor: when the cache controller answers and writes back, and its revision above that.
@@ -179,7 +184,9 @@ private:
     bool small_read(u32 off, unsigned size, u64& v);
     bool small_write(u32 off, unsigned size, u64 v);
     bool large_read(u32 off, unsigned size, u64& v);
+    bool hidden_read(u32 off, unsigned size, u64& v);
     bool large_write(u32 off, unsigned size, u64 v);
+    bool hidden_write(u32 off, unsigned size, u64 v);
 
     // A processor with what the board has for each: the cache controller's
     // registers, the interrupts, the EAROM and the port to the system controller.
@@ -281,7 +288,7 @@ private:
     u64 turn_end_ = 0, others_ = ~u64{0};  // of this turn: its end, and the time of the next furthest behind
     std::array<u64, kMaxProcessors> seen_instructions_{}, seen_idle_{};
     u64 pace_instructions_ = 0, pace_idle_ = 0;
-    Region local_, small_, large_;
+    Region local_, small_, large_, hidden_;
 
     // CPU board
     u64 rtc_start_ = 0;  // the bus clock counter starts at a reset; the PROM checks that

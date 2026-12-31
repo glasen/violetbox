@@ -49,7 +49,8 @@ void Machine::use_builtin_prom() {
     h.wide = r10000;
     h.status = r10000 ? 0x24400080 : 0x24410080;  // 64-bit addresses, all floating-point registers; R4400: memory errors are none
     h.cache_mode = 5;                             // coherent
-    h.ram_bytes = h.ram_end = config_.ram_mb << 20;
+    h.ram_bytes = config_.ram_mb << 20;
+    h.ram_end = std::min(h.ram_bytes, 256u << 20);  // (above it, uncached addresses are I/O)
     h.own_pages = kTablesEnd / 4096;
     h.processors = processors();
     h.cpu_hz = hz_;
@@ -105,7 +106,7 @@ void Machine::use_builtin_prom() {
     h.power_off = [this] { powered_off_ = true; };
     firmware_ = std::make_unique<firmware::Arcs>(cpus_[0]->cpu, bus_, std::span<u8>(config_.cpu_prom), std::move(h));
     bus_.set_rom_write_handler([this](u64 paddr) {
-        if (current_ == 0 && paddr >= kProm && firmware_->rom_written(static_cast<u32>(paddr) - kProm)) cpus_[0]->cpu.request_stop();
+        if (const u32 at = paddr & 0x1FFFFFFF; current_ == 0 && at >= kProm && firmware_->rom_written(at - kProm)) cpus_[0]->cpu.request_stop();
     });
 }
 
@@ -208,13 +209,14 @@ void Machine::write_tables() {
     }
     put(cpus + 64, {0, processors(), 2});  // the last: of the cache controller
 
-    // The memory board: banks of 64 MB, a pair of them, one in each half of the board, taking turns.
+    // The memory board: banks of 64 or 256 MB, a pair of them, one in each half of the board, taking turns.
     const u32 memory = board(kMemSlot, 0x31, 0x10);
+    const u32 size = bank_mb() == 64 ? 1 : 3;
     for (unsigned bank = 0; bank < 8; ++bank) {
-        const bool there = bank % 4 < config_.ram_mb / 128;
+        const bool there = bank % 4 < bank_pairs();
         const u32 at = memory + bank * 12;
-        put32(at, there ? bank % 4 * (128u << 20 >> 8) : 0);
-        if (there) put(at + 4, {kMemSlot, 1, 1, 0, bank / 4, 1, 1, 2});
+        put32(at, there ? bank % 4 * (bank_mb() << 21 >> 8) : 0);
+        if (there) put(at + 4, {kMemSlot, 1, size, 0, bank / 4, 1, size, 2});
         else put(at + 4, {kMemSlot, 1, 7, 0, 0, 0, 7, 0});
     }
 

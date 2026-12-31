@@ -866,10 +866,10 @@ struct TestOnyx {
     std::string path = (std::filesystem::temp_directory_path() / ("vb_firmware_onyx" + std::to_string(std::random_device{}()) + ".img")).string();
     std::unique_ptr<ip19::Machine> onyx;
     std::string out;
-    explicit TestOnyx(ip19::Board board, unsigned processors = 1, bool graphics = false, const Bytes& image = disk()) {
+    explicit TestOnyx(ip19::Board board, unsigned processors = 1, bool graphics = false, const Bytes& image = disk(), unsigned ram_mb = 256) {
         std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(image.data()), static_cast<std::streamsize>(image.size()));
         ip19::Config c;
-        c.board = board, c.processors = processors, c.graphics = graphics, c.ram_mb = 256, c.console = graphics ? 'g' : 'd';
+        c.board = board, c.processors = processors, c.graphics = graphics, c.ram_mb = ram_mb, c.console = graphics ? 'g' : 'd';
         c.cpu_name = board == ip19::Board::IP25 ? "R10000" : "R4400SC", c.graphics_name = "RE2";
         c.drives.push_back({0, 1, ScsiDisk::Kind::Disk, path});
         onyx = std::make_unique<ip19::Machine>(c);
@@ -1010,6 +1010,21 @@ TEST(firmware_describes_the_onyx_boards) {
         CHECK_EQ(m.word(0x3048), r10000 ? 0x05010003u : 0x05010001u);
         CHECK_EQ(m.word(0x3080), 0u);
     }
+}
+
+// Programs run although memory lies behind the PROM and the I/O.
+TEST(firmware_starts_an_onyx_with_1_gb) {
+    TestOnyx m(ip19::Board::IP19, 1, false, disk(), 1024);
+    CHECK(m.until("1024 MB RAM\r\n"));
+    m.type("\x1B");
+    CHECK(m.until(">> "));
+    m.type("boot -f dksc(0,1,8)prog\r");
+    CHECK(m.until("hello\r\n"));
+    const u32 memory = 0x2000 + 2 * 108;
+    CHECK_EQ(m.word(memory + 4), 0x02010300u);  // two pairs of 256 MB
+    CHECK_EQ(m.word(memory + 12), 0x200000u);
+    CHECK_EQ(m.word(memory + 24 + 4), 0x02010700u);
+    CHECK_EQ(m.word(0x26D0), 0x400000u);
 }
 
 // The others wait until they are given something to do, and then again.

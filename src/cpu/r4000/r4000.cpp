@@ -1494,19 +1494,18 @@ bool R4000::lookup_slow(u64 vaddr, Access acc, u8*& host, u64& paddr) {
         }
     }
     if (VB_UNLIKELY(paddr >= opts_.uncached_only_base && paddr < opts_.uncached_only_end)) {
-        const unsigned alg = cache_algorithm(vaddr);
-        if (alg != 2 && alg != 7) {  // cached: refused by the system (no soft-TLB entry, so every access asks)
+        if (!uncached(cache_algorithm(vaddr))) {  // cached: refused by the system (no soft-TLB entry, so every access asks)
             touch();
             raise(acc == Access::Fetch ? Exc::IBE : Exc::DBE);
             return false;
         }
     }
+    if (paddr >= opts_.io_base && paddr < opts_.io_end && uncached(cache_algorithm(vaddr))) paddr += opts_.io_alias;
     const u64 ppage = paddr & ~u64{0xFFF};
     const bool is_store = acc == Access::Store;
     host = is_store ? bus_.host_write_ptr(ppage) : bus_.host_read_ptr(ppage);
     if (VB_UNLIKELY(uncached_store_check_) && is_store && host) {
-        const unsigned alg = cache_algorithm(vaddr);
-        if (alg == 2 || alg == 7) {  // uncached: reported each time, so no soft-TLB entry
+        if (uncached(cache_algorithm(vaddr))) {  // reported each time, so no soft-TLB entry
             if (uncached_store_hook) uncached_store_hook(paddr);
             watched_page = true;
         }
@@ -1550,8 +1549,9 @@ void R4000::refill_done() {
         const u64 entry_lo = entry.lo[(vaddr & (offset_mask + 1)) ? 1 : 0];
         const u64 needed = acc == Access::Store ? 6 : 2;  // V, and D for a store
         if ((entry_lo & needed) != needed) return false;
-        const u64 paddr = ((((entry_lo >> 6) & pfn_mask_) << 12) & ~offset_mask) | (vaddr & offset_mask);
+        u64 paddr = ((((entry_lo >> 6) & pfn_mask_) << 12) & ~offset_mask) | (vaddr & offset_mask);
         if (paddr >= opts_.uncached_only_base && paddr < opts_.uncached_only_end) return false;
+        if (paddr >= opts_.io_base && paddr < opts_.io_end && uncached(static_cast<unsigned>(entry_lo >> 3) & 7)) paddr += opts_.io_alias;
         const u64 ppage = paddr & ~u64{0xFFF};
         u8* const host = acc == Access::Store ? bus_.host_write_ptr(ppage) : bus_.host_read_ptr(ppage);
         if (!host && !wanted) return false;
