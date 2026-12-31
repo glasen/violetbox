@@ -92,9 +92,8 @@ patch 1332.
 - **Speed:** hot code is translated to the PC's machine code, and the machine's
   clock keeps the PC's time. The emulated processors generally run faster
   than the originals; `hinv` still shows the real clock.
-- **Sound** plays on the PC, and can be recorded from it. On the Onyx, IRIX 5.3
-  needs a driver [put in by hand](#the-onyx); with 6.5.22 it stays silent,
-  because the driver was on a separate CD.
+- **Sound** plays on the PC, and can be recorded from it. The Onyx needs SGI's
+  driver for it, [a small download](#the-onyx).
 - **Network:** NAT without any rights on the PC, or a TAP interface; port
   forwarding; a [shared folder](#sharing-a-folder-with-the-guest) by NFS.
 
@@ -265,13 +264,20 @@ needs IRIX 6.2 or later.
 
 It has the *Audio/Serial Option*, a sound board like the Indy's (without its
 serial ports). IRIX's driver for it was on a CD of its own, "Audio/Serial
-Option". The IRIX 6.5.22 discs have only an update to it, so without that CD the
-Onyx has no sound there, and with the R10000, which cannot run 5.3, none at all.
-For IRIX 5.3 the whole driver for the R4400 is in SGI's patch 1342, but `inst` refuses the patch without that CD. By
-hand: put the patch's `kdsp_a2.o` for IP19 into `/usr/cpu/sysgen/IP19boot`,
-replace `dcsoRND` with `cso` in `/var/sysgen/master.d/kdsp_a2`, write the line
-`VECTOR: module=kdsp_a2` into `/var/sysgen/system/audio.sm`, run `autoconfig
--f`, shut down with `init 0` and start again.
+Option", so the Onyx has no sound until you install it. The CD's packages are at
+[SGI Depot](http://www.sgidepot.co.uk/depot/): `aso_1.3_6.5.tar` for IRIX 6.5
+(R4400 and R10000) and `aso_1.2_5.3.tar` for IRIX 5.3 (R4400).
+
+1. Unpack the file and bring its `dist` folder to the Onyx, for example through a
+   [shared folder](#sharing-a-folder-with-the-guest).
+2. For IRIX 6.5.22, copy the three `aso_audio_6522m` files from `dist/unbundled`
+   on overlay disc 2 of 3 into the same folder. `inst` refuses the driver without this update.
+3. As root, run `inst -f` with the folder's path, then `keep *`,
+   `install aso_audio.sw.audio_kern`, `go` and `quit`.
+4. Restart. `hinv` then lists an "Iris Audio Processor".
+
+Leave out the serial ports' part, `aso.sw.ser`. IRIX 5.3 does not need
+patch 1342 for sound.
 
 ### The window
 
