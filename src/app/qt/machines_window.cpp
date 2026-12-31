@@ -330,6 +330,8 @@ void MachinesWindow::copy() {
 void MachinesWindow::remove() {
     const QString name = selected();
     if (name.isEmpty()) return;
+    std::string error;
+    if (!check_not_in_use(name.toStdString(), error)) return warn(str(error));
     const std::vector<std::string> files = own_files(name.toStdString());
     QMessageBox box(QMessageBox::Question, "Violetbox", "Delete the machine \"" + name + "\"?", QMessageBox::Cancel, this);
     QString text = "Its settings go to the trash.";
@@ -359,6 +361,7 @@ void MachinesWindow::open_settings(int page) {
     std::string error;
     if (name.empty()) return;
     if (running(str(name))) return machine_->open_settings(page);
+    if (!check_not_in_use(name, error)) return warn(str(error));
     if (!load_settings(machine_file(name), s, error)) return warn(str(error));
     SettingsDialog dialog(s, false, str(machine_file(name)), this);
     dialog.show_page(page);
@@ -438,6 +441,8 @@ NewMachineDialog::NewMachineDialog(QWidget* parent) : QDialog(parent) {
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     form->addRow(buttons);
     connect(disk_, &QComboBox::currentIndexChanged, this, &NewMachineDialog::show_disk);
+    connect(disk_, &QComboBox::currentIndexChanged, this, &NewMachineDialog::suggest_nvram);
+    connect(disk_file_, &QLineEdit::textChanged, this, &NewMachineDialog::suggest_nvram);
     show_disk();
     resize(560, sizeHint().height());
 }
@@ -452,10 +457,16 @@ void NewMachineDialog::show_disk() {
 
 void NewMachineDialog::choose_disk() {
     const QString f = QFileDialog::getOpenFileName(this, "Hard Disk", SettingsDialog::start_folder(disk_file_->text(), "diskImages"), SettingsDialog::kDiskFilter);
-    if (f.isEmpty()) return;
-    disk_file_->setText(f);
-    // The NVRAM that belongs to it often lies beside it.
-    if (const QFileInfo beside(QFileInfo(f).dir().filePath("nvram")); beside.isFile()) nvram_->setText(beside.filePath());
+    if (!f.isEmpty()) disk_file_->setText(f);
+}
+
+// The NVRAM that belongs to an existing disk often lies beside it. One the
+// user chose stays.
+void NewMachineDialog::suggest_nvram() {
+    const bool own = nvram_->text() != suggested_nvram_;
+    const QFileInfo disk(disk_file_->text().trimmed()), beside(disk.dir().filePath("nvram"));
+    suggested_nvram_ = disk_->currentData() == "file" && disk.isFile() && beside.isFile() ? beside.filePath() : QString();
+    if (!own) nvram_->setText(suggested_nvram_);
 }
 
 void NewMachineDialog::accept() {

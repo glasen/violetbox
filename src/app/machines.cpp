@@ -10,6 +10,7 @@
 #include <cstring>
 #include <filesystem>
 
+#include "app/file_lock.h"
 #include "app/session.h"
 
 namespace vb::app {
@@ -149,6 +150,13 @@ bool create_machine(const std::string& name, Settings s, u64 disk_bytes, std::st
     return false;
 }
 
+bool check_not_in_use(const std::string& name, std::string& error) {
+    Settings s;
+    std::string ignored;
+    FileLock disk, nvram;
+    return !load_settings(machine_file(name), s, ignored) || (disk.take(s.disk, error) && nvram.take(s.nvram, error));
+}
+
 bool rename_machine(const std::string& from, const std::string& to, std::string& error) {
     if (from == to) return true;
     if (!check_machine_name(to, error)) return false;
@@ -165,6 +173,8 @@ bool rename_machine(const std::string& from, const std::string& to, std::string&
 bool copy_machine(const std::string& from, const std::string& to, bool with_disk, const CopyProgress& progress, std::string& error) {
     Settings s;
     if (!load_settings(machine_file(from), s, error)) return false;
+    FileLock disk_lock, nvram_lock;
+    if (!disk_lock.take(s.disk, error) || !nvram_lock.take(s.nvram, error)) return false;
     const std::string disk = with_disk ? s.disk : "", nvram = s.nvram;
     std::error_code ec;
     s.disk.clear(), s.nvram.clear();

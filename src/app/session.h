@@ -8,6 +8,7 @@
 #include <memory>
 #include <string>
 
+#include "app/file_lock.h"
 #include "app/settings.h"
 #include "core/pacer.h"
 #include "machine/machine.h"
@@ -32,6 +33,7 @@ public:
     // by the drive's own controls while running).
     void set_settings(Settings s) { settings_ = std::move(s); }
 
+    // Fails if another machine runs with this disk or NVRAM.
     bool power_on(std::string& error);
     // Shares the settings' folder with the running guest, or stops sharing.
     // Power-on does so too, but goes on without the folder: see share_error().
@@ -79,6 +81,8 @@ private:
     std::unique_ptr<Machine> machine_;
     std::unique_ptr<Pacer> pacer_;
     std::string share_error_;
+    FileLock disk_lock_, nvram_lock_;
+    std::string nvram_file_;  // the one the machine was powered on with
     u64 nvram_saved_ = 0;
     bool turbo_ = false;
     Pacer::Mode base_timing_ = Pacer::Mode::Realtime;

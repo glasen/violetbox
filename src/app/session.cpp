@@ -69,6 +69,8 @@ bool Session::power_on(std::string& error) {
         error = "network expects user, tap:NAME or none";
     }
     if (!error.empty()) return false;
+    FileLock disk_lock, nvram_lock;
+    if (!disk_lock.take(s.disk, error) || !nvram_lock.take(s.nvram, error)) return false;
 
     try {
         std::unique_ptr<Machine> machine;
@@ -121,6 +123,8 @@ bool Session::power_on(std::string& error) {
         machine->set_quick_scsi_scan(s.quick_scsi_scan);
         const auto at = machine->progress();
         pacer_->update(at.cycles, at.instructions, false, at.idle_cycles);
+        disk_lock_ = std::move(disk_lock), nvram_lock_ = std::move(nvram_lock);
+        nvram_file_ = s.nvram;
         nvram_saved_ = machine->nvram_changes();
         network_ = std::move(network);
         machine_ = std::move(machine);
@@ -148,6 +152,7 @@ void Session::power_off() {
     settings_.cdroms = machine_->discs();
     machine_->set_network(nullptr);
     machine_.reset();
+    disk_lock_.release(), nvram_lock_.release();
     network_.reset();
     pacer_.reset();
 }
@@ -193,9 +198,9 @@ void Session::periodic() {
 // Each save goes to a temporary file that then replaces the old one, so a
 // crash never leaves half an NVRAM behind.
 void Session::save_nvram() {
-    if (!machine_ || settings_.nvram.empty()) return;
+    if (!machine_ || nvram_file_.empty()) return;
     nvram_saved_ = machine_->nvram_changes();
-    const std::string& path = settings_.nvram;
+    const std::string& path = nvram_file_;
     const std::string tmp = path + ".tmp";
     {
         std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
@@ -206,9 +211,13 @@ void Session::save_nvram() {
             return;
         }
     }
+    FileLock lock;
+    std::string error;
+    if (!lock.take(tmp, error)) VB_LOG(Warn, "session", "%s", error.c_str());
     std::error_code ec;
     std::filesystem::rename(tmp, path, ec);
     if (ec) VB_LOG(Warn, "session", "cannot replace %s: %s", path.c_str(), ec.message().c_str());
+    else nvram_lock_ = std::move(lock);
 }
 
 bool Session::save_screenshot(const std::string& path) {

@@ -292,7 +292,8 @@ stays open, and if you close it, Violetbox ends with the machine.
 - **New** makes a machine with a new disk, an existing image or none, and an NVRAM.
 - **Copy** makes another machine with the same settings and copies of the NVRAM
   and, unless you leave it out, the hard disk. Empty parts of a disk image take no space
-  in the copy either. Two machines never share a disk or an NVRAM.
+  in the copy either. Two machines never share a disk or an NVRAM. The same
+  machine cannot run twice either, not even with Violetbox opened twice.
 - **Settings** covers everything the command-line options do, and the machine's name.
 - **Delete** moves the machine's settings to the trash. Its disk and NVRAM are
   kept, unless you choose to move them there too.

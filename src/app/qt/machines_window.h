@@ -69,10 +69,12 @@ protected:
 private:
     void show_disk();
     void choose_disk();
+    void suggest_nvram();
 
     QLineEdit *name_, *disk_file_, *nvram_;
     QComboBox *machine_, *disk_, *disk_size_;
     QWidget* disk_file_row_;
+    QString suggested_nvram_;  // empty: none
 };
 
 }  // namespace vb::app

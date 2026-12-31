@@ -631,3 +631,53 @@ TEST(machines_are_kept_copied_and_renamed) {
     for (const auto& [name, value] : before) set(name, value ? value->c_str() : nullptr);
     fs::remove_all(home);
 }
+
+TEST(session_keeps_the_nvram_file_it_was_powered_on_with) {
+    const std::string first = temp_path("vb_nvram_first"), second = temp_path("vb_nvram_second");
+    const auto contents = [](const std::string& path) {
+        std::ifstream f(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(f), {});
+    };
+    std::ofstream(first, std::ios::binary) << "first";
+    std::ofstream(second, std::ios::binary) << "second";
+    app::Settings s;
+    s.nvram = first;
+    app::Session session(s);
+    std::string error;
+    CHECK(session.power_on(error));
+    s.nvram = second;
+    session.set_settings(s);
+    session.power_off();
+    CHECK_STR(contents(second), std::string("second"));
+    CHECK(contents(first).size() >= app::kNvramBytes);  // the whole image, not the five bytes it had
+    std::filesystem::remove(first);
+    std::filesystem::remove(second);
+}
+
+TEST(session_keeps_its_disk_and_nvram_to_itself) {
+    const std::string disk = temp_path("vb_lock_disk"), nvram = temp_path("vb_lock_nvram"), link = temp_path("vb_lock_link");
+    for (const std::string& path : {disk, nvram, link}) std::filesystem::remove(path);
+    std::string error;
+    CHECK(app::create_blank_image(disk, 1u << 20, error));
+    CHECK(app::create_blank_image(nvram, app::kNvramBytes, error));
+    std::filesystem::create_symlink(disk, link);
+    app::Settings s, same_disk, same_nvram;
+    s.disk = disk, s.nvram = nvram;
+    same_disk.disk = link;
+    same_nvram.nvram = nvram;
+    app::Session session(s), second(s), third(same_disk), fourth(same_nvram);
+    for (int round = 0; round < 2; ++round) {  // the second time with the NVRAM replaced by its save
+        error.clear();
+        CHECK(session.power_on(error));
+        for (app::Session* other : {&second, &third, &fourth}) {
+            error.clear();
+            CHECK(!other->power_on(error));
+            CHECK(!error.empty() && !other->on());
+        }
+        session.power_off();
+    }
+    error.clear();
+    CHECK(second.power_on(error));  // free again
+    second.power_off();
+    for (const std::string& path : {disk, nvram, link}) std::filesystem::remove(path);
+}

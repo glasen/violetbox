@@ -173,6 +173,7 @@ endif()
 # Front-end pieces without a window: settings, power control, terminal screen
 add_library(vb_app STATIC
   src/app/detach.cpp
+  src/app/file_lock.cpp
   src/app/machines.cpp
   src/app/options.cpp
   src/app/proms.cpp
