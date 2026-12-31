@@ -1,13 +1,18 @@
 # Violetbox
 
 Violetbox emulates the Silicon Graphics workstations **Indy**, **Indigo²** and
-**Onyx** on Linux, with their graphics boards. It starts SGI's original boot
-PROMs and runs IRIX 5.3 and 6.5 unmodified: the desktop, sound, networking, and
-OpenGL and IRIS GL programs.
+**Onyx** on Linux, with their graphics boards. It runs IRIX 5.3 and 6.5 unmodified:
+the desktop, sound, networking, and OpenGL and IRIS GL programs. A boot PROM is
+built in; SGI's original PROMs work too.
 
 <p align="center">
   <img src="docs/screenshots/irix65-onyx.png" alt="IRIX 6.5.22 on the emulated Onyx with RealityEngine²: the town of OpenGL Performer and hinv listing the hardware" width="100%"><br>
   <sub>IRIX 6.5.22 on the Onyx with four processors and RealityEngine²: the town of OpenGL Performer</sub>
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/irix53-onyx-fsn.png" alt="IRIX 5.3 on the emulated Onyx with RealityEngine²: fsn shows /usr/lib as a landscape, a spotlight on the file libInventor.so.2" width="100%"><br>
+  <sub>IRIX 5.3 on the Onyx: SGI's <code>fsn</code>, the 3D file manager from the film Jurassic Park</sub>
 </p>
 
 <table>
