@@ -29,8 +29,8 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //
-// SGI Express graphics (GR2): the XZ, Elan and Extreme boards of the Indigo2
-// and the Indy's XZ. An HQ2 command engine hands work to two to eight GE7
+// SGI Express graphics (GR2): the XZ, Elan and Extreme boards of the Indigo2,
+// the Indy's XZ and the Indigo's Elan. An HQ2 command engine hands work to two to eight GE7
 // geometry engines and an RE3 raster engine; a VC1, five XMAP5s and three
 // Bt457s make the picture of the frame buffer. Commands run to their end as
 // they are written, so the board is never seen busy.
@@ -56,6 +56,7 @@ public:
         u32 board_revision;
     };
     static constexpr Model kXz{2, 4}, kElan{4, 4}, kExtreme{8, 6};  // the Indy's XZ is an Elan
+    static constexpr Model kIndigoElan{4, 3};
 
     // The board's interrupt lines, as set_irq() numbers them.
     enum Line : unsigned { kRetrace = 2, kVerticalStatus = 3 };  // the status: a level, high while blanked

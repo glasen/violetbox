@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "core/log.h"
+#include "machine/ip12/indigo.h"
 #include "machine/ip19/ip19.h"
 #include "machine/ip22/indy.h"
 
@@ -105,7 +106,7 @@ KeyCodes key_codes(SDL_Scancode sc) {
 constexpr u8 kNoKey = 0xFF;
 
 // SGI key codes (keyboard(7)) by the key's place on the host's keyboard.
-u8 onyx_key(SDL_Scancode sc) {
+u8 serial_key(SDL_Scancode sc) {
     if (sc >= SDL_SCANCODE_A && sc <= SDL_SCANCODE_Z) {
         static constexpr u8 kLetters[26] = {10, 35, 27, 17, 16, 18, 25, 26, 39, 33, 34, 41, 43, 36, 40, 47, 9, 23, 11, 24, 32, 28, 15, 20, 31, 19};
         return kLetters[sc - SDL_SCANCODE_A];
@@ -206,11 +207,13 @@ void send_ps2_key(Kbc8042& kbc, SDL_Scancode sc, bool down, bool repeat) {
 
 void send_key(Machine& machine, SDL_Scancode sc, bool down, bool repeat) {
     if (auto* indy = dynamic_cast<ip22::Indy*>(&machine)) return send_ps2_key(indy->ioc().kbc(), sc, down, repeat);
-    auto* onyx = dynamic_cast<ip19::Machine*>(&machine);
-    const u8 code = onyx_key(sc);
-    if (!onyx || code == kNoKey) return;
-    if (repeat) onyx->keyboard().repeat(code);
-    else onyx->keyboard().key(code, down);
+    SerialKeyboard* keyboard = nullptr;
+    if (auto* onyx = dynamic_cast<ip19::Machine*>(&machine)) keyboard = &onyx->keyboard();
+    else if (auto* indigo = dynamic_cast<ip12::Indigo*>(&machine)) keyboard = &indigo->keyboard();
+    const u8 code = serial_key(sc);
+    if (!keyboard || code == kNoKey) return;
+    if (repeat) keyboard->repeat(code);
+    else keyboard->key(code, down);
 }
 
 namespace {

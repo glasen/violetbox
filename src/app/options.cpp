@@ -167,7 +167,7 @@ std::string machine_help(const Platform& p, const Settings& given) {
     if (p.headless) boards.push_back("none");
     out += "  --graphics  " + joined(boards, [](const std::string& b) { return b; }) + "\n";
     Settings s = given;
-    s.machine = p.id, s.cpu = p.cpu, s.graphics = !p.graphics.empty(), s.graphics_board = p.usual_graphics;
+    s.machine = p.id, s.cpu = p.cpu, s.graphics = true, s.graphics_board = p.usual_graphics;
     PromImage rom;
     std::string error;
     out += "  ROM         " + (select_prom(s, rom, error) ? (rom.path.empty() ? rom.version : rom.path + " (" + rom.version + ")") : error) + "\n";
@@ -277,7 +277,7 @@ bool parse_options(const std::vector<std::string>& args, Options& o, std::string
             s.cpu = platform.cpu;
     if (!graphics_given) {
         if (!platform.takes(s.graphics_board)) s.graphics_board = platform.usual_graphics;
-        s.graphics = !platform.graphics.empty() && (s.graphics || !platform.headless);
+        s.graphics = s.graphics || !platform.headless;
     }
     if (const auto& n = platform.processors; !processors_given && std::find(n.begin(), n.end(), s.processors) == n.end()) s.processors = n.front();
     // Without a clock given here, the module runs at one it shipped with.

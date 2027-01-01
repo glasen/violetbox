@@ -15,6 +15,10 @@ constexpr u32 kIdDmaIdle = 1u << 3, kIdRevisionC = 2u << 6;  // (bit 0 would be:
 // Half a memory configuration register: a bank's address and size - 1, in units of 4 MiB.
 constexpr u32 kBankBase = 0x3F, kBankSizeShift = 8, kBankSize = 0xF, kNoBank = 0x3F;
 constexpr u32 kUnit = 4u << 20;
+// A graphics DMA descriptor: the address in memory; bytes in a line and flags;
+// the address on the GIO bus; what to add to the memory address after each line
+// (signed) and the lines less one; the next descriptor. (Learnt from IRIX's drivers.)
+constexpr u32 kDescriptorWords = 5, kLineBytes = 0x1FFF, kWholePage = 0x1000, kToMemory = 0x2000, kLastDescriptor = 0x8000;
 constexpr u64 kMemorySpace = u64{kUnit} * 64;
 }  // namespace
 
@@ -81,6 +85,28 @@ bool Pic1::Nothing::write(u32 address, unsigned, u64) {
     return true;
 }
 
+void Pic1::graphics_dma() {
+    u32 at = descriptor_base_;
+    for (unsigned n = 0; n < 0x10000; ++n) {  // (a chain in a circle would never end)
+        std::array<u32, kDescriptorWords> d{};
+        for (unsigned i = 0; i < d.size(); ++i) bus_.read<u32>(at + 4 * i, d[i]);
+        auto [memory, control, gio, shape, next] = d;
+        const u32 bytes = control & kLineBytes ? control & kLineBytes : kWholePage;
+        for (u32 line = 0; line <= (shape & 0xFFFF); ++line) {
+            for (u32 i = 0; i < bytes; i += 4, memory += 4) {
+                u32 word = 0;
+                bus_.read<u32>(control & kToMemory ? gio : memory, word);
+                bus_.write<u32>(control & kToMemory ? memory : gio, word);
+            }
+            memory += static_cast<u32>(static_cast<s16>(shape >> 16));
+        }
+        VB_LOG(Trace, "pic1", "DMA %s %08x, %u bytes by %u, flags %08x", control & kToMemory ? "to" : "from", d[0], bytes, (shape & 0xFFFF) + 1, control & ~kLineBytes);
+        if (control & kLastDescriptor) return;
+        at = next;
+    }
+    VB_LOG(Warn, "pic1", "graphics DMA without an end at %08x", descriptor_base_);
+}
+
 u32 Pic1::read_word(u32 offset) const {
     switch (offset) {
         case kCpuControl: return cpu_control_;
@@ -113,6 +139,7 @@ void Pic1::write_word(u32 offset, u32 value) {
             arbitration_[(offset - kArbitration) / 4] = value;
             return;
         case kDescriptorBase: descriptor_base_ = value; return;
+        case kDmaStart: return graphics_dma();
         default: VB_LOG(Debug, "pic1", "write to register %05x = %08x", offset, value); return;
     }
 }

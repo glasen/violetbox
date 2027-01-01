@@ -57,8 +57,7 @@ bool is_impact(const std::string& graphics_board);
 // the teal one, and the later purple one with IMPACT graphics. The command
 // line can leave out the board of the Indy and the teal Indigo2, which SGI
 // sold so as the Challenge S and Challenge M servers; the windows do not
-// offer that. The Onyx without graphics was the Challenge. The Indigo's
-// graphics are not emulated yet, so for now it runs by the command line alone.
+// offer that. The Onyx without graphics was the Challenge.
 enum class Family { IP12, IP19, IP22 };  // what emulates it: the folders in machine/
 struct Platform {
     const char* id;

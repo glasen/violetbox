@@ -43,7 +43,7 @@ namespace vb::ip22 {
 namespace {
 
 // Text port commands (FIFO word index).
-enum : u32 { kTpInit = 401, kTpColour, kTpFinish, kTpPoint, kTpRect, kTpMove, kTpLine, kTpChar, kTpCopy, kData = 479 };
+enum : u32 { kTpInit = 401, kTpColour, kTpFinish, kTpPoint, kTpRect, kTpMove, kTpLine, kTpChar, kTpCopy, kTpPixels = 417, kData = 479 };
 
 // Kernel requests: context switch, save, restore, and two that only finish.
 enum : u32 { kPcx0 = 0x1E0, kSave = 0x1E1, kRestore = 0x1E2, kSaveExt = 0x1E3, kRestoreExt = 0x1E4, kPcx6 = 0x1E6, kSwitch = 0x1F0 };
@@ -116,7 +116,7 @@ u32 Gr2Engine::arg_count(u32 cmd) {
         case kTpCopy: return 8;
         case kSwitch: return 3;
         case kSave: case kSaveExt: case kPcx0: case kPcx6: return 1;
-        case kRestore: case kRestoreExt: case kCurveAt: return kStream;
+        case kRestore: case kRestoreExt: case kCurveAt: case kTpPixels: return kStream;
         case kSync2d: case kGlFinish: case kGlFlush: return 1;
         case k2dBegin: case k2dAuxMask: case k2dColourOff: case k2dColourOn: case k2dMode: case k2dCid: case k2dEnd:
         case k2dLineMode: case k2dStippleOpaque: return 1;
@@ -239,6 +239,7 @@ void Gr2Engine::stream_word(u32 value) {
         return;
     }
     if (tile_data(cmd_)) return tile_word(value);
+    if (cmd_ == kTpPixels) return port_pixels(value);
     if (cmd_ == kCurveAt) return curve_at(std::bit_cast<float>(value));
     if (image(cmd_)) return image_word(value);
 
@@ -381,6 +382,33 @@ void Gr2Engine::execute(u32 cmd) {
 }
 
 // ---- text port ----------------------------------------------------------------
+
+// The Indigo's PROM tests the board with this: 1 to the screen or 0 from it,
+// the rectangle's corners, then by DMA a word for every pixel's colour index,
+// the bottom row first.
+void Gr2Engine::port_pixels(u32 value) {
+    const u32 k = stream_words_++;
+    if (k < 4) args_[1 + k] = value;
+    if (k < 3) return;
+    const int x0 = s(args_[1]), y0 = s(args_[2]), x1 = std::min(s(args_[3]), kW - 1), y1 = std::min(s(args_[4]), kH - 1);
+    const u32 w = static_cast<u32>(std::max(x1 - x0 + 1, 0)), rows = static_cast<u32>(std::max(y1 - y0 + 1, 0));
+    if (k > 3 && k - 4 < w * rows) {
+        re_.reg(R::kR, (value & 0xFF) << 11);
+        re_.reg(R::kG, 0);
+        re_.reg(R::kB, 0);
+        span(x0 + s((k - 4) % w), y0 + s((k - 4) / w), 1);
+    }
+    if (!args_[0]) {
+        Read r;
+        r.x = x0, r.top = y1, r.w = r.words = w, r.rows = rows;
+        r.decode = Decode::Ci8, r.bottom_up = true;
+        host_.dma_out = read_pixels(r), host_.dma_taken = 0;
+    } else if (k - 3 < w * rows) {
+        return;
+    }
+    need_ = 0;
+    finish(kFin1);
+}
 
 void Gr2Engine::full_screen() {
     re_.reg(R::kXMin, 0);

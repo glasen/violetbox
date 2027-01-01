@@ -218,7 +218,6 @@ void Machine::reset() {
     }
     audio_.emplace(scheduler_, hz_, bus_);
     set_audio(audio_sink_, audio_source_);
-    buttons_ = 0;
     if (on_trace_) set_trace(on_trace_);
     for (Z85230& d : duarts_) d.reset();
     if (!config_.board_rom.empty()) venice_->set_rom(config_.board_rom);
@@ -588,13 +587,7 @@ bool Machine::load_elf(const std::string&, std::string& error) {
     return false;
 }
 
-void Machine::mouse_motion(int right, int up, unsigned buttons, int /*wheel*/) {
-    if (right || up) keyboard_->move(right, up);
-    static constexpr unsigned kWhich[3] = {0, 2, 1};  // left, right, middle to the serial mouse's order
-    for (unsigned i = 0; i < 3; ++i)
-        if ((buttons ^ buttons_) >> i & 1) keyboard_->button(kWhich[i], buttons >> i & 1);
-    buttons_ = buttons;
-}
+void Machine::mouse_motion(int right, int up, unsigned buttons, int /*wheel*/) { keyboard_->mouse_motion(right, up, buttons); }
 
 vb::Machine::Activity Machine::activity() const {
     Activity a;

@@ -9,6 +9,7 @@ namespace vb::ip12 {
 namespace {
 constexpr double kPitClock = 1.0e6;  // counter 2's; its output clocks counters 0 and 1
 constexpr u8 kConfigBits = 0x1F;
+constexpr u8 kHoldRetrace = 1u << 3;  // (configuration) 0 clears the retrace interrupt
 
 void set_bit(u8& bits, unsigned bit, bool level) { bits = static_cast<u8>(level ? bits | 1u << bit : bits & ~(1u << bit)); }
 }  // namespace
@@ -69,7 +70,10 @@ void Int2::write(unsigned reg, u8 value) {
         case kMask1: mask_[1] = value; break;
         case kMapMask0: map_mask_[0] = value; break;
         case kMapMask1: map_mask_[1] = value; break;
-        case kConfig: config_ = value & kConfigBits; return;
+        case kConfig:
+            config_ = value & kConfigBits;
+            if (!(value & kHoldRetrace)) set_bit(status_[1], kRetrace, false);
+            break;
         case kTimerClear:
             for (unsigned i = 0; i < timer_.size(); ++i)
                 if (value & 1u << i) timer_[i] = false;

@@ -14,11 +14,14 @@ namespace vb::ip12 {
 
 namespace {
 constexpr u32 kProm = 0x1FC00000, kPromSize = 256u << 10;
+constexpr u32 kGraphics = 0x1F000000;
+constexpr u64 kGraphicsSize = 0x400000;
 constexpr u32 kBoardRevision = 0x1FBD0000;
 constexpr u32 kIndigoBoard = 0x8000;  // and not a 4D/30 or 4D/35
 constexpr u32 kSoundMemory = 0x1FBE0000;
 constexpr u64 kSoundMemorySize = 0x20000;
 constexpr unsigned kBusErrorLine = 5;
+constexpr unsigned kKeyboardChannel = 0, kMouseChannel = 1;
 
 // The settings as the PROM lays them out, as text but for the Ethernet address
 enum Setting : unsigned { kState = 0x01, kConsole = 0x1C, kChecksum = 0x31, kEthernetAddress = 0x7A, kSettingsEnd = 0x80 };
@@ -42,7 +45,10 @@ std::size_t ram_bytes(const Config& c) {
 Indigo::Indigo(const Config& config)
     : config_(config), ram_(ram_bytes(config)), prom_(std::make_unique<u8[]>(kPromSize)), cpu_(bus_), int2_(scheduler_, config.cpu_hz),
       hpc1_(bus_, int2_, scheduler_, config.cpu_hz), pic1_(bus_, ram_.get(), config.ram_mb), board_revision_("board-revision", kIndigoBoard),
-      sound_memory_("sound-memory", 0), serial_timer_(scheduler_, [this] {
+      sound_memory_("sound-memory", 0),
+      keyboard_(scheduler_, config.cpu_hz, [this](u8 b) { return to_input_port(kKeyboardChannel, b); },
+                [this](u8 b) { return to_input_port(kMouseChannel, b); }),
+      serial_timer_(scheduler_, [this] {
           if (feed_serial(hpc1_.serial_ports(), 0)) serial_timer_.schedule_in(static_cast<u64>(config_.cpu_hz / 1000));
       }) {
     std::memset(prom_.get(), 0xFF, kPromSize);
@@ -54,6 +60,15 @@ Indigo::Indigo(const Config& config)
     bus_.map_device(Hpc1::kBase, Hpc1::kSize, &hpc1_);
     bus_.map_device(kBoardRevision, Bus::kPageSize, &board_revision_);
     bus_.map_device(kSoundMemory, kSoundMemorySize, &sound_memory_);
+    if (config.graphics) {
+        gfx_ = std::make_unique<ip22::Gr2>(scheduler_, config.cpu_hz, ip22::Gr2::kIndigoElan);
+        if (std::string error; config.graphics_gpu && !gfx_->use_gpu(error)) VB_LOG(Warn, "gr2", "drawing on the processor: %s", error.c_str());
+        bus_.map_device(kGraphics, kGraphicsSize, &gfx_->slot_device());
+        gfx_->set_irq_callback([this](unsigned line, bool level) {
+            if (line == ip22::Gr2::kVerticalStatus) int2_.set_mapped(Int2::kVerticalStatus, level);
+            else if (level) int2_.latch_retrace();
+        });
+    }
     // A word read over the GIO bus takes about 300 ns (the figure for the Indy's).
     bus_.set_read_stall(Hpc1::kBase, kProm - Hpc1::kBase, static_cast<u16>(4.0 / 13.0e6 * config_.cpu_hz + 0.5));
 
@@ -69,6 +84,9 @@ Indigo::Indigo(const Config& config)
     int2_.pit().set_latch_callback([this] {
         if (!timing_cpu()) cpu_.request_stop();
         timing_cpu_until_ = cpu_.cycles() + static_cast<u64>(config_.cpu_hz / 20);
+    });
+    hpc1_.input_serial().set_tx_sink([this](unsigned channel, u8 byte) {
+        if (channel == kKeyboardChannel) keyboard_.control(byte);
     });
     hpc1_.serial_ports().set_tx_sink([this](unsigned channel, u8 byte) {
         if (serial_out_) serial_out_(channel, byte);
@@ -160,12 +178,20 @@ void Indigo::reset() {
     if (cdrom()) cdrom()->reset();
     pic1_.reset();
     int2_.reset();
-    int2_.set_local1(Int2::kLightGraphics, true);  // no Express board
+    int2_.set_local1(Int2::kLightGraphics, !gfx_);
+    if (gfx_) gfx_->reset();
     hpc1_.reset();
     cpu_.reset();
     cpu_.clear_stop();
     serial_timer_.cancel();  // run() starts it again while input is queued
     reset_pending_ = false;
+}
+
+bool Indigo::to_input_port(unsigned channel, u8 byte) {
+    Z85230& chip = hpc1_.input_serial();
+    if (!chip.rx_enabled(channel)) return false;
+    chip.receive(channel, byte);
+    return true;
 }
 
 bool Indigo::load_elf(const std::string&, std::string& error) {
@@ -197,6 +223,7 @@ Indigo::Activity Indigo::activity() const {
     a.instructions = cpu_.instructions();
     a.disk = disk_ ? disk_->activity() : 0;
     a.cdrom = cdrom() ? cdrom()->activity() : 0;
+    a.pixels = gfx_ ? gfx_->pixels_drawn() : 0;
     a.net_tx = hpc1_.ethernet().frames_sent();
     a.net_rx = hpc1_.ethernet().frames_received();
     return a;

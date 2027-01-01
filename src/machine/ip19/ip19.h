@@ -23,11 +23,11 @@
 #include "core/store_port.h"
 #include "cpu/r4000/r4000.h"
 #include "devices/scsi_disk.h"
+#include "devices/serial_keyboard.h"
 #include "devices/z85230.h"
 #include "firmware/arcs.h"
 #include "machine/ip19/audio_board.h"
 #include "machine/ip19/enet.h"
-#include "machine/ip19/keyboard.h"
 #include "machine/ip19/roms.h"
 #include "machine/ip19/s1.h"
 #include "machine/ip19/venice.h"
@@ -125,7 +125,7 @@ public:
     std::span<const u8> ram() const { return ram_; }
     u32 ram_word(u32 at) const { return u32{ram_[at]} << 24 | u32{ram_[at + 1]} << 16 | u32{ram_[at + 2]} << 8 | ram_[at + 3]; }
 
-    Keyboard& keyboard() { return *keyboard_; }
+    SerialKeyboard& keyboard() { return *keyboard_; }
     const VeniceRaster& raster() const { return venice_->raster(); }
 
     // Of the windows with several processors: those run on several threads, and on one.
@@ -333,7 +333,7 @@ private:
     std::optional<S1> s1_;  // these five are made anew at a reset
     std::optional<Enet> enet_;
     std::optional<Venice> venice_;
-    std::optional<Keyboard> keyboard_;
+    std::optional<SerialKeyboard> keyboard_;
     std::optional<AudioBoard> audio_;
     std::vector<std::unique_ptr<ScsiDisk>> disks_;
     std::map<u32, u64> epc_regs_;
@@ -342,7 +342,6 @@ private:
     std::array<u8, 128> rtc_regs_{};
     std::time_t started_ = std::time(nullptr);
     u64 nvram_changes_ = 0;
-    unsigned buttons_ = 0;  // held, as mouse_motion() has them
     std::unique_ptr<firmware::Arcs> firmware_;  // the built-in PROM, else null
     std::deque<std::pair<u8, bool>> prom_input_;  // for it, see prom_input()
     std::vector<u8> prom_mouse_;

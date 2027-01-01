@@ -149,6 +149,7 @@ private:
     void span(int x, int y, int n);
     void span(int x, int y, int n, u32 pattern);  // bit 31 leftmost
     void draw_char();
+    void port_pixels(u32 value);
     void stream_word(u32 value);
     void end_stream();
     void tile_word(u32 value);

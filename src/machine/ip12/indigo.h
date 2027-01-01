@@ -2,8 +2,7 @@
 // SGI Indigo with the R3000 (IP12): owns the bus, memory, processor and
 // chips.
 //
-// Still missing: graphics with keyboard and mouse, and sound (its
-// processor's memory reads as zeros). It talks on the first serial port.
+// Still missing: sound (its processor's memory reads as zeros).
 #pragma once
 
 #include <array>
@@ -14,9 +13,11 @@
 
 #include "core/scheduler.h"
 #include "cpu/r3000/r3000.h"
+#include "devices/serial_keyboard.h"
 #include "machine/ip12/hpc1.h"
 #include "machine/ip12/int2.h"
 #include "machine/ip12/pic1.h"
+#include "machine/ip22/gr2.h"
 #include "machine/machine.h"
 #include "mem/bus.h"
 
@@ -31,6 +32,8 @@ struct Config {
     std::string disk_image;             // SCSI disk (ID 1), raw 512-byte blocks
     std::vector<std::string> cdroms;    // discs for the SCSI CD-ROM drive (ID 4); the first is in it
     bool cdrom_drive = true;
+    bool graphics = true;       // the Elan board
+    bool graphics_gpu = false;  // draw on the host's graphics card
     char console = 'd';      // the PROM's console setting: 'g' (graphics) or 'd' (the first serial port)
 };
 
@@ -48,8 +51,9 @@ public:
     bool timing_cpu() const override { return cpu_.cycles() < timing_cpu_until_; }
     mips::R3000& cpu() override { return cpu_; }
     double cycles_per_second() const override { return config_.cpu_hz; }
-    Display* graphics() override { return nullptr; }
-    void mouse_motion(int, int, unsigned, int) override {}
+    Display* graphics() override { return gfx_.get(); }
+    void mouse_motion(int right, int up, unsigned buttons, int) override { keyboard_.mouse_motion(right, up, buttons); }
+    SerialKeyboard& keyboard() { return keyboard_; }
     void set_audio(ip22::Hpc3::AudioSink, ip22::Hpc3::AudioSource) override {}
     void set_network(net::NetBackend* network) override { hpc1_.ethernet().set_network(network); }
     void set_fast_io(bool fast) override {
@@ -74,6 +78,7 @@ private:
     void set_setting(unsigned at, u8 value);
     u8 settings_checksum() const;
     void prepare_settings();
+    bool to_input_port(unsigned channel, u8 byte);
 
     // Takes every write and always reads the same.
     class Constant final : public Device {
@@ -101,6 +106,8 @@ private:
     Hpc1 hpc1_;
     Pic1 pic1_;
     Constant board_revision_, sound_memory_;
+    std::unique_ptr<ip22::Gr2> gfx_;
+    SerialKeyboard keyboard_;
     std::unique_ptr<ScsiDisk> disk_;
     Timer serial_timer_;
     bool reset_pending_ = false;

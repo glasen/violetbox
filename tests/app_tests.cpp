@@ -203,7 +203,7 @@ TEST(settings_platform_limits_processor_clock_and_memory) {
     }
     const app::Platform& indigo = *app::find_platform("indigo");
     CHECK_STR(offered(indigo), std::string("r3000 33"));
-    CHECK(indigo.graphics.empty());
+    CHECK(indigo.takes("elan") && !indigo.takes("extreme"));
     CHECK((indigo.ram_sizes() == std::vector<unsigned>{8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 96}));
     const app::Platform& onyx = *app::find_platform("onyx");
     CHECK_STR(offered(onyx), std::string("r4400sc 150 r10000 195"));
@@ -492,11 +492,12 @@ TEST(options_describe_a_machine) {
     CHECK(parse({"--machine", "indigo", "--ram", "24", "--roms", "some/roms"}, o));
     CHECK_STR(o.settings.cpu, std::string("r3000"));
     CHECK_EQ(o.settings.cpu_mhz, 33.0);
-    CHECK(!o.settings.graphics);
+    CHECK(o.settings.graphics);
+    CHECK_STR(o.settings.graphics_board, std::string("elan"));
     CHECK_EQ(o.settings.indigo_config().ram_mb, 24u);
-    CHECK_EQ(o.settings.indigo_config().console, 'd');
+    CHECK_EQ(o.settings.indigo_config().console, 'g');
     CHECK(!parse({"--machine", "indigo", "--ram", "128"}, o));
-    CHECK(!parse({"--machine", "indigo", "--graphics", "elan"}, o));
+    CHECK(!parse({"--machine", "indigo", "--graphics", "extreme"}, o));
     CHECK(parse({"--machine", "indigo2-r10000", "--ram", "128"}, o));
     CHECK_STR(o.settings.cpu, std::string("r10000"));
     CHECK_STR(o.settings.graphics_board, std::string("max-impact"));

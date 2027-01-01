@@ -45,7 +45,7 @@ std::string unescape(const char* s) {
 }
 
 // Types a character on the machine's US keyboard.
-void type(vb::ip19::Keyboard& kb, char c) {
+void type(vb::SerialKeyboard& kb, char c) {
     // The keys' characters, without and with Shift, and their codes
     static constexpr char kPlain[] = "abcdefghijklmnopqrstuvwxyz1234567890-=[]\\;'`,./ \r\t\x1b\b";
     static constexpr char kShifted[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ!@#$%^&*()_+{}|:\"~<>?";
@@ -56,10 +56,10 @@ void type(vb::ip19::Keyboard& kb, char c) {
     const char* shifted = at ? nullptr : std::strchr(kShifted, c);
     if (!at && !shifted) return;
     const vb::u8 code = kCodes[at ? at - kPlain : shifted - kShifted];
-    if (shifted) kb.key(vb::ip19::Keyboard::kLeftShift, true);
+    if (shifted) kb.key(vb::SerialKeyboard::kLeftShift, true);
     kb.key(code, true);
     kb.key(code, false);
-    if (shifted) kb.key(vb::ip19::Keyboard::kLeftShift, false);
+    if (shifted) kb.key(vb::SerialKeyboard::kLeftShift, false);
 }
 
 void act(vb::ip19::Machine& machine, const std::string& action, const std::function<void(const std::string&)>& save_picture) {

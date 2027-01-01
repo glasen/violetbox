@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// The keyboard of the 4D series and the Onyx, and the mouse plugged into it:
+// The keyboard of the 4D series, the Indigo and the Onyx, and its mouse:
 // two serial devices, described in IRIX's keyboard(7) and mouse(7).
 #pragma once
 
@@ -9,9 +9,9 @@
 #include "core/scheduler.h"
 #include "core/types.h"
 
-namespace vb::ip19 {
+namespace vb {
 
-class Keyboard {
+class SerialKeyboard {
 public:
     // The codes of the keys, as keyboard(7) lists them.
     enum Key : u8 {
@@ -20,12 +20,14 @@ public:
     };
 
     using Send = std::function<bool(u8)>;  // false: not listening, the character is lost
-    Keyboard(Scheduler& scheduler, double cpu_hz, Send keyboard, Send mouse);
+    SerialKeyboard(Scheduler& scheduler, double cpu_hz, Send keyboard, Send mouse);
 
     void key(u8 code, bool down);
     void repeat(u8 code);  // the host repeats a key that is held
     void move(int right, int up);
     void button(unsigned which, bool down);  // 0, 1, 2: left, middle, right
+    // Both, as Machine::mouse_motion() gets them.
+    void mouse_motion(int right, int up, unsigned buttons);
 
     // A control byte from the machine.
     void control(u8 v);
@@ -40,8 +42,9 @@ private:
     bool repeats_ = false;
     int right_ = 0, up_ = 0;                  // not sent yet
     u8 released_ = 7, released_sent_ = 7;     // a bit for each button that is up: left is bit 2
+    unsigned buttons_ = 0;                    // held, as mouse_motion() had them
     std::deque<u8> clicks_;                   // states of the buttons still to send
     Timer key_timer_, mouse_timer_;
 };
 
-}  // namespace vb::ip19
+}  // namespace vb

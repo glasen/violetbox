@@ -73,6 +73,7 @@ add_library(vb_emu STATIC
   src/devices/pit8254.cpp
   src/devices/scsi_disk.cpp
   src/devices/seeq8003.cpp
+  src/devices/serial_keyboard.cpp
   src/devices/test_device.cpp
   src/devices/wd33c93.cpp
   src/devices/wd95a.cpp
@@ -87,7 +88,6 @@ add_library(vb_emu STATIC
   src/machine/ip19/enet.cpp
   src/machine/ip19/ip19.cpp
   src/machine/ip19/s1.cpp
-  src/machine/ip19/keyboard.cpp
   src/machine/ip19/roms.cpp
   src/machine/ip19/venice.cpp
   src/machine/ip19/venice_gl.cpp

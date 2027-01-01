@@ -73,7 +73,7 @@ const std::vector<GraphicsModel>& graphics_models() {
         {"xl8", "Newport XL (8-bit)", G::Xl8},
         {"xl24", "Newport XL24 (24-bit)", G::Xl24},
         {"xz", "XZ", G::Xz},
-        {"elan", "XZ, later model with 4 geometry engines (Elan)", G::Elan},
+        {"elan", "Elan (also sold as the later XZ with 4 geometry engines)", G::Elan},
         {"extreme", "Extreme", G::Extreme},
         {"solid-impact", "Solid IMPACT (no texture memory)", G::SolidImpact},
         {"high-impact-1mb", "High IMPACT, 1 MB texture memory", G::HighImpact1},
@@ -117,7 +117,7 @@ const std::vector<Platform>& platforms() {
         {"indigo2-r10000", "Indigo2 IMPACT 10000, purple (IP28)", "Indigo2 IMPACT 10000", Family::IP22, Board::Indigo2R10000,
          &CpuModel::impact10000, "r10000", kImpact, "max-impact", false},
         {"onyx", "Onyx (IP19, IP25)", "Onyx", Family::IP19, {}, &CpuModel::onyx, "r4400sc", {"re2", "re2-rm5"}, "re2", true, {1, 2, 4}},
-        {"indigo", "Indigo (IP12)", "Indigo", Family::IP12, {}, &CpuModel::indigo, "r3000", {}, "", true},
+        {"indigo", "Indigo (IP12)", "Indigo", Family::IP12, {}, &CpuModel::indigo, "r3000", {"elan"}, "elan", true},
     };
     return list;
 }
@@ -162,7 +162,7 @@ void make_consistent(Settings& s, bool changed) {
     }
     if (!platform.takes(s.graphics_board)) s.graphics_board = platform.usual_graphics;
     if (!has(platform.processors, s.processors)) s.processors = platform.processors.front();
-    s.graphics = !platform.graphics.empty();
+    s.graphics = true;
 }
 
 // How its memory is made up, for a message; empty where there is nothing to explain.
@@ -218,10 +218,6 @@ bool check_hardware(const Settings& s, bool any_clock, std::string& error) {
         error = std::string("the ") + name + " cannot hold " + std::to_string(s.ram_mb) + " MiB" + memory_banks(*platform) + "; it takes " + list(sizes, "");
         return false;
     }
-    if (s.graphics && platform->graphics.empty()) {
-        error = std::string("the ") + name + "'s graphics are not emulated yet: it runs with none";
-        return false;
-    }
     if (s.graphics && !platform->takes(s.graphics_board)) {
         error = std::string("no ") + name + " shipped with " + s.graphics_board + " graphics; it takes ";
         for (const char* g : platform->graphics) error += std::string(g == platform->graphics.front() ? "" : ", ") + g;
@@ -229,7 +225,7 @@ bool check_hardware(const Settings& s, bool any_clock, std::string& error) {
         return false;
     }
     if (!s.graphics && !platform->headless) {
-        error = std::string("the ") + name + " always had an IMPACT graphics board; indy, indigo2 and onyx run without graphics";
+        error = std::string("the ") + name + " always had an IMPACT graphics board; indigo, indy, indigo2 and onyx run without graphics";
         return false;
     }
     return true;
@@ -241,7 +237,7 @@ std::vector<std::string> configuration_notes(const Settings& s) {
     const CpuModel* cpu = find_cpu_model(s.cpu);
     char text[160];
     if (platform.family == Family::IP12) {
-        notes.push_back("So far only SGI's PROM runs, on the first serial port.");
+        notes.push_back("Needs SGI's PROM in the ROM folder. There is no sound yet.");
         return notes;
     }
     const bool indigo2 = platform.family == Family::IP22 && platform.board == ip22::Board::Indigo2;
@@ -331,6 +327,8 @@ ip12::Config Settings::indigo_config() const {
     c.cpu_hz = cpu_mhz * 1.0e6;
     c.mac = mac;
     c.console = prom_console();
+    c.graphics = graphics;
+    c.graphics_gpu = true;
     c.disk_image = disk;
     c.cdroms = cdroms;
     return c;

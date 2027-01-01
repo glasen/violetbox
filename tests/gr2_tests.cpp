@@ -139,9 +139,10 @@ bool near(u32 got, u32 want, int tolerance) {
 }  // namespace
 
 TEST(gr2_board_version_tells_the_models_apart) {
-    for (const auto& m : {Gr2::kXz, Gr2::kElan, Gr2::kExtreme}) {
+    for (const auto& m : {Gr2::kIndigoElan, Gr2::kXz, Gr2::kElan, Gr2::kExtreme}) {
         Rig t(m);
         CHECK_EQ(~t.r(0x6C000) & 0xF, m.board_revision);  // read inverted
+        if (m.board_revision < 4) CHECK(~t.r(0x6C008) & 0xC);  // the video part's revision has its own place
     }
 }
 
@@ -159,6 +160,24 @@ TEST(gr2_microcode_start_is_noticed) {
         t.cmd(kData, 0u);
         CHECK(t.r(0x6A04C) != 0);
     }
+}
+
+// The Indigo's PROM writes pixels and reads them back.
+TEST(gr2_prom_moves_pixels_by_dma) {
+    Rig t(Gr2::kIndigoElan);
+    t.cmd(401);  // set up for drawing
+    t.cmd(417, 1u), t.data({10, 20, 12, 21});  // 3 by 2
+    for (u32 i = 1; i <= 6; ++i) {
+        CHECK_EQ(t.r(0x6A048), 0u);
+        t.w(Rig::kGeDma, 0x100 | i);
+    }
+    CHECK_EQ(t.r(0x6A048), 1u);
+    t.w(0x6A048, 0);
+    CHECK_EQ(t.at(10, 20) & 0xFF, 1u);
+    CHECK_EQ(t.at(12, 21) & 0xFF, 6u);
+    t.cmd(417, 0u), t.data({11, 20, 13, 21});
+    CHECK_EQ(t.r(0x6A048), 1u);
+    for (u32 want : {2, 3, 0, 5, 6, 0}) CHECK_EQ(t.r(Rig::kGeDma), want);
 }
 
 TEST(gr2_clears_a_window_and_draws_a_flat_triangle) {

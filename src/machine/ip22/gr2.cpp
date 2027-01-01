@@ -178,8 +178,11 @@ u32 Gr2::read_word(u32 at) {
     if (at < kBoardVersion) return 0;
     if (at < kBoardVersion + 16) {
         // A plain 60 Hz monitor (0) and the board revision, inverted; then
-        // depth buffer and 24 planes fitted, video board revision 1.
+        // depth buffer and 24 planes fitted, video board revision 1. Boards
+        // before revision 4 (the Indigo's) spread that over three registers.
         const u32 reg = (at - kBoardVersion) / 4;
+        static constexpr u32 kOldBoard[4] = {0, 0xF2, 0xF8, 0xC0};
+        if (model_.board_revision < 4 && reg) return kOldBoard[reg];
         return reg == 0 ? ~model_.board_revision & 0xF : reg == 1 ? 0x3E : 0xFF;
     }
     if (at >= kVc1 && at < kVc1End) return vc1_.read(at & 0x1C);

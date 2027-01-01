@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // PIC1, the Indigo's processor and memory controller at 0x1FA00000: where the
-// memory banks lie, the reset, parity and bus errors, and the GIO bus.
+// memory banks lie, the reset, parity and bus errors, and the GIO bus with
+// the DMA between memory and graphics, which is over as soon as it is
+// started.
 //
-// Not modelled: parity errors, the refresh, the GIO bus' arbitration (its
-// registers keep what is written), and so far the graphics DMA.
+// Not modelled: parity errors, the refresh and the GIO bus' arbitration (its
+// registers keep what is written).
 #pragma once
 
 #include <array>
@@ -29,7 +31,7 @@ public:
     static constexpr u32 kMemConfig0 = 0x10000, kMemConfig1 = 0x10004;
     static constexpr u32 kErrorStatus = 0x10200, kCpuErrorAddress = 0x10204, kDmaErrorAddress = 0x10208, kErrorClear = 0x10210;
     static constexpr u32 kArbitration = 0x20000;  // four words
-    static constexpr u32 kDescriptorBase = 0xA0000;
+    static constexpr u32 kDescriptorBase = 0xA0000, kDmaStart = 0xA0100;
 
     // `ram` holds `ram_mb` MiB. Devices are to be mapped after this.
     Pic1(Bus& bus, u8* ram, unsigned ram_mb);
@@ -47,6 +49,7 @@ private:
     void write_word(u32 offset, u32 value);
     void map_memory();
     void set_error(bool pending);
+    void graphics_dma();
 
     // Wherever nothing else lies. The processor does not get an exception,
     // not even for a read: the interrupt tells it. (SGI's PROM looks for LG1

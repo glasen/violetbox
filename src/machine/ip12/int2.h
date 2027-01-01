@@ -26,6 +26,7 @@ public:
         kLightGraphics = 1,  // not an interrupt: set while there is no Express graphics board (LG1, or none)
         kMapped1 = 3, kDsp = 4, kAcFail = 5, kVideo = 6, kRetrace = 7,
     };
+    enum Mapped : unsigned { kVerticalStatus = 0 };  // high while the screen is blanked
     // Registers, in steps of 4 bytes
     enum Reg : unsigned {
         kStatus0, kMask0, kStatus1, kMask1, kMapStatus, kMapMask0, kMapMask1, kConfig, kTimerClear, kError,
@@ -43,6 +44,9 @@ public:
 
     void set_local0(Local0 source, bool level) { set(status_[0], source, level); }
     void set_local1(Local1 source, bool level) { set(status_[1], source, level); }
+    void set_mapped(Mapped source, bool level) { set(map_status_, source, level); }
+    // The retrace interrupt is held until the system clears it.
+    void latch_retrace() { set(status_[1], kRetrace, true); }
     void set_line_callback(LineCallback cb) { on_line_ = std::move(cb); }
     Pit8254& pit() { return pit_; }
 

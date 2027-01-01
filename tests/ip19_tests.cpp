@@ -12,7 +12,7 @@
 #include "machine/ip19/audio_board.h"
 #include "machine/ip19/enet.h"
 #include "machine/ip19/ip19.h"
-#include "machine/ip19/keyboard.h"
+#include "devices/serial_keyboard.h"
 #include "machine/ip19/roms.h"
 #include "machine/ip19/venice.h"
 #include "mem/bus.h"
@@ -596,7 +596,7 @@ TEST(ip19_keyboard_and_mouse) {
     Scheduler sched;
     sched.set_clock([&] { return now; });
     std::vector<u32> keys, mouse;
-    ip19::Keyboard kb(sched, 1e6, [&](u8 b) { keys.push_back(b); return true; }, [&](u8 b) { mouse.push_back(b); return true; });
+    SerialKeyboard kb(sched, 1e6, [&](u8 b) { keys.push_back(b); return true; }, [&](u8 b) { mouse.push_back(b); return true; });
     const auto pass = [&](u64 us) {
         for (const u64 end = now + us; now < end; now += 1000) sched.run_due(now);
     };
@@ -610,7 +610,7 @@ TEST(ip19_keyboard_and_mouse) {
     kb.repeat(10);  // not switched on
     kb.control(0x80);
     kb.repeat(10);
-    kb.repeat(ip19::Keyboard::kLeftShift);  // never
+    kb.repeat(SerialKeyboard::kLeftShift);  // never
     pass(80'000);
     CHECK_EQ(keys.size(), 5u);
 

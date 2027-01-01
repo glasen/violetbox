@@ -27,10 +27,11 @@ constexpr u32 kSelf = 0x1000FFFF;  // b . (its delay slot is a nop)
 
 struct Rig {
     std::unique_ptr<Indigo> machine;
-    explicit Rig(unsigned ram_mb = 64, std::vector<u32> prom = {kSelf, 0}, std::string disk = {}) {
+    explicit Rig(unsigned ram_mb = 64, std::vector<u32> prom = {kSelf, 0}, std::string disk = {}, bool graphics = false) {
         ip12::Config config;
         config.ram_mb = ram_mb;
         config.disk_image = std::move(disk);
+        config.graphics = graphics;
         machine = std::make_unique<Indigo>(config);
         std::vector<u8> image(prom.size() * 4);
         for (std::size_t i = 0; i < prom.size(); ++i) store_be<u32>(&image[i * 4], prom[i]);
@@ -279,6 +280,42 @@ TEST(ip12_disk_dma_follows_its_chain) {
 
 // A frame in two pieces goes out whole; one that comes in lands in the buffer
 // handed over, with the Seeq's status behind it.
+TEST(ip12_graphics_dma_and_retrace) {
+    Rig r(64, {kSelf, 0}, {}, true);
+    CHECK(!(r.int2(Int2::kStatus1) & 1u << Int2::kLightGraphics));
+    r.write<u32>(Pic1::kBase + Pic1::kMemConfig0, 0x07000000 | 0x0710);  // 32 MiB from 0
+    constexpr u32 board = 0x1F000000, chain = 0x1000, picture = 0x3000;
+    const auto descriptor = [&r](u32 at, u32 memory, u32 control, u32 gio, int stride, u32 lines, u32 next) {
+        const u32 words[] = {memory, control, gio, static_cast<u32>(stride) << 16 | (lines - 1), next};
+        for (u32 i = 0; i < 5; ++i) r.write<u32>(at + 4 * i, words[i]);
+    };
+    const auto start = [&r] {
+        r.write<u32>(Pic1::kBase + Pic1::kDescriptorBase, chain);
+        r.write<u32>(Pic1::kBase + Pic1::kDmaStart, 0);
+        CHECK(r.read<u32>(Pic1::kBase + Pic1::kSysId) & 8);  // over already
+    };
+    // To the board: the last word of two lines, and then of a second descriptor.
+    for (u32 i = 0; i < 16; ++i) r.write<u32>(picture + 4 * i, 0x100 + i);
+    descriptor(chain, picture, 8, board, 8, 2, chain + 0x40);
+    descriptor(chain + 0x40, picture + 0x20, 4 | 0x8000, board + 4, 0, 1, 0);
+    start();
+    CHECK_EQ(r.read<u32>(board), 0x105u);
+    CHECK_EQ(r.read<u32>(board + 4), 0x108u);
+    // To memory, the lines from the bottom up.
+    descriptor(chain, picture + 0x10, 8 | 0x2000 | 0x8000, board, -16, 3, 0);
+    start();
+    const u32 expected[] = {0x105, 0x105, 0x105, 0x105, 0x105, 0x105, 0x106};
+    for (u32 i = 0; i < 7; ++i) CHECK_EQ(r.read<u32>(picture + 4 * i), expected[i]);
+
+    // The retrace is held until the configuration's bit clears it.
+    r.int2(Int2::kConfig, 8);
+    r.int2(Int2::kMask1, 1u << Int2::kRetrace);
+    r.machine->run(33'000'000 / 55);
+    CHECK(r.line(2));
+    r.int2(Int2::kConfig, 0);
+    CHECK(!r.line(2));
+}
+
 TEST(ip12_ethernet_sends_and_receives) {
     struct Wire final : net::NetBackend {
         std::vector<std::vector<u8>> sent;
