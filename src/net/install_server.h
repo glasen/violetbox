@@ -65,7 +65,9 @@ private:
     Deliver deliver_;
     u8 guest_mac_[6] = {};
     u32 guest_ip_ = 0;
-    u16 ip_id_ = 1, next_tftp_port_ = 40000, next_back_port_ = 1023;
+    // Not above 32767: the R3000 Indigo's PROM takes ports for signed numbers.
+    static constexpr u16 kFirstTftpPort = 20000;
+    u16 ip_id_ = 1, next_tftp_port_ = kFirstTftpPort, next_back_port_ = 1023;
     std::map<u16, Tftp> tftp_;                          // by the server's port
     std::map<u32, std::unique_ptr<Tcp>> tcp_;           // by server port and guest port
     std::vector<std::unique_ptr<Shell>> shells_;

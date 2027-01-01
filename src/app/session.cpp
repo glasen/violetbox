@@ -72,7 +72,6 @@ bool Session::power_on(std::string& error) {
                 if (!read_prom(prom, image, error)) return false;
                 indigo->load_prom_image(image.data(), image.size());
             }
-            if (!s.disk.empty() || !s.cdroms.empty()) VB_LOG(Warn, "session", "the Indigo has no disk and CD-ROM drive yet");
             machine = std::move(indigo);
         } else if (family == Family::IP22) {
             auto indy = std::make_unique<ip22::Indy>(s.indy_config());

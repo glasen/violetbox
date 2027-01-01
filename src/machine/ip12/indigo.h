@@ -2,14 +2,15 @@
 // SGI Indigo with the R3000 (IP12): owns the bus, memory, processor and
 // chips.
 //
-// So far it has what SGI's PROM needs to talk on the first serial port. Still
-// missing: disk and CD-ROM, network, graphics with keyboard and mouse, and
-// sound (its processor's memory reads as zeros).
+// Still missing: graphics with keyboard and mouse, and sound (its
+// processor's memory reads as zeros). It talks on the first serial port.
 #pragma once
 
 #include <array>
 #include <memory>
 #include <optional>
+#include <string>
+#include <vector>
 
 #include "core/scheduler.h"
 #include "cpu/r3000/r3000.h"
@@ -27,6 +28,9 @@ struct Config {
     // Ethernet address, kept with the settings. Unset: the settings' own, or a
     // default where they have none.
     std::optional<std::array<u8, 6>> mac;
+    std::string disk_image;             // SCSI disk (ID 1), raw 512-byte blocks
+    std::vector<std::string> cdroms;    // discs for the SCSI CD-ROM drive (ID 4); the first is in it
+    bool cdrom_drive = true;
     char console = 'd';      // the PROM's console setting: 'g' (graphics) or 'd' (the first serial port)
 };
 
@@ -47,7 +51,11 @@ public:
     Display* graphics() override { return nullptr; }
     void mouse_motion(int, int, unsigned, int) override {}
     void set_audio(ip22::Hpc3::AudioSink, ip22::Hpc3::AudioSource) override {}
-    void set_network(net::NetBackend*) override {}
+    void set_network(net::NetBackend* network) override { hpc1_.ethernet().set_network(network); }
+    void set_fast_io(bool fast) override {
+        hpc1_.scsi().set_fast_transfers(fast);
+        hpc1_.ethernet().set_fast_io(fast);
+    }
     void set_quick_scsi_scan(bool quick) override { hpc1_.scsi().set_quick_selection_timeout(quick); }
 
     // The settings' EEPROM, as big-endian words.
@@ -93,6 +101,7 @@ private:
     Hpc1 hpc1_;
     Pic1 pic1_;
     Constant board_revision_, sound_memory_;
+    std::unique_ptr<ScsiDisk> disk_;
     Timer serial_timer_;
     bool reset_pending_ = false;
     u64 timing_cpu_until_ = 0;

@@ -9,6 +9,7 @@
 // 2048-byte blocks with MODE SELECT. Like most CD-ROM drives it powers on,
 // and returns after a bus reset, with 2048-byte blocks: the PROM and IRIX
 // select 512 before use, other systems (OpenBSD, NetBSD) keep 2048.
+// (SGI's own drives came up with 512, and the R3000 Indigo's PROM relies on it.)
 #pragma once
 
 #include <fstream>
@@ -46,6 +47,7 @@ public:
     bool ok() const { return file_.is_open(); }
     u64 blocks() const { return bytes_ / block_size_; }
     u32 block_size() const { return block_size_; }
+    void set_power_on_block_size(u32 bytes) { block_size_ = power_on_block_size_ = bytes; }
     // Power-on or bus reset: mode parameters back to their defaults, the
     // medium unlocked, and UNIT ATTENTION (power on or reset) reported next.
     void reset();
@@ -77,7 +79,6 @@ public:
 
 private:
     static constexpr u32 kDiskBlockSize = 512, kCdBlockSize = 2048;
-    u32 default_block_size() const { return kind_ == Kind::CdRom ? kCdBlockSize : kDiskBlockSize; }
 
     Result check_condition(u8 key, u8 asc, u8 ascq = 0);
     bool read_blocks(u64 lba, u32 count, std::vector<u8>& out);
@@ -93,7 +94,7 @@ private:
     u64 activity_ = 0;
     std::function<void()> eject_cb_;
     u64 bytes_ = 0;  // the medium's size
-    u32 block_size_ = kDiskBlockSize;
+    u32 power_on_block_size_ = kDiskBlockSize, block_size_ = kDiskBlockSize;
     u8 attention_asc_ = 0;  // UNIT ATTENTION reason: 0x28 medium changed, 0x29 reset
     bool read_only_;
     u8 sense_key_ = 0, sense_asc_ = 0, sense_ascq_ = 0;

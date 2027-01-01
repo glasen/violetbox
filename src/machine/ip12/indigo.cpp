@@ -41,7 +41,7 @@ std::size_t ram_bytes(const Config& c) {
 
 Indigo::Indigo(const Config& config)
     : config_(config), ram_(ram_bytes(config)), prom_(std::make_unique<u8[]>(kPromSize)), cpu_(bus_), int2_(scheduler_, config.cpu_hz),
-      hpc1_(int2_, scheduler_, config.cpu_hz), pic1_(bus_, ram_.get(), config.ram_mb), board_revision_("board-revision", kIndigoBoard),
+      hpc1_(bus_, int2_, scheduler_, config.cpu_hz), pic1_(bus_, ram_.get(), config.ram_mb), board_revision_("board-revision", kIndigoBoard),
       sound_memory_("sound-memory", 0), serial_timer_(scheduler_, [this] {
           if (feed_serial(hpc1_.serial_ports(), 0)) serial_timer_.schedule_in(static_cast<u64>(config_.cpu_hz / 1000));
       }) {
@@ -77,6 +77,17 @@ Indigo::Indigo(const Config& config)
     hpc1_.clock().set_time_source([this, wall = static_cast<double>(std::time(nullptr))] {
         return wall + static_cast<double>(cpu_.cycles()) / config_.cpu_hz;
     });
+    if (!config_.disk_image.empty()) {
+        disk_ = std::make_unique<ScsiDisk>(ScsiDisk::Kind::Disk, config_.disk_image);
+        if (!disk_->ok()) throw std::runtime_error("cannot open " + config_.disk_image);
+        hpc1_.scsi().attach(1, disk_.get());
+        VB_LOG(Info, "indigo", "SCSI ID 1: %s (%llu blocks)", config_.disk_image.c_str(), static_cast<unsigned long long>(disk_->blocks()));
+    }
+    if (config_.cdrom_drive) {
+        fit_cdrom_drive(config_.cdroms);
+        cdrom()->set_power_on_block_size(512);
+        hpc1_.scsi().attach(4, cdrom());
+    }
     reset();
 }
 
@@ -145,6 +156,8 @@ void Indigo::load_nvram_image(const std::vector<u8>& image) {
 
 void Indigo::reset() {
     prepare_settings();
+    if (disk_) disk_->reset();
+    if (cdrom()) cdrom()->reset();
     pic1_.reset();
     int2_.reset();
     int2_.set_local1(Int2::kLightGraphics, true);  // no Express board
@@ -170,6 +183,7 @@ u64 Indigo::run(u64 cycles) {
             reset();
         }
         if (serial_waiting() && !serial_timer_.active()) serial_timer_.schedule_in(1);
+        hpc1_.ethernet().poll_network();
         cpu_.run_until(end, scheduler_.next_event_ptr());
         scheduler_.run_due(cpu_.cycles());
         if (cpu_.stop_requested() && !reset_pending_) break;
@@ -181,6 +195,10 @@ Indigo::Activity Indigo::activity() const {
     Activity a;
     a.cycles = cpu_.cycles();
     a.instructions = cpu_.instructions();
+    a.disk = disk_ ? disk_->activity() : 0;
+    a.cdrom = cdrom() ? cdrom()->activity() : 0;
+    a.net_tx = hpc1_.ethernet().frames_sent();
+    a.net_rx = hpc1_.ethernet().frames_received();
     return a;
 }
 

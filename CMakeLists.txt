@@ -77,6 +77,7 @@ add_library(vb_emu STATIC
   src/devices/wd33c93.cpp
   src/devices/wd95a.cpp
   src/devices/z85230.cpp
+  src/machine/ip12/ethernet.cpp
   src/machine/ip12/hpc1.cpp
   src/machine/ip12/indigo.cpp
   src/machine/ip12/int2.cpp

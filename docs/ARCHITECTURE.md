@@ -8,7 +8,7 @@ boot PROMs and IRIX run on them unchanged:
 | Indy, Indigo², Indigo² IMPACT | IP22: MC memory controller, HPC3 and IOC2 for the devices | `src/machine/ip22/` |
 | Indigo² IMPACT 10000 | IP28: the same with an R10000 and its ECC memory board | `src/machine/ip22/` |
 | Onyx | Everest: IP19 (R4400) or IP25 (R10000) processor board, MC3 memory board, IO4 board | `src/machine/ip19/` |
-| Indigo with the R3000 (unfinished: no disk, network, graphics or sound yet) | IP12: PIC1 memory controller, HPC1 and INT2 for the devices | `src/machine/ip12/` |
+| Indigo with the R3000 (unfinished: no graphics or sound yet) | IP12: PIC1 memory controller, HPC1 and INT2 for the devices | `src/machine/ip12/` |
 
 This document says how the parts fit together and why they are built as they
 are. The details are at the top of each header. How to use the program is in the

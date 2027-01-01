@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // The R3000 Indigo's chips, used through the machine's bus as SGI's PROM does.
 #include <array>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -9,6 +11,7 @@
 #include "devices/dp8572.h"
 #include "machine/ip12/indigo.h"
 #include "mips_asm.h"
+#include "net/net_backend.h"
 #include "test.h"
 
 using namespace vb;
@@ -24,9 +27,10 @@ constexpr u32 kSelf = 0x1000FFFF;  // b . (its delay slot is a nop)
 
 struct Rig {
     std::unique_ptr<Indigo> machine;
-    explicit Rig(unsigned ram_mb = 64, std::vector<u32> prom = {kSelf, 0}) {
+    explicit Rig(unsigned ram_mb = 64, std::vector<u32> prom = {kSelf, 0}, std::string disk = {}) {
         ip12::Config config;
         config.ram_mb = ram_mb;
+        config.disk_image = std::move(disk);
         machine = std::make_unique<Indigo>(config);
         std::vector<u8> image(prom.size() * 4);
         for (std::size_t i = 0; i < prom.size(); ++i) store_be<u32>(&image[i * 4], prom[i]);
@@ -232,6 +236,97 @@ TEST(ip12_disk_controller_answers) {
     r.write<u8>(Hpc1::kBase + 0x126, 0xA5);
     r.write<u8>(Hpc1::kBase + 0x122, 2);
     CHECK_EQ(r.read<u8>(Hpc1::kBase + 0x126), 0xA5);
+}
+
+// A disk's first block by DMA, along a chain of two descriptors.
+TEST(ip12_disk_dma_follows_its_chain) {
+    const auto path = std::filesystem::temp_directory_path() / "vb_ip12_disk.img";
+    std::vector<u8> block(1024);
+    for (std::size_t i = 0; i < block.size(); ++i) block[i] = static_cast<u8>(i * 7);
+    std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(block.data()), static_cast<std::streamsize>(block.size()));
+    Rig r(64, {kSelf, 0}, path.string());
+    r.write<u32>(Pic1::kBase + Pic1::kMemConfig0, 0x07000000 | 0x0710);  // 32 MiB from 0
+    constexpr u32 wd = Hpc1::kBase + 0x122, chain = 0x1000, first = 0x2FF0, second = 0x8001;
+    const auto wd_write = [&](u8 reg, u8 value) { r.write<u8>(wd, reg), r.write<u8>(wd + 4, value); };
+    r.write<u32>(chain, 100), r.write<u32>(chain + 4, first), r.write<u32>(chain + 8, chain + 0x20);
+    r.write<u32>(chain + 0x20, 412), r.write<u32>(chain + 0x24, second | 1u << 31), r.write<u32>(chain + 0x28, 0);
+    r.write<u8>(second + 412, 0xEE);
+
+    const auto read_block = [&] {
+        wd_write(0x01, 0x80);  // by DMA
+        const u8 read6[] = {0x08, 0, 0, 0, 1, 0};
+        for (u8 i = 0; i < 6; ++i) wd_write(static_cast<u8>(3 + i), read6[i]);
+        wd_write(0x0F, 0), wd_write(0x10, 0);
+        wd_write(0x12, 0), wd_write(0x13, 2), wd_write(0x14, 0);
+        wd_write(0x15, 0x40 | 1);
+        r.write<u32>(Hpc1::kBase + Hpc1::kScsiNext, chain);
+        r.write<u32>(Hpc1::kBase + Hpc1::kScsiControl, 0x90);
+        wd_write(0x18, 0x09);  // select and transfer
+        r.machine->run(3'300'000);
+        r.write<u8>(wd, 0x17);
+        return r.read<u8>(wd + 4);
+    };
+    (void)read_block();  // the disk only says that it was switched on
+    r.write<u32>(Hpc1::kBase + Hpc1::kScsiControl, 0);
+    CHECK_EQ(read_block(), 0x16);
+    CHECK_EQ(r.read<u32>(Hpc1::kBase + Hpc1::kScsiControl), 0x10u);  // done
+    unsigned wrong = 0;
+    for (u32 i = 0; i < 512; ++i) wrong += r.read<u8>(i < 100 ? first + i : second + i - 100) != block[i];
+    CHECK_EQ(wrong, 0u);
+    CHECK_EQ(r.read<u8>(second + 412), 0xEE);
+    std::filesystem::remove(path);
+}
+
+// A frame in two pieces goes out whole; one that comes in lands in the buffer
+// handed over, with the Seeq's status behind it.
+TEST(ip12_ethernet_sends_and_receives) {
+    struct Wire final : net::NetBackend {
+        std::vector<std::vector<u8>> sent;
+        void send(const u8* frame, std::size_t length) override { sent.emplace_back(frame, frame + length); }
+        void arrive(const std::vector<u8>& frame) { deliver(frame.data(), frame.size()); }
+    } wire;
+    Rig r;
+    r.machine->set_network(&wire);
+    r.write<u32>(Pic1::kBase + Pic1::kMemConfig0, 0x07000000 | 0x0710);
+    using E = ip12::Ethernet;
+    const auto reg = [&](u32 offset, u32 value) { r.write<u32>(Hpc1::kBase + offset, value); };
+    const auto get = [&](u32 offset) { return r.read<u32>(Hpc1::kBase + offset); };
+    const auto descriptor = [&](u32 at, u32 count, u32 buffer, u32 next) {
+        r.write<u32>(at, count), r.write<u32>(at + 4, buffer), r.write<u32>(at + 8, next);
+    };
+    constexpr std::array<u8, 6> station = {8, 0, 0x69, 1, 2, 3};
+    reg(E::kControl, 7), reg(E::kControl, 4);
+    for (u32 i = 0; i < 6; ++i) reg(E::kSeeq + 4 * i, station[i]);
+    reg(E::kSeeq + 0x18, 0xBE), reg(E::kSeeq + 0x1C, 0x0F);
+
+    for (u32 i = 0; i < 100; ++i) r.write<u8>(i < 14 ? 0x3001 + i : 0x4FF8 + i, static_cast<u8>(i));
+    descriptor(0x1000, 14, 0x3001, 0x1010);
+    descriptor(0x1010, 86 | 1u << 31 | 1u << 15, 0x5006 | 1u << 31, 0x1020);
+    reg(E::kTxNext, 0x1000), reg(E::kTxStatus, E::kTxActive);
+    r.machine->run(330'000);
+    CHECK_EQ(wire.sent.size(), 1u);
+    CHECK_EQ(wire.sent.at(0).size(), 100u);
+    for (u32 i = 0; i < 100; ++i) CHECK_EQ(wire.sent[0][i], i);
+    CHECK_EQ(get(E::kTxStatus), 0x08u << 16);  // sent, and no longer active
+    CHECK_EQ(get(E::kTxCurrent), 0x1010u);
+    CHECK_EQ(get(E::kControl), 6u);
+    CHECK(r.int2(Int2::kStatus0) & 1 << Int2::kEthernet);
+    reg(E::kControl, 6);
+    CHECK_EQ(get(E::kControl), 4u);
+    CHECK(!(r.int2(Int2::kStatus0) & 1 << Int2::kEthernet));
+
+    std::vector<u8> frame(200, 0x5A);
+    std::copy(station.begin(), station.end(), frame.begin());
+    descriptor(0x1100, 1586 | 1u << 31, 0x6018 | 1u << 31, 0x1110);
+    reg(E::kRxNext, 0x1100), reg(E::kRxStatus, E::kRxActive);
+    wire.arrive(frame);
+    r.machine->run(33'000'000 / 100);
+    CHECK_EQ(r.read<u32>(0x1100), 1586u - 203u);
+    CHECK_EQ(r.read<u8>(0x601A), 8u);
+    CHECK_EQ(r.read<u8>(0x601A + 199), 0x5Au);
+    CHECK_EQ(r.read<u8>(0x601A + 200), 0x30u);
+    CHECK_EQ(get(E::kRxStatus), 0x3000u);  // the only buffer is used up
+    CHECK_EQ(get(E::kRxCurrent), 0x1100u);
 }
 
 // The EEPROM by its pins, and the settings a new one gets.

@@ -331,6 +331,8 @@ ip12::Config Settings::indigo_config() const {
     c.cpu_hz = cpu_mhz * 1.0e6;
     c.mac = mac;
     c.console = prom_console();
+    c.disk_image = disk;
+    c.cdroms = cdroms;
     return c;
 }
 

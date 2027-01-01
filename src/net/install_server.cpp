@@ -366,7 +366,7 @@ void InstallServer::tftp_request(const u8* p, std::size_t n, u16 from, s64 now) 
     }
     for (auto it = tftp_.begin(); it != tftp_.end();) it = it->second.client_port == from ? tftp_.erase(it) : std::next(it);
     const u16 port = next_tftp_port_++;
-    if (next_tftp_port_ < 40000) next_tftp_port_ = 40000;
+    if (next_tftp_port_ >= 32768) next_tftp_port_ = kFirstTftpPort;
     Tftp t;
     t.path = path, t.size = fs::file_size(path, ec), t.client_port = from, t.block = 1;
     VB_LOG(Info, "install", "TFTP: %s, %llu bytes", name.c_str(), static_cast<unsigned long long>(t.size));

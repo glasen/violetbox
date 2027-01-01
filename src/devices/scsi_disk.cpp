@@ -38,12 +38,12 @@ void put_padded(u8* p, const char* s, std::size_t n) {
 }  // namespace
 
 ScsiDisk::ScsiDisk(Kind kind, const std::string& path) : kind_(kind), read_only_(kind == Kind::CdRom) {
-    block_size_ = default_block_size();
+    set_power_on_block_size(kind_ == Kind::CdRom ? kCdBlockSize : kDiskBlockSize);
     open(path);
 }
 
 void ScsiDisk::reset() {
-    block_size_ = default_block_size();
+    block_size_ = power_on_block_size_;
     prevent_removal_ = false;
     unit_attention_ = true;
     attention_asc_ = kAscPowerOnReset;
