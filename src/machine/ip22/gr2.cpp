@@ -58,8 +58,8 @@ constexpr unsigned kGeStage = 0xF8, kGeBank = 0xFD, kGeRevision = 1;
 
 // VC1 ports, registers and SYSCTL bits.
 enum : u32 { kVcRegs = 0, kVcCommand = 4, kVcSram = 8, kVcTest = 12, kVcLow = 16, kVcHigh = 20, kVcControl = 24 };
-constexpr unsigned kVideoTable = 0x00, kCursorGlyph = 0x20, kCursorX = 0x22, kCursorY = 0x24, kDidTable = 0x40;
-constexpr u8 kCursorOn = 0x30;
+constexpr unsigned kVideoTable = 0x00, kCursorGlyph = 0x20, kCursorX = 0x22, kCursorY = 0x24, kCursorMode = 0x26, kDidTable = 0x40;
+constexpr u8 kCursorOn = 0x30, kCrosshair = 3;  // (3: lines across the whole screen that meet at the cursor's position)
 
 // XMAP5 ports.
 enum : u32 { kXmMisc = 0, kXmMode = 4, kXmClut = 8, kXmLow = 16, kXmHigh = 20, kXmStatus = 28 };
@@ -418,6 +418,7 @@ bool Gr2::cursor_position(int& x, int& y) const {
 u32 Gr2::cursor_shape() const {
     u32 hash = 2166136261u;
     const u32 at = vc1_.reg16(kCursorGlyph);
+    hash ^= vc1_.regs[kCursorMode];
     for (u32 k = 0; k < 256; ++k) hash = (hash ^ vc1_.sram[(at + k) % Vc1::kSram]) * 16777619u;
     return hash ? hash : 1;
 }
@@ -426,7 +427,8 @@ u32 Gr2::cursor_shape() const {
 void Gr2::compose_row(int row, u32* out) const {
     const u32* const pixels = raster_.pixels(kH - 1 - row, kH - 1 - row).data() + static_cast<std::size_t>(kH - 1 - row) * kW;
     int cx = 0, cy = 0;
-    const bool cursor = cursor_position(cx, cy) && row >= cy && row < cy + 32;
+    const bool cursor_on = cursor_position(cx, cy), crosshair = cursor_on && vc1_.regs[kCursorMode] == kCrosshair;
+    const bool cursor = cursor_on && !crosshair && row >= cy && row < cy + 32;
 
     // The line's display IDs: a count, then where each starts and which.
     const u32 table = vc1_.reg16(kDidTable);
@@ -489,6 +491,11 @@ void Gr2::compose_row(int row, u32* out) const {
             out[x] = 0xFF000000u | u32{red[(c >> 16) & red_mask]} << 16 | u32{green[(c >> 8) & green_mask]} << 8 | blue[c & blue_mask];
         }
     }
+    if (crosshair)
+        for (x = row == cy ? 0 : std::max(cx, 0); x < (row == cy ? kW : std::min(cx + 1, kW)); ++x) {
+            const u32 c = xmap_[static_cast<unsigned>(x % 5)].clut[0x1C01];
+            out[x] = 0xFF000000u | u32{red[(c >> 16) & red_mask]} << 16 | u32{green[(c >> 8) & green_mask]} << 8 | blue[c & blue_mask];
+        }
 }
 
 bool Gr2::render(std::vector<u32>& argb, unsigned& width, unsigned& height) {

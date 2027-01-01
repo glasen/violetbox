@@ -225,8 +225,9 @@ void VeniceRaster::cursor_list(u32 word) {
     constexpr u32 kOff = 0x215, kCrosshair = 0x21F, kFirst = 0x23E, kShape = 0x230;  // (a shape has eight parts)
     word &= 0xFFFF;
     if (word >= kFirst && word < kFirst + kNoGlyph * kShape) glyph_ = (word - kFirst) / kShape;
-    else if (word == kOff || word == kCrosshair) glyph_ = kNoGlyph;  // (no program has used the crosshair yet)
+    else if (word == kOff || word == kCrosshair) glyph_ = kNoGlyph;
     else return;
+    crosshair_ = word == kCrosshair;
     ++changes_;
 }
 
@@ -509,11 +510,18 @@ void VeniceRaster::compose(std::vector<u32>& out) const {
             const u32 a = w >> (31 - (x & 7) - (x & 8) * 2) & 1, b = w >> (23 - (x & 7) - (x & 8) * 2) & 1;
             if (a | b) out[static_cast<u32>(py * width_ + px)] = cursor_colors_[a + (a & b)];
         }
+    if (crosshair_) {
+        const int cx = cursor_x_ + kCrosshairAt, cy = cursor_y_ + kCrosshairAt;
+        if (cy >= 0 && cy < height_) std::fill_n(&out[static_cast<u32>(cy * width_)], width_, cursor_colors_[2]);
+        if (cx >= 0 && cx < width_)
+            for (int y = 0; y < height_; ++y) out[static_cast<u32>(y * width_ + cx)] = cursor_colors_[2];
+    }
 }
 
 bool VeniceRaster::cursor_position(int& x, int& y) const {
     if (console_) return false;
     if (arrow_shown()) x = arrow_x(), y = arrow_y();
+    else if (crosshair_) x = cursor_x_ + kCrosshairAt, y = cursor_y_ + kCrosshairAt;
     else if (glyph_rows_[glyph_]) x = cursor_x_, y = cursor_y_;
     else return false;
     return true;
@@ -521,7 +529,7 @@ bool VeniceRaster::cursor_position(int& x, int& y) const {
 
 u32 VeniceRaster::cursor_shape() const {
     if (arrow_shown()) return 1;
-    u32 hash = 2166136261u;
+    u32 hash = 2166136261u ^ crosshair_;
     for (const u32 c : cursor_colors_) hash = (hash ^ c) * 16777619u;
     for (u32 y = 0; y < glyph_rows_[glyph_]; ++y)
         for (const u32 w : cursor_bits_[glyph_ * kGlyphRows + y]) hash = (hash ^ w) * 16777619u;

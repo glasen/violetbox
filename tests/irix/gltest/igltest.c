@@ -153,6 +153,14 @@ static void cursor_colours(void)
     start("k", 1); plain(); drawmode(CURSORDRAW); mapcolor(1, 10, 200, 30); getmcolor(1, &r, &g, &b); drawmode(NORMALDRAW); finish();
     sprintf(s, "%d %d %d, not 10 200 30", r, g, b); result("cursor colour", r == 10 && g == 200 && b == 30, s); winclose(winget());
 }
+static void crosshair(void) /* for a picture: lines across the whole screen that meet at the pointer, green */
+{
+    static unsigned short dot[16];
+    start("x", 1); plain(); curstype(CCROSS); defcursor(1, dot); setcursor(1, 0, 0);
+    drawmode(CURSORDRAW); mapcolor(1, 0, 255, 0); mapcolor(2, 0, 0, 255); mapcolor(3, 255, 0, 0); drawmode(NORMALDRAW);
+    setvaluator(MOUSEX, 200, 0, 1279); setvaluator(MOUSEY, 300, 0, 1023); finish();
+    printf("pointer at %ld %ld\n", getvaluator(MOUSEX), getvaluator(MOUSEY)); fflush(stdout); sleep(12);
+}
 static void stereo(void)
 {
     int i; static const char *w[2] = {"left", "right"};
@@ -169,7 +177,7 @@ int main(int argc, char **argv)
     const char *g = argc > 1 ? argv[1] : "bwfpin";
     for (; *g; g++) {
         printf("- %c\n", *g); fflush(stdout);
-        switch (*g) { case 'b': basics(); break; case 'w': window_clip(); break; case 'f': feed(); break; case 'p': planes(); break; case 'm': full(); break; case 'k': cursor_colours(); break; case 't': stereo(); break; case 's': show(); break; case 'i': index_light(); break; case 'n': nurbs(); break; }
+        switch (*g) { case 'b': basics(); break; case 'w': window_clip(); break; case 'f': feed(); break; case 'p': planes(); break; case 'm': full(); break; case 'k': cursor_colours(); break; case 't': stereo(); break; case 'x': crosshair(); break; case 's': show(); break; case 'i': index_light(); break; case 'n': nurbs(); break; }
     }
     printf("%d good, %d bad\n", good, bad); return bad != 0;
 }

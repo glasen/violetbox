@@ -305,6 +305,18 @@ TEST(gr2_underlay_shows_where_the_picture_is_black) {
     xmap(0, 4, 0x07310800);  // the popup planes only
     CHECK_EQ(shown(200, 120), 0x0000FFu);
     CHECK_EQ(shown(10, 10), 0u);
+
+    // The cursor as lines across the whole screen.
+    const auto vc1 = [&](u32 address, u32 value) {
+        t.w(0x6C040 + 20, address >> 8);
+        t.w(0x6C040 + 16, address & 0xFF);
+        t.w(0x6C040 + 0, value);
+    };
+    xmap(0x1C01, 8, 0x00FF0000);
+    vc1(0x22, 64 + 10), vc1(0x24, 35 + 1023 - 660 - 10), vc1(0x26, 0x0300);
+    t.w(0x6C040 + 24, 0x30);
+    for (const auto& [x, y] : {std::pair{10, 10}, {-64, 10}, {1215, 10}, {10, -660}, {10, 363}}) CHECK_EQ(shown(x, y), 0x00FF00u);
+    CHECK_EQ(shown(11, 11), 0u);
 }
 
 // The engines on a thread of their own give the processor every answer, and

@@ -408,6 +408,16 @@ TEST(impact_cursor_draws_over_the_picture) {
     CHECK_EQ(y, 30);
     CHECK_EQ(t.shown(40, 30), 0xFF0000FFu);
     CHECK_EQ(t.shown(41, 30), 0xFF000000u);
+    vc3_reg(0x1D, 7);  // lines across the whole screen
+    for (const auto& [px, py] : {std::pair{0, 30}, {1279, 30}, {40, 0}, {40, 1023}, {40, 30}}) CHECK_EQ(t.shown(px, py), 0xFF0000FFu);
+    CHECK_EQ(t.shown(41, 31), 0xFF000000u);
+    std::vector<u32> some, all;
+    unsigned w = 0, h = 0;
+    CHECK(t.board.render(some, w, h));
+    vc3_reg(2, 31 + 50);
+    CHECK(t.board.render(some, w, h) && t.board.render_full(all, w, h) && some == all);
+    CHECK_EQ(t.shown(40, 0), 0xFF000000u);  // moved on
+    CHECK_EQ(t.shown(50, 0), 0xFF0000FFu);
 }
 
 TEST(impact_max_has_two_engines_on_alternate_rows) {

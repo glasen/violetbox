@@ -379,7 +379,7 @@ private:
     // What a picture's rows depend on besides pixel memory and the state
     // whose change redraws everything.
     struct Shown {
-        bool cursor = false, two = false;
+        bool cursor = false, crosshair = false, two = false;  // (a crosshair: lines across the whole screen)
         int cursor_x = 0, cursor_y = 0, cursor_size = 0;
         u32 cursor_base = 0;  // its colour map entries
         unsigned tiles = 0, overlay_tiles = 0, width = 0, height = 0;

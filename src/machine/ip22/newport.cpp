@@ -2206,7 +2206,7 @@ unsigned Newport::cursor_pixel(int x, int y) const {
 
 bool Newport::cursor_position(int& x, int& y) const {
     const u16 dcr = vc2_.reg[kVc2Control];
-    if (!(dcr & kDcrCursorFunc) || !(dcr & kDcrCursorVisible) || (dcr & kDcrCrosshair)) return false;
+    if (!(dcr & kDcrCursorFunc) || !(dcr & kDcrCursorVisible)) return false;
     const VideoTiming& t = video_timing();
     x = static_cast<int>(vc2_.reg[kVc2CurCursorX]) - t.cursor_x;  // screen (picture) coordinates
     y = static_cast<int>(vc2_.reg[kVc2CursorY]) - t.cursor_y;
@@ -2214,7 +2214,7 @@ bool Newport::cursor_position(int& x, int& y) const {
 }
 
 u32 Newport::cursor_shape() const {
-    u32 hash = 2166136261u;  // FNV-1a over both planes, or the one of a large glyph
+    u32 hash = 2166136261u ^ (vc2_.reg[kVc2Control] & kDcrCrosshair);  // FNV-1a over both planes, or the one of a large glyph
     for (unsigned i = 0; i < 128; ++i) hash = (hash ^ vc2_.ram[(vc2_.reg[kVc2CursorEntry] + i) & 0x7FFF]) * 16777619u;
     return hash;
 }

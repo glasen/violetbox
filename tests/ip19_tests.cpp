@@ -417,6 +417,10 @@ TEST(ip19_venice_cursor) {
     show(3);
     int x = 0, y = 0;
     CHECK(b.venice.raster().cursor_position(x, y) && x == 300 && y == 5);
+    reg(0x58500, 0x8000021F);  // lines across the whole screen, in the third colour
+    b.venice.raster().compose(screen);
+    CHECK(b.venice.raster().cursor_position(x, y) && x == 331 && y == 36);
+    CHECK(std::ranges::count(screen, 0x000080u) == 1280 + 1024 - 1 && screen[36 * 1280] == 0x000080 && screen[1023 * 1280 + 331] == 0x000080);
     reg(0x58500, 0x80000215);
     CHECK(!b.venice.raster().cursor_position(x, y));
 }

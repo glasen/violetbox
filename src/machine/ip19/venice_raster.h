@@ -147,6 +147,8 @@ private:
     static constexpr u32 kNoGlyph = 32;
     std::array<u8, kNoGlyph + 1> glyph_rows_{};
     u32 glyph_ = kNoGlyph;  // the cursor shown
+    bool crosshair_ = false;  // or lines across the whole screen, which meet here from the cursor's position:
+    static constexpr int kCrosshairAt = 31;
     std::array<u32, 3> cursor_colors_{};
 };
 

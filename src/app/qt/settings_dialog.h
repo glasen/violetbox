@@ -30,7 +30,7 @@ public:
     bool power_on() const { return power_on_; }  // "OK and Power On" was chosen
 
     static constexpr const char* kDiscFilter = "CD-ROM images (*.iso *.img *.bin *.raw *.cdr);;All files (*)";
-    static constexpr const char* kNvramFilter = "NVRAM images (*.bin *.nvram *.nvr);;All files (*)";
+    static constexpr const char* kNvramFilter = "NVRAM files (*nvram *.nv *.bin);;All files (*)";
     static constexpr const char* kDiskFilter = "Disk images (*.img *.raw *.dsk *.hd *.hdd);;All files (*)";
     // Where a file chooser starts: beside `current`, else in that folder of
     // the user's Violetbox folder.

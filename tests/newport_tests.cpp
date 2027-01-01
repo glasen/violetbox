@@ -870,6 +870,10 @@ TEST(newport_cursor_and_did_latched_at_retrace) {
     retrace();
     CHECK(t.np.render(after, w, h));
     CHECK(after != before);
+    // The crosshair is a pointer too, or the mouse could not move it.
+    const u32 shape = t.np.cursor_shape();
+    t.vc2_reg(0x10, 0x0006 | 0x0008 | 0x0010 | 0x0080 | 0x0100);
+    CHECK(t.np.cursor_position(x, y) && x == 40 - 29 && y == 40 - 31 && t.np.cursor_shape() != shape);
 }
 
 // Spans, blocks, lines and copies are drawn in simpler loops where that is

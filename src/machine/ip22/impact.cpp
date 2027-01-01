@@ -59,6 +59,7 @@ constexpr u32 kIntCfifoLow = 1u << 27, kIntDfifoLow = 1u << 31;  // (26 and 30: 
 constexpr unsigned kDevCmapAll = 3, kDevCmap0 = 4, kDevCmap1 = 5, kDevDac = 6, kDevXmap = 7, kDevVc3 = 8;
 constexpr unsigned kDevBoardVersion = 9, kDevI2c = 11;
 // VC3 registers
+constexpr u16 kVc3Crosshair = 1u << 2;  // in the cursor control
 constexpr unsigned kVc3CursorGlyph = 1, kVc3CursorX = 2, kVc3CursorY = 3, kVc3MainDids = 4, kVc3OverlayDids = 5;
 constexpr unsigned kVc3SramPtr = 7, kVc3Scanline = 0xB, kVc3CursorControl = 0x1D, kVc3DisplayControl = 0x1E;
 constexpr unsigned kLinesPerFrame = 1066;
@@ -2060,6 +2061,7 @@ Impact::Shown Impact::shown() const {
     Shown s;
     const u16 cc = vc3_.regs[kVc3CursorControl];
     s.cursor = (cc & 3) == 3;
+    s.crosshair = s.cursor && (cc & kVc3Crosshair);
     s.cursor_size = (cc & 8) ? 64 : 32;
     s.cursor_x = static_cast<int>(vc3_.regs[kVc3CursorX]) - 31;
     s.cursor_y = static_cast<int>(vc3_.regs[kVc3CursorY]) - 31;
@@ -2115,7 +2117,8 @@ bool Impact::render(std::vector<u32>& argb, unsigned& width, unsigned& height) {
         if (!(now == shown_)) {  // the cursor moved, came or went, or changed colour
             for (const Shown* c : {static_cast<const Shown*>(&shown_), &now}) {
                 if (!c->cursor) continue;
-                for (int y = std::max(c->cursor_y, 0); y < std::min(c->cursor_y + c->cursor_size, static_cast<int>(height)); ++y)
+                const int from = c->crosshair ? 0 : c->cursor_y, to = c->crosshair ? static_cast<int>(height) : c->cursor_y + c->cursor_size;
+                for (int y = std::max(from, 0); y < std::min(to, static_cast<int>(height)); ++y)
                     rows[static_cast<unsigned>(y)] = 1, any = true;
             }
         }
@@ -2181,7 +2184,7 @@ void Impact::fetch_shown() const {
 void Impact::scan_out(std::vector<u32>& argb, unsigned width, unsigned height, const u8* rows) const {
     const u32 main_table = vc3_.regs[kVc3MainDids], overlay_table = vc3_.regs[kVc3OverlayDids];
     const u16 cc = vc3_.regs[kVc3CursorControl];
-    const bool cursor = (cc & 3) == 3;
+    const bool cursor_on = (cc & 3) == 3, crosshair = cursor_on && (cc & kVc3Crosshair), cursor = cursor_on && !crosshair;
     const int csize = (cc & 8) ? 64 : 32, cwords = csize / 16;
     const int cx = static_cast<int>(vc3_.regs[kVc3CursorX]) - 31, cy = static_cast<int>(vc3_.regs[kVc3CursorY]) - 31;
     const u32 cbase = (be_bytes(xmap_.config.data(), 4) & 0x7FF) * 4;
@@ -2306,6 +2309,11 @@ void Impact::scan_out(std::vector<u32>& argb, unsigned width, unsigned height, c
                     if (v) out[cx + gx] = argb_of(bgr_of(cbase + v < 8192 ? cmap_[0].entries[cbase + v] : 0xFFFFFF));
                 }
             }
+            if (crosshair) {
+                const u32 colour = argb_of(bgr_of(cmap_[0].entries[(cbase + 1) & 8191]));
+                if (gy == 0) std::fill_n(out, width, colour);
+                else if (cx >= 0 && cx < static_cast<int>(width)) out[cx] = colour;
+            }
         }
     });
 }
@@ -2319,7 +2327,7 @@ bool Impact::cursor_position(int& x, int& y) const {
 
 u32 Impact::cursor_shape() const {
     const unsigned size = (vc3_.regs[kVc3CursorControl] & 8) ? 64 : 32;
-    u32 hash = 2166136261u;  // FNV-1a over both planes
+    u32 hash = 2166136261u ^ (vc3_.regs[kVc3CursorControl] & kVc3Crosshair);  // FNV-1a over both planes
     for (unsigned i = 0; i < size * (size / 16) * 2; ++i)
         hash = (hash ^ vc3_.sram[(vc3_.regs[kVc3CursorGlyph] + i) & 0x7FFF]) * 16777619u;
     return hash;
