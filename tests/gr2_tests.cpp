@@ -449,7 +449,75 @@ TEST(gr2_iris_gl_of_irix_4) {
     CHECK_EQ(t.px(225, 131), 0u);
     CHECK_EQ(t.px(200, 130), 0u);
     CHECK_EQ(t.px(200, 100), 0xFFu);
+    // A letter of 34 by 3 dots comes row by row from the bottom; another follows it
+    t.floats(0x866, {300, 100, 0}), t.cmd(0x06F, 0u);
+    for (const auto& [left, right] : {std::pair{0x80000000u, 0x40000000u}, {0u, 0u}, {0x1u, 0x80000000u}}) {
+        t.cmd(0x070, 34u << 16 | 3), t.cmd(0x070, 2u), t.cmd(0x070, 2u);
+        t.cmd(0x071, left), t.cmd(0, right), t.cmd(0, 0xDEADBEEF);
+        t.cmd(0x072, 0u);
+    }
+    t.cmd(0x073, 40u << 16), t.cmd(0x073, 34u << 16 | 3);
+    for (u32 v : {1u << 16 | 1, 0u, 0u, 1u}) t.cmd(0x069, v);
+    for (u32 row = 0; row < 9; ++row) t.cmd(0x069, row ? 0u : 0x8000u);
+    t.cmd(kFlush);
+    for (const auto& [x, y] : {std::pair{300, 100}, {333, 100}, {331, 102}, {332, 102}, {340, 100}}) CHECK_EQ(t.px(x, y), 0xFFu);
+    for (const auto& [x, y] : {std::pair{301, 100}, {334, 100}, {300, 101}, {330, 102}, {333, 102}}) CHECK_EQ(t.px(x, y), 0u);
     CHECK(t.gr2.engine().unknown().empty());
+}
+
+// A screen box covers the pixels at both ends (measured with SGI's library on the LG1).
+TEST(gr2_iris_gl_boxes) {
+    Rig t;
+    t.window();
+    t.clear(0, 0, 0);
+    t.cmd(0x5913, 255u), t.cmd(0x5913, 0u), t.cmd(0x5913, 0u);
+    t.cmd(0x4053, 30u);
+    for (u32 v : {50u, 10u, 20u}) t.cmd(0x41DF, v);
+    t.cmd(kFlush);
+    for (const auto& [x, y] : {std::pair{10, 20}, {30, 20}, {10, 50}, {30, 50}}) CHECK_EQ(t.px(x, y), 0xFFu);
+    for (const auto& [x, y] : {std::pair{9, 30}, {31, 30}, {20, 19}, {20, 51}}) CHECK_EQ(t.px(x, y), 0u);
+}
+
+// A small bitmap after a raster position the library worked out, as Open Inventor's label under IRIX 5.3.
+TEST(gr2_bitmap_at_a_given_raster_position) {
+    Rig t;
+    t.window();
+    t.clear(0, 0, 0);
+    t.cmd(0x106, 1u);
+    for (float v : {6154.0f, 6164.0f, 0.0f, -1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f}) t.floats(0x1DF, {v});
+    t.cmd(0x06C, 3u << 16 | 2), t.cmd(0x06C, 0u), t.cmd(0x06C, 5u << 16), t.cmd(0x06C, 1u);
+    for (u32 row = 0; row < 9; ++row) t.cmd(0x1DF, row == 0 ? 0x80000000u : row == 1 ? 0x20000000u : 0);
+    t.cmd(kFlush);
+    CHECK_EQ(t.px(10, 21), 0xFFu);
+    CHECK_EQ(t.px(12, 20), 0xFFu);
+    CHECK_EQ(t.px(10, 20), 0u);
+    CHECK(t.gr2.engine().unknown().empty());
+}
+
+// IRIX 4 lights when there are lights; the last of normal and colour decides, unless the colour goes to the material.
+TEST(gr2_lighting_of_irix_4) {
+    Rig t(Gr2::kIndigoElan);
+    t.window();
+    t.clear(0, 0, 0);
+    t.w(0x6A078, 0), t.cmd(0, 0u);  // its microcode has started; the flush has another number there
+    const auto box = [&](float x) {
+        t.cmd(0x03F), t.cmd(0x440);
+        for (const auto& [right, up] : {std::pair{0.0f, 0.0f}, {20.0f, 0.0f}, {20.0f, 20.0f}, {0.0f, 20.0f}}) t.floats(0x1263, {x + right, 20 + up});
+        t.cmd(0x041), t.cmd(0x465), t.cmd(kFlush + 1);
+    };
+    t.cmd(0x081, 0u), t.cmd(0x081, 0u);
+    t.floats(0x075, {0, 0, 0}), t.floats(0x076, {0, 0, 0}), t.floats(0x078, {0, 0, 0}), t.floats(0x07A, {1, 0, 0, 1}), t.floats(0x07C, {0, 0, 0});
+    t.floats(0x080, {5, 0}), t.floats(0x080, {6, -1}), t.floats(0x080, {4, 0});
+    t.floats(0x07E, {1, 1, 1}), t.floats(0x07F, {0, 0, 1, 0});
+    t.floats(0x080, {10, 1});
+    t.cmd(0x6831, 0xFF00FF00u);  // green
+    t.floats(0x035, {0, 0, 1}), box(20);
+    t.cmd(0x6831, 0xFF00FF00u), box(60);
+    t.cmd(0x081, 1u), t.cmd(0x081, 3u);  // the colour to the diffuse light
+    t.floats(0x035, {0, 0, 1}), t.cmd(0x6831, 0xFFFF0000u), box(100);
+    CHECK_EQ(t.px(30, 30), 0xFFu);
+    CHECK_EQ(t.px(70, 30), 0xFF00u);
+    CHECK_EQ(t.px(110, 30), 0xFF0000u);
 }
 
 // X's drawing, as its server on the Elan (and with commands 355 to 357 on the Extreme) sends it; y counts from the top.

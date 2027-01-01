@@ -64,7 +64,7 @@ enum : u32 {
     kPointSmooth = 0x021, kLineSmooth = 0x022, kDepthFunc = 0x024, kBlendFactor = 0x025, kBlendMode = 0x026,
     kClipPlaneOn = 0x02E, kClipPlane = 0x02F, kIrisMatrix = 0x036, kModelview = 0x037, kProjection = 0x038,
     kNormalMatrix = 0x039, kTextureMatrix = 0x03A, kViewport = 0x03B, kScissor = 0x03C, kPolygonMode = 0x0E2,
-    kPolygonOffset = 0x0E4, kContextFlush = 0x0E6, kEdgeFlag = 0x0F6, kState106 = 0x106, kFrontFace = 0x108,
+    kPolygonOffset = 0x0E4, kContextFlush = 0x0E6, kEdgeFlag = 0x0F6, kSetRasterPos = 0x106, kFrontFace = 0x108,
     kColourMask = 0x10B, kWindow = 0x1E5, kSwapBuffers = 0x1E7,
     // the current vertex's
     kIrisIndex = 0x030, kIrisNormal = 0x035, kIndex = 0x0FE, kNormal = 0x10D, kIrisColour = 0x113, kColour = 0x182,
@@ -75,7 +75,8 @@ enum : u32 {
     kIrisPolyEnd = 0x041, kIrisPolyClose = 0x042, kIrisPolyMove = 0x044, kSwapTmesh = 0x04B, kIrisSbox = 0x052,
     kIrisSboxI = 0x4052, kIrisSboxF = 0x053, kIrisSboxFi = 0x4053, kIrisMove = 0x05B, kIrisMoveRel = 0x05C,
     kIrisDraw = 0x05D, kIrisRelative = 0x05E,
-    kIrisCharPos = 0x066, kIrisChar16 = 0x069, kIrisChar16Tall = 0x06A, kIrisChar32 = 0x06D, kIrisChar32Tall = 0x06E,
+    kIrisCharPos = 0x066, kIrisChar16 = 0x069, kIrisChar16Tall = 0x06A, kCharList = 0x06C, kIrisChar32 = 0x06D, kIrisChar32Tall = 0x06E,
+    kIrisLetter = 0x06F, kIrisLetterRow = 0x070, kIrisLetterRowEnd = 0x072, kIrisLetterEnd = 0x073,  // a large one, row by row
     kIrisSetCharPos = 0x0D0,
     kIrisPolyBegin = 0x1A4, kRasterPos = 0x105, kBitmap = 0x18C, kBitmapTall = 0x18D, kBitmapHuge = 0x18E,
     // clears
@@ -265,7 +266,10 @@ void Gr2Engine::gl_light_param(int address, float value) {
             if (auto* p = at(l.current)) p->next = v;
             break;
         case 7: l.table = v, l.table_at = 0; break;
-        case 10: l.count = v > 0 ? static_cast<u32>(v) : 0; break;
+        case 10:
+            l.count = v > 0 ? static_cast<u32>(v) : 0;
+            if (old_numbers_) l.on = l.count != 0;  // IRIX 4 does not say it otherwise
+            break;
         case 29:
             if (auto* p = at(l.spot_light)) p->table_scale = value;
             break;
@@ -439,7 +443,7 @@ u32 Gr2Engine::find_port_words(u32 index) {
         case kModelview: case kProjection: case kTextureMatrix: case kIrisMatrix: return 16;
         case kNormalMatrix: return 9;
         case kIrisTexture: return 2;
-        case kIrisChar16: return 13;
+        case kIrisChar16: case kCharList: return 13;
         case kIrisChar16Tall: case kIrisChar32: return 21;
         case kIrisChar32Tall: return 37;
         case kNormal: case kIrisNormal: case kBlendFactor: return 3;
@@ -461,6 +465,8 @@ void Gr2Engine::gl_port(u32 index, u32 value) {
     if (!n) return;
     if (g.port != index || g.port_n >= n) g.port = index, g.port_n = 0;
     g.port_buf[g.port_n++] = value;
+    if (old_numbers_ && index == kColourMaterial && g.port_n == 2)  // IRIX 4's two words: on or off, for which part
+        g.port_buf[2] = std::exchange(g.port_buf[0], g.port_buf[1]), g.port_buf[1] = 0, g.port_n = n;
     if (g.port_n < n) return;
     const auto& b = g.port_buf;
     const u32 t = index & 0x1FF, form = (index >> 11) & 7;
@@ -522,7 +528,7 @@ void Gr2Engine::gl_port(u32 index, u32 value) {
             g.char_invalid = !v.ok;
             break;
         }
-        case kIrisChar16: case kIrisChar16Tall: case kIrisChar32: case kIrisChar32Tall: character(t, b.data(), n); break;
+        case kIrisChar16: case kIrisChar16Tall: case kCharList: case kIrisChar32: case kIrisChar32Tall: character(t, b.data(), n); break;
         case kIrisDraw: {
             Vertex v = transform(point_at());
             const Vertex from = g.pen_at;
@@ -566,7 +572,8 @@ u32 Gr2Engine::find_gl_arg_count(u32 cmd) {
         case kIrisSboxFi: return 4;
         case kClearColourDepth: case kClearIndexDepth: case kClearIndexDepthI: return 6;
         case kWindow: return 15;
-        case kLighting: case kTwoSided: case kIrisLighting: case kClearStencil: case kIrisReadSource: case kClipPlaneOn: return 2;
+        case kLighting: case kTwoSided: case kIrisLighting: case kClearStencil: case kIrisReadSource: case kClipPlaneOn:
+        case kIrisLetterEnd: return 2;
         case kNormalize: case kNormalizeB: case kFogOn: case kMaterialDone: case kShadeModel: case kFrontFace: case kMakeCurrent:
         case kCullFront: case kCullBack: case kPolygonMode: case kSwapBuffers: case kDither: case kStippleOff: case kDepthTest:
         case kDepthFunc: case kDepthMask: case kStencilWriteMask: case kStencilBits: case kBlendMode: case kLogicOp: case kGetColour:
@@ -575,9 +582,9 @@ u32 Gr2Engine::find_gl_arg_count(u32 cmd) {
         case kIrisZClear: case kIrisPolyBegin: case kIrisPolyEnd: case kIrisPolyMove: case kIrisPolyClose: case kIrisMove: case kIrisMoveRel:
         case kIrisRelative:
         case kGetCharPos: case kGetOrigin: case kIrisGetColour: case kGetPosition: case kPixStart: case kPixEnd: case kAuxWriteMask:
-        case kSwapTmesh: case kFullScreen: return 1;
-        case kState106: return 10;
-        case kClearPackedDepth: case kIrisSetCharPos: case kPixelZoom: return 3;
+        case kSwapTmesh: case kFullScreen: case kIrisLetter: case kIrisLetterRowEnd: return 1;
+        case kSetRasterPos: return 10;
+        case kClearPackedDepth: case kIrisSetCharPos: case kPixelZoom: case kIrisLetterRow: return 3;
         case kPixPlace: case kClipPlane: case kCurvePoint4: return 5;
         case kCurveMap: return 7;
         case kCurvePoint3: return 4;
@@ -758,6 +765,12 @@ bool Gr2Engine::gl_execute(u32 cmd) {
             g.raster_colour = g.colour;
             break;
         }
+        case kSetRasterPos:  // as the library worked it out: whether it is valid, the place, distance, and the colour
+            g.raster = {f(a[1]) - kFragmentBias, f(a[2]) - kFragmentBias};
+            g.char_x = ifloor(g.raster[0]), g.char_y = ifloor(g.raster[1]);
+            g.char_invalid = !(a[0] & 1);
+            g.raster_colour = {f(a[6]), f(a[7]), f(a[8]), f(a[9])};
+            break;
         case kBitmap: case kBitmapTall: case kBitmapHuge: bitmap(cmd); break;
 
         case kCurveMap:  // type, order, and what makes the places 0 to 1: added after the product
@@ -778,6 +791,10 @@ bool Gr2Engine::gl_execute(u32 cmd) {
             for (u32 k = 0; k < last_nargs_ && pix_n_ < kPixWords; ++k) pix_[pix_n_++] = a[k];
             break;
         case kPixPlace: place_pixels(); break;
+        case kIrisLetter: letter_origin_ = a[0], letter_row_ = 0; break;
+        case kIrisLetterRow: letter_width_ = a[0] >> 16, pix_n_ = 0; break;  // its words come as pixels do
+        case kIrisLetterRowEnd: letter_row(); break;
+        case kIrisLetterEnd: g.char_x += s(a[0]) >> 16, g.char_y += static_cast<s16>(a[0]); break;
         case kCopyPixels: copy_pixels(); break;
         case kReadRect: mailbox_read(); break;
         default: break;  // nothing to do for it: the library draws wide and smooth points itself
@@ -1516,14 +1533,15 @@ void Gr2Engine::box_outline(bool ints) {
     gl_done();
 }
 
-// ... and filled.
+// ... and filled, with the pixels at both ends.
 void Gr2Engine::box(bool ints) {
     auto num = [ints](u32 w) { return ints ? static_cast<float>(s(w)) : f(w); };
     const Vertex p = transform({num(args_[0]), num(args_[1]), 0, 1}), q = transform({num(args_[2]), num(args_[3]), 0, 1});
     if (!p.ok || !q.ok) return;
     std::array<Vertex, 4> v;
     v.fill(p);
-    const float x0 = std::min(p.x, q.x), x1 = std::max(p.x, q.x), y0 = std::min(p.y, q.y), y1 = std::max(p.y, q.y);
+    const float x0 = std::floor(std::min(p.x, q.x)), x1 = std::floor(std::max(p.x, q.x)) + 1;
+    const float y0 = std::floor(std::min(p.y, q.y)), y1 = std::floor(std::max(p.y, q.y)) + 1;
     v[0].x = v[3].x = x0, v[1].x = v[2].x = x1;
     v[0].y = v[1].y = y0, v[2].y = v[3].y = y1;
     const u32 front = std::exchange(gl_.cull_front, 0), back = std::exchange(gl_.cull_back, 0);
@@ -1571,13 +1589,23 @@ void Gr2Engine::character(u32 token, const u32* b, unsigned n) {
     g.char_x += high(b[2]), g.char_y += low(b[2]);
     if (g.char_invalid || w <= 0 || h <= 0) return;
     std::vector<u32> rows;
-    if (token == kIrisChar32 || token == kIrisChar32Tall) {
+    if (token == kCharList || token == kIrisChar32 || token == kIrisChar32Tall) {
         rows.assign(b + 4, b + n);
     } else {  // two rows a word, the lower half first; the flag says the first is one
         for (unsigned k = 4; k < n; ++k) rows.push_back(b[k] << 16), rows.push_back(b[k] & 0xFFFF0000u);
         if (!(b[3] & 1)) rows.erase(rows.begin());
     }
-    glyph_rows(x0, top, w, h, rows, g.colour);
+    glyph_rows(x0, top, w, h, rows, token == kCharList ? g.raster_colour : g.colour);
+}
+
+// A row of a letter too large for one command; the bottom one comes first.
+void Gr2Engine::letter_row() {
+    const GlState& g = gl_;
+    const int x = g.win_x + g.char_x - (s(letter_origin_) >> 16), y = g.win_y + g.char_y - static_cast<s16>(letter_origin_) + letter_row_++;
+    if (!g.char_invalid)
+        for (int k = 0; k < static_cast<int>(pix_n_) && 32 * k < letter_width_; ++k)
+            glyph_rows(x + 32 * k, y, std::min(letter_width_ - 32 * k, 32), 1, {pix_[static_cast<std::size_t>(k)]}, g.colour);
+    pix_n_ = 0;
 }
 
 // One row of an image whose lower left corner is at (x, y) in the window.

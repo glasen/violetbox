@@ -365,6 +365,7 @@ private:
     void box(bool ints);
     void bitmap(u32 cmd);
     void character(u32 token, const u32* b, unsigned n);
+    void letter_row();
     void glyph_rows(int x0, int top, int w, int h, const std::vector<u32>& rows, const V4& colour);
     enum class Zoom { None, X, Both };
     void pixel_row(int x, int y, u32 row, u32 w, u32 h, u32 format, const u32* words, unsigned n, Zoom zoom);
@@ -413,6 +414,8 @@ private:
     bool depth_sent_ = false, blend_sent_ = false, window_sent_ = false;
     std::array<u32, kPixWords> pix_{};
     unsigned pix_n_ = 0;
+    u32 letter_origin_ = 0;  // of the large letter under way, x << 16 | y
+    int letter_row_ = 0, letter_width_ = 0;
     u32 context_ = 0;
     bool have_context_ = false;
     std::vector<u32> saved_, restoring_;
