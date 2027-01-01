@@ -589,6 +589,28 @@ with performance layers on top that must give exactly the same results:
   documents and what IRIX and its programs expect.
 - Other systems than IRIX have not been tried.
 
+### SGI's hardware tests on the Indigo
+
+IRIX comes with `ide`, SGI's program for finding broken parts in a real machine. It
+runs without IRIX and checks the machine chip by chip. In Violetbox some of its tests
+for the Indigo (tried: the one of IRIX 5.3) report a hardware failure. **Nothing is
+broken then:** a failure means that the emulation differs from the real chip in a
+detail, and IRIX 4.0.5F and 5.3 install and run without these.
+
+| Test | Result | Why |
+|---|---|---|
+| Interrupts, address translation (TLB), clock, timers, serial chips, settings memory | passes | |
+| LG1 graphics (a set of its own) | passes | |
+| Memory, 0-4 MB | reports exceptions | The test overwrites a part of its own program and calls it again. On the real machine the processor's instruction cache still holds that part; Violetbox runs programs from memory. The emulated memory is fine. |
+| HPC1 buffers | fails | The test writes straight into the chip's buffers for SCSI, Ethernet and the parallel port and reads them back. In Violetbox data goes to and from memory without them. |
+| Graphics DMA registers, Ethernet timer | reports errors | Two work registers of the memory controller and a timer of the HPC1 are missing. |
+| Floating point | fails near its end | Most of it passes. It seems to stop where the unused half of a register pair matters, which MIPS leaves undefined. |
+| Serial ports, external | fails | It needs a loopback plug in the port. |
+
+These are left as they are: modelling them would make the Indigo slower (the
+instruction cache) or serve only the test. The tests that follow the memory test have
+not been tried.
+
 ## Legal
 
 SiliconGhost, on which this is based: Copyright (C) 2026 Andy Taylor. The changes
