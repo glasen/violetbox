@@ -237,7 +237,7 @@ std::vector<std::string> configuration_notes(const Settings& s) {
     const CpuModel* cpu = find_cpu_model(s.cpu);
     char text[160];
     if (platform.family == Family::IP12) {
-        notes.push_back("IRIX 4.0.5 and 5.3 run. On a disk installed without sound, run \"cd /dev; ./MAKEDEV hdsp\" once.");
+        notes.push_back("IRIX 4.0.5 and 5.3 run.");
         return notes;
     }
     const bool indigo2 = platform.family == Family::IP22 && platform.board == ip22::Board::Indigo2;

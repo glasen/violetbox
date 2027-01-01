@@ -388,9 +388,7 @@ file system on `/dev/dsk/dks0d1s6`. The disk labelled by the PROM has none: answ
 and everything goes on the first one. IRIX 4 cannot switch the machine off: shut it
 down, then close the window.
 
-Should the Indigo stay silent (`Can't open /dev/hdsp/hdsp0control` while it starts), the
-disk lacks the sound's device files. As root: `cd /dev; ./MAKEDEV hdsp`, then restart.
-IRIX 5.3 records from the microphone unless told otherwise, which is mono.
+On the Indigo, IRIX 5.3 records from the microphone unless told otherwise, which is mono.
 
 With SGI's PROM label the disk yourself: from its Command Monitor run `fx` from the CD,
 `boot -f dksc(0,4,8)sashARCS dksc(0,4,7)stand/fx.ARCS --x` (Indigo: `sashIP12` and `fx.IP12`), then in it
