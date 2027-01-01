@@ -11,6 +11,7 @@ qt_sum=unknown
 work=$(mktemp -d)
 fetch() {  # URL FILE SUM
   curl -fsSL -o "$2" "$1"
+  sha256sum "$2"
   echo "$3  $2" | sha256sum -c
   chmod +x "$2"
 }
