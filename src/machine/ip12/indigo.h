@@ -17,7 +17,7 @@
 #include "machine/ip12/hpc1.h"
 #include "machine/ip12/int2.h"
 #include "machine/ip12/pic1.h"
-#include "machine/ip22/gr2.h"
+#include "machine/ip22/gfx_board.h"
 #include "machine/machine.h"
 #include "mem/bus.h"
 
@@ -32,8 +32,8 @@ struct Config {
     std::string disk_image;             // SCSI disk (ID 1), raw 512-byte blocks
     std::vector<std::string> cdroms;    // discs for the SCSI CD-ROM drive (ID 4); the first is in it
     bool cdrom_drive = true;
-    bool graphics = true;       // the Elan board
-    bool graphics_gpu = false;  // draw on the host's graphics card
+    enum class Graphics { None, Elan, Lg1 } graphics = Graphics::Elan;
+    bool graphics_gpu = false;  // draw on the host's graphics card (the Elan)
     std::string machine_name, cpu_name, graphics_name;  // as people know them: the built-in PROM shows them
     char console = 'd';      // the PROM's console setting: 'g' (graphics) or 'd' (the first serial port)
 };
@@ -115,7 +115,8 @@ private:
     Hpc1 hpc1_;
     Pic1 pic1_;
     Constant board_revision_;
-    std::unique_ptr<ip22::Gr2> gfx_;
+    bool has_lg1() const { return config_.graphics == Config::Graphics::Lg1; }
+    std::unique_ptr<ip22::GfxBoard> gfx_;
     SerialKeyboard keyboard_;
     std::unique_ptr<ScsiDisk> disk_;
     Timer serial_timer_;

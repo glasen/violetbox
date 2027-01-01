@@ -203,7 +203,7 @@ TEST(settings_platform_limits_processor_clock_and_memory) {
     }
     const app::Platform& indigo = *app::find_platform("indigo");
     CHECK_STR(offered(indigo), std::string("r3000 33"));
-    CHECK(indigo.takes("elan") && !indigo.takes("extreme"));
+    CHECK(indigo.takes("elan") && indigo.takes("lg1") && !indigo.takes("extreme"));
     CHECK((indigo.ram_sizes() == std::vector<unsigned>{8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 96}));
     const app::Platform& onyx = *app::find_platform("onyx");
     CHECK_STR(offered(onyx), std::string("r4400sc 150 r10000 195"));

@@ -31,7 +31,7 @@ struct Rig {
         ip12::Config config;
         config.ram_mb = ram_mb;
         config.disk_image = std::move(disk);
-        config.graphics = graphics;
+        config.graphics = graphics ? ip12::Config::Graphics::Elan : ip12::Config::Graphics::None;
         machine = std::make_unique<Indigo>(config);
         std::vector<u8> image(prom.size() * 4);
         for (std::size_t i = 0; i < prom.size(); ++i) store_be<u32>(&image[i * 4], prom[i]);

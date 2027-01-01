@@ -45,7 +45,7 @@ const CpuModel* find_cpu_model(const std::string& id);
 struct GraphicsModel {
     const char* id;     // settings file / --graphics name
     const char* label;  // for menus
-    std::optional<ip22::IndyConfig::GraphicsBoard> board;  // empty: the Onyx's
+    std::optional<ip22::IndyConfig::GraphicsBoard> board;  // empty: the Onyx's and the Indigo's
 };
 const std::vector<GraphicsModel>& graphics_models();
 const GraphicsModel* find_graphics_model(const std::string& id);

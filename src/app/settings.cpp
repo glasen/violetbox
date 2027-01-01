@@ -70,6 +70,7 @@ const CpuModel* find_cpu_model(const std::string& id) {
 const std::vector<GraphicsModel>& graphics_models() {
     using G = ip22::IndyConfig::GraphicsBoard;
     static const std::vector<GraphicsModel> models = {
+        {"lg1", "Entry / LG1 (8-bit, without 3D hardware)", std::nullopt},
         {"xl8", "Newport XL (8-bit)", G::Xl8},
         {"xl24", "Newport XL24 (24-bit)", G::Xl24},
         {"xz", "XZ", G::Xz},
@@ -117,7 +118,7 @@ const std::vector<Platform>& platforms() {
         {"indigo2-r10000", "Indigo2 IMPACT 10000, purple (IP28)", "Indigo2 IMPACT 10000", Family::IP22, Board::Indigo2R10000,
          &CpuModel::impact10000, "r10000", kImpact, "max-impact", false},
         {"onyx", "Onyx (IP19, IP25)", "Onyx", Family::IP19, {}, &CpuModel::onyx, "r4400sc", {"re2", "re2-rm5"}, "re2", true, {1, 2, 4}},
-        {"indigo", "Indigo (IP12)", "Indigo", Family::IP12, {}, &CpuModel::indigo, "r3000", {"elan"}, "elan", true},
+        {"indigo", "Indigo (IP12)", "Indigo", Family::IP12, {}, &CpuModel::indigo, "r3000", {"lg1", "elan"}, "elan", true},
     };
     return list;
 }
@@ -327,7 +328,8 @@ ip12::Config Settings::indigo_config() const {
     c.cpu_hz = cpu_mhz * 1.0e6;
     c.mac = mac;
     c.console = prom_console();
-    c.graphics = graphics;
+    using Graphics = ip12::Config::Graphics;
+    c.graphics = !graphics ? Graphics::None : graphics_board == "lg1" ? Graphics::Lg1 : Graphics::Elan;
     c.graphics_gpu = true;
     c.disk_image = disk;
     c.cdroms = cdroms;

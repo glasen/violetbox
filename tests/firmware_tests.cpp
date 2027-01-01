@@ -1170,7 +1170,7 @@ TEST(firmware_starts_an_indigo_r3000) {
     std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(b.data()), static_cast<std::streamsize>(b.size()));
     {
         ip12::Config config;
-        config.ram_mb = 8, config.graphics = false, config.disk_image = path, config.cpu_name = "R3000A";
+        config.ram_mb = 8, config.graphics = ip12::Config::Graphics::None, config.disk_image = path, config.cpu_name = "R3000A";
         ip12::Indigo m(config);
         std::string out;
         m.set_serial_output([&out](unsigned, u8 byte) { out.push_back(static_cast<char>(byte)); });

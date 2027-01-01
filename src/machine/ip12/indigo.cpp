@@ -9,6 +9,8 @@
 #include <string_view>
 
 #include "core/log.h"
+#include "machine/ip12/lg1.h"
+#include "machine/ip22/gr2.h"
 #include "net/install_server.h"
 
 namespace vb::ip12 {
@@ -58,14 +60,22 @@ Indigo::Indigo(const Config& config)
     bus_.map_device(Hpc1::kBase, Hpc1::kSize, &hpc1_);
     bus_.map_device(kBoardRevision, Bus::kPageSize, &board_revision_);
     bus_.map_device(Sound::kMemory, Sound::kMemorySize, &hpc1_.sound());
-    if (config.graphics) {
-        gfx_ = std::make_unique<ip22::Gr2>(scheduler_, config.cpu_hz, ip22::Gr2::kIndigoElan);
-        if (std::string error; config.graphics_gpu && !gfx_->use_gpu(error)) VB_LOG(Warn, "gr2", "drawing on the processor: %s", error.c_str());
-        bus_.map_device(kGraphics, kGraphicsSize, &gfx_->slot_device());
-        gfx_->set_irq_callback([this](unsigned line, bool level) {
+    if (config.graphics == Config::Graphics::Elan) {
+        auto elan = std::make_unique<ip22::Gr2>(scheduler_, config.cpu_hz, ip22::Gr2::kIndigoElan);
+        if (std::string error; config.graphics_gpu && !elan->use_gpu(error)) VB_LOG(Warn, "gr2", "drawing on the processor: %s", error.c_str());
+        bus_.map_device(kGraphics, kGraphicsSize, &elan->slot_device());
+        elan->set_irq_callback([this](unsigned line, bool level) {
             if (line == ip22::Gr2::kVerticalStatus) int2_.set_mapped(Int2::kVerticalStatus, level);
             else if (level) int2_.latch_retrace();
         });
+        gfx_ = std::move(elan);
+    } else if (config.graphics == Config::Graphics::Lg1) {
+        auto lg1 = std::make_unique<Lg1>(scheduler_, config.cpu_hz);
+        bus_.map_device(Lg1::kBase, Lg1::kSize, lg1.get());
+        lg1->set_irq_callback([this](unsigned, bool level) {
+            if (level) int2_.latch_retrace();
+        });
+        gfx_ = std::move(lg1);
     }
     // A word read over the GIO bus takes about 300 ns (the figure for the Indy's).
     bus_.set_read_stall(Hpc1::kBase, kProm - Hpc1::kBase, static_cast<u16>(4.0 / 13.0e6 * config_.cpu_hz + 0.5));
@@ -124,7 +134,7 @@ void Indigo::use_builtin_prom(const std::string& install_folder) {
     h.cpu_hz = config_.cpu_hz;
     h.system = "SGI-IP12", h.machine = config_.machine_name;
     h.cpu = config_.cpu_name, h.board = gfx_ ? config_.graphics_name : "No graphics";
-    if (gfx_) h.graphics = "GR2-Elan";
+    if (gfx_) h.graphics = has_lg1() ? "LG1" : "GR2-Elan";
     h.settings = {
         {"netaddr", 2, 16}, {"dbaud", 18, 5}, {"rbaud", 23, 5}, {"bootfile", 52, 50}, {"bootmode", 0, 1}, {"console", kConsole, 1},
         {"diskless", 50, 1}, {"keybd", 47, 1}, {"screencolor", 29, 6}, {"pagecolor", 35, 6}, {"logocolor", 41, 6}, {"nogfxkbd", 51, 1},
@@ -151,6 +161,7 @@ void Indigo::use_builtin_prom(const std::string& install_folder) {
         pic1_.write(Pic1::kMemConfig0, 4, halves[0] << 16 | halves[1]);
         pic1_.write(Pic1::kMemConfig1, 4, halves[2] << 16 | halves[3]);
         pic1_.write(Pic1::kCpuControl, 4, 0x8D2F);
+        if (has_lg1()) static_cast<Lg1&>(*gfx_).start_picture();
         prom_input_.clear();
         firmware::set_up_port(hpc1_.input_serial(), kKeyboardChannel, 600, true);
         firmware::set_up_port(hpc1_.input_serial(), kMouseChannel, 4800, true);
@@ -233,7 +244,7 @@ void Indigo::reset() {
     if (cdrom()) cdrom()->reset();
     pic1_.reset();
     int2_.reset();
-    int2_.set_local1(Int2::kLightGraphics, !gfx_);
+    int2_.set_local1(Int2::kLightGraphics, config_.graphics != Config::Graphics::Elan);
     if (gfx_) gfx_->reset();
     hpc1_.reset();
     cpu_.reset();

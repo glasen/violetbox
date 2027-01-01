@@ -70,7 +70,7 @@ PROM, so no dump of SGI's is needed.
 
 | Machine | Processors | Graphics boards | IRIX |
 |---|---|---|---|
-| Indigo | R3000 | Elan | 4.0.5F, 5.3 |
+| Indigo | R3000 | Entry (LG1), Elan | 4.0.5F, 5.3 |
 | Indy | R4000, R4400, R4600, R5000 | Newport XL (8 and 24 bits), XZ | 5.3, 6.5 |
 | Indigo² (teal) | R4000, R4400, R4600 | Newport XL, XZ, Elan, Extreme | 5.3, 6.5 |
 | Indigo² IMPACT (purple) | R4400 | Solid, High and Maximum IMPACT | 5.3 (SGI's IMPACT edition), 6.5 |
@@ -107,6 +107,7 @@ patch 1332.
 | Processors | R3000A (MIPS I), R4000, R4400, R4600 (MIPS III), R5000 (MIPS IV), R10000 (MIPS IV), with FPU, TLB and caches |
 | Indigo board | PIC1 memory controller, HPC1, INT2, DSP56001 sound, DP8572 clock, 93CS56 settings memory, serial keyboard and mouse |
 | Indy, Indigo² boards | MC memory controller, HPC3, IOC2 (Indy) or INT2 with EXTIO (Indigo²), 8254 timers, EISA bus without cards (Indigo²), ECC memory (IP28) |
+| Entry (LG1) | REX1, VC1, Bt479 |
 | Newport XL | REX3, VC2, XMAP9, CMAP, RAMDAC |
 | XZ, Elan, Extreme | the commands of the HQ2 and GE7s (not their microcode), RE3, VC1, XMAP5, Bt457 |
 | Solid, High, Maximum IMPACT | HQ3, one or two GE11s and RE4s, PP1, TE1, VC3, XMAP, CMAP, RAMDAC, up to 4 MB of texture memory |
@@ -198,7 +199,7 @@ The machines and what each can be fitted with:
 
 | Machine | Processors (MHz) | Graphics |
 |---|---|---|
-| Indigo | R3000A 33 | Elan |
+| Indigo | R3000A 33 | Entry (LG1), Elan |
 | Indy | R4000PC 100, R4000SC 100, R4400SC 100/150/175/200, R4600PC 100/133, R4600SC 133, R5000PC 150, R5000SC 150/180 | XL 8-bit, XL 24-bit, XZ |
 | Indigo² (teal) | R4000SC 100, R4400SC with 1 MB of secondary cache 150/175/200, with 2 MB 200/250, R4600SC 133 | XL 24-bit, XZ, the later XZ (Elan), Extreme |
 | Indigo² IMPACT (purple) | R4400SC with 1 MB of secondary cache 175, with 2 MB 200/250 | Solid, High or Maximum IMPACT |
@@ -206,7 +207,7 @@ The machines and what each can be fitted with:
 | Onyx | one, two or four R4400SC with 1 MB of secondary cache 150, or R10000 195 | RealityEngine² with RM4 or RM5 raster boards |
 
 High and Maximum IMPACT come with 1 or 4 MB of texture memory, High IMPACT AA
-(a second geometry engine) with 1 MB; Solid IMPACT has none, and neither have the XL, XZ,
+(a second geometry engine) with 1 MB; Solid IMPACT has none, and neither have the Entry, XL, XZ,
 Elan and Extreme boards: there IRIX computes textures on the processor (on Solid
 IMPACT, 5.3 has textures only with patch 1332). The
 XZ has four geometry engines in the Indy and two in the Indigo², whose later XZ
@@ -224,7 +225,7 @@ what that machine can be fitted with and which PROM it starts with):
 | `--machine indy\|indigo2\|indigo2-impact\|indigo2-r10000\|onyx\|indigo` | the machine (default Indy): `indigo2` is the teal Indigo² (IP22), `indigo2-impact` the purple Indigo² IMPACT with an R4400 (IP22), `indigo2-r10000` the Indigo² IMPACT 10000 (IP28), `onyx` the Onyx (IP19 or IP25; see *The Onyx*), `indigo` the Indigo with the R3000 (IP12). Combinations of machine, processor, clock, graphics and memory that SGI never sold are refused with the choices that would fit: see the table above |
 | `--cpu MODEL[@MHZ]` | processor module, and the clock it runs at, e.g. `r4400sc@175` (default: the machine's usual module and clock). For the Onyx also how many: `2x`, `4x`, `4xr4400sc@150` |
 | `--ram MB` | memory size: 16, 32, 48, 64, 80, 96, 128, 144, 160, 192 or 256 (one or two banks of 16, 32, 64 or 128; default 64); on the Indigo² up to three banks (384); on the IP28 up to three banks of 64, 128, 256 or 512 (512 in two at most; 1024 in all); the Onyx has 128 (default), 256, 512 or 1024; the Indigo 8 to 96 in up to three banks of 8, 16 or 32 |
-| `--graphics xl8\|xl24\|xz\|elan\|extreme\|solid-impact\|high-impact\|high-impact-aa\|max-impact\|none` | the machine's own board is the default: the 24-bit Newport in the Indy and the teal Indigo², Maximum IMPACT with 4 MB of texture memory in the two IMPACT models. `high-impact-1mb` and `max-impact-1mb` have 1 MB of texture memory. The Onyx has `re2`, with RM4 raster boards and their 4 MB of texture memory, or `re2-rm5` with 16 MB. The Indy and the teal Indigo² also run with no board (the console is then on the first serial port). The 3D graphics of the IMPACT boards and the RealityEngine² are drawn on this computer's graphics card; without one that has Vulkan 1.2 these machines do not start |
+| `--graphics xl8\|xl24\|xz\|elan\|extreme\|solid-impact\|high-impact\|high-impact-aa\|max-impact\|none` | the machine's own board is the default: the 24-bit Newport in the Indy and the teal Indigo², Maximum IMPACT with 4 MB of texture memory in the two IMPACT models. `high-impact-1mb` and `max-impact-1mb` have 1 MB of texture memory. The Indigo has `elan` (default) or `lg1`, the Entry graphics. The Onyx has `re2`, with RM4 raster boards and their 4 MB of texture memory, or `re2-rm5` with 16 MB. The Indy and the teal Indigo² also run with no board (the console is then on the first serial port). The 3D graphics of the IMPACT boards and the RealityEngine² are drawn on this computer's graphics card; without one that has Vulkan 1.2 these machines do not start |
 | `--roms DIR` | start with SGI's PROM, not the built-in one: a folder with ROM files, from which the one the machine needs is chosen |
 | `--nvram FILE` | NVRAM (the DS1386, and on the Indigo² the serial EEPROM), loaded at start and saved whenever the guest changes it. A text file like the settings', with the machine's type, a checksum and the contents in base64. An Indy takes an Indigo²'s and the other way round, an Onyx only an Onyx's, an Indigo only an Indigo's |
 | `--console graphics\|serial` | write the PROM's console setting to the NVRAM at power-on: the screen and keyboard, or serial port 1 (default: the screen, if there is a graphics board) |
@@ -404,7 +405,7 @@ browse, not an installer distribution, so the installer cannot open it.
 
 Install with the graphics board present (no `--graphics none`): IRIX only
 installs the kernel driver and X server of the board it finds. A disk
-installed with one kind of board (Newport; XZ, Elan and Extreme; IMPACT)
+installed with one kind of board (Entry; Newport; XZ, Elan and Extreme; IMPACT)
 therefore starts with a black screen or on the serial console with another kind:
 install IRIX anew for it. To add the Newport's to a system installed without graphics, start
 *Install System Software* again with the board present, install
@@ -575,7 +576,7 @@ with performance layers on top that must give exactly the same results:
 ## Known limitations
 
 - **Graphics speed:** only the Newport boards draw at the speed of the real ones.
-  XZ, Elan, Extreme, IMPACT and RealityEngine² draw as fast as the PC can.
+  Entry, XZ, Elan, Extreme, IMPACT and RealityEngine² draw as fast as the PC can.
 - **Newport:** windows are not checked by their CID planes (IRIX does not depend on
   it), and the order of the weights for smooth lines is an assumption.
 - **Onyx:** always 60 Hz and at most 1280 x 1024; the fields of stereo formats

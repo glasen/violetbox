@@ -45,7 +45,7 @@ src/devices/       chips that several machines use: SCSI, disks, Ethernet, seria
 src/machine/       machine.h: what a front end sees of a machine (Machine) and its screen (Display)
 src/machine/ip22/  Indy and Indigo²: chipset, sound, graphics boards; shaders in gpu/
 src/machine/ip19/  Onyx: Everest boards, RealityEngine²; shaders in gpu/
-src/machine/ip12/  R3000 Indigo: chipset, sound
+src/machine/ip12/  R3000 Indigo: chipset, sound, Entry graphics
 src/firmware/      the built-in PROM: ARCS calls, SGI disks and file systems, its screen
 src/net/           NAT and TAP networking, the installation server and the shared folder
 src/app/           command line, settings, PROM recognition, sound, terminal
@@ -198,6 +198,7 @@ its own CPU, it runs at the real speed. The modes of `--timing` are in the
 
 | Board | Code | What is emulated |
 |---|---|---|
+| Entry (Indigo) | `ip12/lg1.cpp` | the chips' registers: REX1, VC1, Bt479 |
 | Newport XL (Indy, Indigo²) | `newport.cpp` | the chips' registers: REX3, VC2, XMAP9, CMAP |
 | XZ, Elan, Extreme | `gr2*.cpp` | RE3 registers; the geometry engines by their commands |
 | Solid, High, Maximum IMPACT | `impact*.cpp` | raster and texture registers; the geometry engines by their commands |
@@ -205,7 +206,7 @@ its own CPU, it runs at the real speed. The modes of `--timing` are in the
 
 The geometry engines of the last three run microcode that IRIX loads. It is stored but
 not run: the code here does what each command makes it do. IRIX 4's IRIS GL has
-commands of its own for polygons, colours and letters. IP22 boards derive from
+commands of its own for polygons, colours and letters. IP12 and IP22 boards derive from
 `GfxBoard`; the Onyx's is reached through the IO4.
 
 **Beside the CPU.** Commands go into a `CommandQueue`, which a thread of the board's own

@@ -84,6 +84,7 @@ add_library(vb_emu STATIC
   src/machine/ip12/hpc1.cpp
   src/machine/ip12/indigo.cpp
   src/machine/ip12/int2.cpp
+  src/machine/ip12/lg1.cpp
   src/machine/ip12/pic1.cpp
   src/machine/ip12/sound.cpp
   src/machine/ip19/audio_board.cpp
@@ -258,6 +259,7 @@ if(VB_BUILD_TESTS)
     tests/device_tests.cpp
     tests/fpu_cache_tests.cpp
     tests/ip12_tests.cpp
+    tests/lg1_tests.cpp
     tests/ip19_tests.cpp
     tests/ip22_tests.cpp
     tests/impact_tests.cpp
