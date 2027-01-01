@@ -44,6 +44,20 @@ cc -n32 -mips3 -O -o igltest igltest.c -lgl -lX11 -lm
 
 For IRIX 5.3 `gltest53` and `igltest53`, the same with `-o32 -mips2`. All go into `gltest/`.
 
+The R3000 Indigo needs programs of its own (MIPS I), built on it or on any machine with the
+compiler of IRIX 5.3:
+
+```
+cc -mips1 -O -o xtest xtest.c -lX11
+cc -mips1 -O -Wl,-ignore_unresolved -o gltest gltest.c -lGL -lXext -lX11 -lm
+cc -mips1 -O -o igltest igltest.c -lgl -lX11 -lm
+```
+
+IRIX 4.0.5 cannot run these. For it, install `irix4_c`, `irix4_dev` and `irix4_gl_x_dev` from the
+development CD of 5.3, set `TOOLROOT` and `ROOT` to `/usr/irix4`, and build `xtest` and `igltest`
+with its compiler (`-nostdinc -I/usr/irix4/usr/include -L/usr/irix4/usr/lib`, `-lgl_s -lX11_s`).
+It has no OpenGL.
+
 ## Running them
 
 | Command | Does |
@@ -55,6 +69,19 @@ For IRIX 5.3 `gltest53` and `igltest53`, the same with `-o32 -mips2`. All go int
 | `viewperf/scenes.py` | prepares Viewperf's scenes and the PC's pictures |
 | `viewperf/onyx.sh NAME`, `onyx53.sh NAME` | draws the scenes on the Onyx |
 | `viewperf/compare.py NAME` | compares them with the PC's |
+
+On the Indigo the programs are started by hand: `tools/efsdisk.py OUT t=FOLDER` makes a CD of
+them that IRIX can read. Stop the login screen first (`/etc/init.d/xdm stop`) and start the X
+server alone with a client that stays, such as `xclock`. What to expect:
+
+| | `xtest` | `gltest` | `igltest` |
+|---|---|---|---|
+| Elan, 5.3 | 580 of 585, dashed lines | 304 of 304 | 32 of 32 |
+| Elan, 4.0.5F | 572 of 585, dashed lines and plane masks | | 32 of 32 |
+| Entry (LG1), 5.3 | 234 of 234 | 308 of 309, a smooth line | 24 of 24 |
+| Entry (LG1), 4.0.5F | 234 of 234 | | 24 of 24 |
+
+All that is missing is IRIX's own, as far as we can tell.
 
 The first comment of each script has its other options. More than one at a time works with different
 `RUN=` and `PORT=` (`boards.py` needs neither).

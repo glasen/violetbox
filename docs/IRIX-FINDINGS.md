@@ -1,6 +1,6 @@
 # IRIX on Violetbox: recommendations, faults and oddities
 
-Found while testing Violetbox (December 2026) with IRIX 5.3 and 6.5.22 on the Indy, Indigo2 and Onyx.
+Found while testing Violetbox (December 2026 and January 2027) with IRIX 5.3 and 6.5.22 on the Indy, Indigo2 and Onyx, and with 4.0.5F and 5.3 on the R3000 Indigo.
 These are things that look like emulator faults but, as far as we can tell, come from SGI's software.
 
 **How sure is this?** Nothing here was checked on a real SGI machine. Each entry therefore says what it rests on:
@@ -13,11 +13,13 @@ These are things that look like emulator faults but, as far as we can tell, come
 
 ## Which IRIX for which machine
 
-These recommendations are for Violetbox and rest on fresh installations of both versions.
-**In short: take IRIX 6.5.22 unless you need 5.3** for old software or the look of its time. 6.5.22 is the last release for all these machines, and its OpenGL and IRIS GL pictures were right on nearly every point we tested (the exceptions are listed below), and so was everything we tested in its X server. 5.3 starts in about half the time.
+These recommendations are for Violetbox and rest on fresh installations.
+**In short: take IRIX 6.5.22 unless you need 5.3** for old software or the look of its time. 6.5.22 is the last release for all these machines but the R3000 Indigo, and its OpenGL and IRIS GL pictures were right on nearly every point we tested (the exceptions are listed below), and so was everything we tested in its X server. 5.3 starts in about half the time.
 
 | Machine | Graphics | Recommended | If it has to be 5.3 |
 |---|---|---|---|
+| Indigo (R3000) | Elan | 5.3, its last release | Works well; only dashed lines with an offset are wrong |
+| Indigo (R3000) | Entry (LG1) | 5.3, its last release | Works well. Entry has 8 planes for colours: see the limits below |
 | Indy | XL8 | 6.5.22 | Works well, without patch 1826 |
 | Indy, Indigo2 | XL24 | 6.5.22 | Textures have faults with and without patch 1826 (see below) |
 | Indy, Indigo2 | XZ | 6.5.22 | Works well, best with patch 1826; only dashed lines with an offset are wrong |
@@ -29,6 +31,8 @@ These recommendations are for Violetbox and rest on fresh installations of both 
 | Indigo2 (R10000) | all IMPACT boards | 6.5.22 | Not possible: the R10000 needs IRIX 6.2 or later |
 | Onyx (R4400) | RealityEngine2 | 6.5.22 | Works well, also with SGI's patch set of September 1997. Sound needs SGI's driver from a separate CD |
 | Onyx (R10000) | RealityEngine2 | 6.5.22 | Not possible, as above |
+
+**IRIX 4.0.5F** is the other choice for the Indigo, and the system of its time. IRIS GL works well in it, but it has no OpenGL, and programs made for IRIX 5 do not run.
 
 "Works well" leaves aside the general limits of 5.3 and the few faults of its X server listed below.
 
@@ -110,8 +114,9 @@ So on the XL24, patch 1826 repairs one texture fault and brings others; on the X
 
 | What happens | Where | Evidence |
 |---|---|---|
-| Dashed lines with an offset start at the wrong place; without an offset they are right | 5.3, XZ, Elan, Extreme | Traced: the X server shifts the pattern the wrong way before it sends it to the board. 6.5 sends it correctly |
+| Dashed lines with an offset start at the wrong place; without an offset they are right | 5.3, XZ, Elan, Extreme; 4.0.5F on the Indigo's Elan | Traced: the X server shifts the pattern the wrong way before it sends it to the board. 6.5 sends it correctly |
 | Drawing with a plane mask changes wrong colours in 12-bit true-colour windows (as double-buffered programs use them) | 5.3, all IMPACT boards, with and without patch 1332 | Observed: the X server sends masks with stray bits that differ from one time to the next. 6.5 sends clean ones |
+| Drawing with a plane mask changes green instead of red, and red instead of green, in 12-bit true-colour windows | 4.0.5F, Indigo with Elan | Compared: for the same mask the X server of 5.3 sends the board the two swapped, as the board's pixels are ordered, and that of 4.0.5F does not. We cannot rule out that the board's microcode in 4.0.5F swaps them itself |
 
 ## Limits, not faults
 
@@ -121,6 +126,9 @@ So on the XL24, patch 1826 repairs one texture fault and brings others; on the X
 | Textures get only 4 bits a colour unless the program names a format; not with 4 MB | 5.3 and 6.5, Maximum IMPACT with 1 MB |
 | Logic operations on colours work only as a kind of blending | 5.3 (OpenGL 1.0) |
 | Polygons are smoothed only with `SOFT_AA_POLYS` in the environment | IMPACT |
-| Smooth lines have 1 or 2 bits a colour | XL8 |
+| Smooth lines have 1 or 2 bits a colour; in 5.3's OpenGL a thin one can vanish | XL8, Entry (LG1) |
+| Programs change each other's colours: there are only 256, and `ep` takes even those of the desktop for itself | Entry (LG1) |
+| The demo `newave` wants 890 colours and `flight` 24 planes, so they do not start; take `flight_8bit` | Entry (LG1) |
+| The labels of the demo `ep` stay empty, on the Elan only after its window was made smaller | Indigo |
 | Popup planes are read back 16 times too large | 5.3 without patch 1332, IMPACT |
 | `GL_LINEAR_DETAIL_ALPHA` is refused, `GL_LINEAR_DETAIL_COLOR` acts like `GL_LINEAR_DETAIL` | 6.5, IMPACT |

@@ -28,14 +28,20 @@ built in; SGI's original PROMs work too.
 
 <table>
   <tr>
-    <td width="33%"><img src="docs/screenshots/onyx-builtin-prom.png" alt="The menu of Violetbox's built-in PROM on an Onyx with four R10000 processors, RealityEngine2 with RM5 raster boards and 1 GB of memory"></td>
-    <td width="33%"><img src="docs/screenshots/indy-prom-menu.png" alt="The menu of Violetbox's built-in PROM on the Indy"></td>
-    <td width="33%"><img src="docs/screenshots/irix53-login.png" alt="The graphical login of IRIX 5.3"></td>
+    <td width="50%"><img src="docs/screenshots/irix40-indigo.png" alt="IRIX 4.0.5F on the R3000 Indigo with Elan graphics: hinv and the demos insect, bongo and powerflip"></td>
+    <td width="50%"><img src="docs/screenshots/irix53-login.png" alt="The graphical login of IRIX 5.3"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>IRIX 4.0.5F on the R3000 Indigo, Elan</sub></td>
+    <td align="center"><sub>The login of IRIX 5.3</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/onyx-builtin-prom.png" alt="The menu of Violetbox's built-in PROM on an Onyx with four R10000 processors, RealityEngine2 with RM5 raster boards and 1 GB of memory"></td>
+    <td><img src="docs/screenshots/indy-prom-menu.png" alt="The menu of Violetbox's built-in PROM on the Indy"></td>
   </tr>
   <tr>
     <td align="center"><sub>The built-in PROM on the largest Onyx</sub></td>
     <td align="center"><sub>The built-in PROM on the Indy</sub></td>
-    <td align="center"><sub>The login of IRIX 5.3</sub></td>
   </tr>
 </table>
 
@@ -77,16 +83,17 @@ PROM, so no dump of SGI's is needed.
 | Indigo² IMPACT 10000 (purple) | R10000 | Solid, High and Maximum IMPACT | 6.5 |
 | Onyx | one, two or four R4400 or R10000 | RealityEngine² | 5.3 (R4400 only), 6.5 |
 
-IRIX 5.3 and 6.5.22 were installed from scratch with every board in this table.
+These versions of IRIX were installed from scratch with every board in this table.
 On each of them the desktop comes up, and test programs that draw through the X
 server, OpenGL and IRIS GL and read the pixels back give the right picture, but
-for a few faults of IRIX's own. (The Indigo is the exception: there its desktop and
-some of SGI's demos were looked at, no more.) Viewperf's scenes match pictures drawn by
-a PC.
+for a few faults of IRIX's own. Viewperf's scenes match pictures drawn by a PC (not
+tried on the Indigo). On the Indigo, SGI's demos and media programs were tried too, and
+sound files come out exactly as they are stored.
 
 **Which IRIX?** Take 6.5.22, the last release for all these machines but the
-Indigo, unless you need 5.3 for old software. With 5.3, Solid IMPACT has textures only after SGI's
-patch 1332.
+Indigo, unless you need 5.3 for old software. The Indigo's last one is 5.3; 4.0.5F shows
+how it was when new, but has no OpenGL. With 5.3, Solid IMPACT has textures only after
+SGI's patch 1332. [More about each machine](docs/IRIX-FINDINGS.md#which-irix-for-which-machine).
 
 - **Drawing on the PC's graphics card:** the 3D of XZ, Elan, Extreme, the IMPACT
   boards and the RealityEngine² is drawn with Vulkan. IMPACT and RealityEngine²
@@ -389,7 +396,9 @@ file system on `/dev/dsk/dks0d1s6`. The disk labelled by the PROM has none: answ
 and everything goes on the first one. IRIX 4 cannot switch the machine off: shut it
 down, then close the window.
 
-On the Indigo, IRIX 5.3 records from the microphone unless told otherwise, which is mono.
+On the Indigo, IRIX 5.3 records from the microphone unless told otherwise, which is mono;
+choose *Line* in its Audio Panel for stereo. The games `shadow` and `dog` start only
+after the `#` before `sgi-dogfight` in `/etc/services` is removed.
 
 With SGI's PROM label the disk yourself: from its Command Monitor run `fx` from the CD,
 `boot -f dksc(0,4,8)sashARCS dksc(0,4,7)stand/fx.ARCS --x` (Indigo: `sashIP12` and `fx.IP12`), then in it
@@ -583,7 +592,8 @@ with performance layers on top that must give exactly the same results:
   appear one below the other. Missing are the sound option's serial ports, the
   parallel port and the hardware's error registers.
 - **[Faults of IRIX](docs/IRIX-FINDINGS.md)** look like the emulator's: 5.3 and its patches 1332 and 1826
-  have several in OpenGL, IRIS GL and the X server that 6.5.22 does not have.
+  have several in OpenGL, IRIS GL and the X server that 6.5.22 does not have, and 4.0.5F
+  on the Indigo one in the X server.
 - **[SGI's patches](docs/IRIX-PATCHES.md)** for 5.3 and 6.5.22, and what they solve
 - **Nothing was compared with a real machine:** the emulation follows SGI's
   documents and what IRIX and its programs expect.
