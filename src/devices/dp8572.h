@@ -53,6 +53,7 @@ private:
     int year_base_;
     std::function<double()> source_;
     double offset_ = 0;  // the clock's time - the source's
+    int weekday_offset_ = 0;  // days from the date's weekday to the one shown
     u8 main_ = 0;
     std::array<u8, 4> mode_{};                     // RS = 1: registers 1 to 4
     std::array<std::array<u8, 32>, 2> page_{};     // registers 1 to 4 of the first: RS = 0

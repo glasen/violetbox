@@ -86,6 +86,15 @@ TEST(dp8572_keeps_and_sets_the_time) {
     CHECK_EQ(clock.read(C::kMinutes), 0x35);
     CHECK_EQ(clock.read(C::kDay), 0x09);
     CHECK_EQ(clock.read(C::kYear), 0x22);
+    // The weekday is what it was set to; the saved time follows until the bit is cleared.
+    clock.write(C::kWeekday, 7);
+    mode(false);
+    clock.write(C::kTimeSaveControl, C::kTimeSave);
+    host += 86400;
+    CHECK_EQ(clock.read(C::kWeekday), 1);
+    clock.write(C::kTimeSaveControl, 0);
+    host += 86400;
+    CHECK_EQ(clock.read(C::kSavedDay), 0x10);
     // Plain memory, and the second page apart from the first.
     clock.write(0x15, 0xA5);
     clock.write(C::kMainStatus, C::kPageSelect);

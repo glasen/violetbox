@@ -34,7 +34,7 @@ void Dp8572::load_counters() {
     r[kYear] = to_bcd(static_cast<unsigned>(((year - year_base_) % 100 + 100) % 100));
     r[kDayOfYear] = to_bcd(day_of_year % 100);
     r[kDayOfYearHundreds] = static_cast<u8>(day_of_year / 100);
-    r[kWeekday] = static_cast<u8>(((days % 7) + 7 + 4) % 7 + 1);  // 1970-01-01 was a Thursday; 1 = Sunday
+    r[kWeekday] = static_cast<u8>((((days + weekday_offset_) % 7) + 7 + 4) % 7 + 1);  // 1970-01-01 was a Thursday; 1 = Sunday
 }
 
 // (SGI's PROM starts an unset clock with month and day 0.)
@@ -44,6 +44,7 @@ void Dp8572::set_time() {
     const s64 days = days_from_civil(year_base_ + static_cast<int>(from_bcd(r[kYear])), month, day);
     const s64 seconds = days * 86400 + from_bcd(r[kHours]) * 3600 + from_bcd(r[kMinutes]) * 60 + from_bcd(r[kSeconds]);
     offset_ = static_cast<double>(seconds) + from_bcd(r[kHundredths]) / 100.0 - source_();
+    weekday_offset_ = static_cast<int>((r[kWeekday] + 6 - ((days % 7) + 7 + 4) % 7) % 7);  // (it counts on its own)
 }
 
 u8& Dp8572::selected(unsigned index) {
@@ -67,9 +68,11 @@ void Dp8572::write(unsigned index, u8 value) {
     const bool ran = running();
     if (ran) load_counters();  // where it stops, or what a written counter does not change
     u8& reg = selected(index);
+    // The saved time follows the clock for as long as the bit is set.
+    const bool saves = &reg == &page_[0][kTimeSaveControl] && ((value | reg) & kTimeSave);
     reg = value;
     const bool first_page = !(main_ & kPageSelect);
-    if (&reg == &page_[0][kTimeSaveControl] && (value & kTimeSave))
+    if (saves)
         std::copy_n(&page_[0][kSeconds], kSavedMonth - kSavedSeconds + 1, &page_[0][kSavedSeconds]);
     const bool counter = first_page && index >= kFirstCounter && index <= kLastCounter;
     if (running() && (!ran || counter)) set_time();
