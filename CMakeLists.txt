@@ -59,6 +59,7 @@ add_library(vb_emu STATIC
   src/firmware/volume.cpp
   src/jit/exec_buffer.cpp
   src/mem/bus.cpp
+  src/cpu/dsp56001/dsp56001.cpp
   src/cpu/r3000/r3000.cpp
   src/cpu/r3000/r3010.cpp
   src/cpu/r4000/r4000.cpp
@@ -84,6 +85,7 @@ add_library(vb_emu STATIC
   src/machine/ip12/indigo.cpp
   src/machine/ip12/int2.cpp
   src/machine/ip12/pic1.cpp
+  src/machine/ip12/sound.cpp
   src/machine/ip19/audio_board.cpp
   src/machine/ip19/builtin_prom.cpp
   src/machine/ip19/enet.cpp
@@ -249,6 +251,7 @@ if(VB_BUILD_TESTS)
     tests/test_main.cpp
     tests/cpu_tests.cpp
     tests/cpu_model_tests.cpp
+    tests/dsp56001_tests.cpp
     tests/r3000_tests.cpp
     tests/r10000_tests.cpp
     tests/misc_tests.cpp

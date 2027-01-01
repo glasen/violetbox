@@ -3,9 +3,9 @@
 // it: the settings' EEPROM, the disk controller, two serial chips (keyboard
 // and mouse, the two serial ports), the clock and the INT2.
 //
-// Its DMA channels walk chains of descriptors (see dma.h). Those of the
-// parallel port and sound are not there yet: their registers keep what is
-// written.
+// Its DMA channels walk chains of descriptors (see dma.h). That of the parallel
+// port is not there yet: its registers keep what is written. Sound has its own
+// class.
 #pragma once
 
 #include <array>
@@ -18,6 +18,7 @@
 #include "devices/z85230.h"
 #include "machine/ip12/ethernet.h"
 #include "machine/ip12/int2.h"
+#include "machine/ip12/sound.h"
 #include "mem/bus.h"
 
 namespace vb::ip12 {
@@ -29,8 +30,9 @@ public:
     // Registers
     static constexpr u32 kScsiCount = 0x88, kScsiBuffer = 0x8C, kScsiNext = 0x90, kScsiControl = 0x94, kRevision = 0xC0;
     static constexpr u32 kWdAddress = 0x120, kWdData = 0x124;
+    static constexpr u32 kSound = 0x180;  // see Sound::Register
     static constexpr u32 kAux = 0x1BC, kInt2 = 0x1C0;
-    static constexpr u32 kSerial = 0xD00, kClock = 0xE00;
+    static constexpr u32 kSerial = 0xD00, kVolume = 0xD30, kClock = 0xE00;
 
     Hpc1(Bus& bus, Int2& int2, Scheduler& scheduler, double cpu_hz);
 
@@ -43,6 +45,7 @@ public:
     const Eeprom93Cxx& eeprom() const { return eeprom_; }
     Dp8572& clock() { return clock_; }
     Wd33c93& scsi() { return scsi_; }
+    Sound& sound() { return sound_; }
     Ethernet& ethernet() { return ethernet_; }
     const Ethernet& ethernet() const { return ethernet_; }
     Z85230& input_serial() { return serial_[0]; }  // the keyboard on channel A, the mouse on B
@@ -62,6 +65,7 @@ private:
     Wd33c93 scsi_;
     Ethernet ethernet_;
     std::array<Z85230, 2> serial_;
+    Sound sound_;
     std::array<u32, 0x200 / 4> regs_{};  // those that only keep their value
     u8 aux_ = 0;
 };

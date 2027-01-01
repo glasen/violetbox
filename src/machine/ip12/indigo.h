@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // SGI Indigo with the R3000 (IP12): owns the bus, memory, processor and
 // chips.
-//
-// Still missing: sound (its processor's memory reads as zeros).
 #pragma once
 
 #include <array>
@@ -63,7 +61,9 @@ public:
     }
     void mouse_motion(int right, int up, unsigned buttons, int) override { keyboard_.mouse_motion(right, up, buttons); }
     SerialKeyboard& keyboard() { return keyboard_; }
-    void set_audio(ip22::Hpc3::AudioSink, ip22::Hpc3::AudioSource) override {}
+    void set_audio(ip22::Hpc3::AudioSink sink, ip22::Hpc3::AudioSource source) override {
+        hpc1_.sound().set_audio(std::move(sink), std::move(source));
+    }
     void set_network(net::NetBackend* network) override { hpc1_.ethernet().set_network(network); }
     void set_fast_io(bool fast) override {
         hpc1_.scsi().set_fast_transfers(fast);
@@ -114,7 +114,7 @@ private:
     Int2 int2_;
     Hpc1 hpc1_;
     Pic1 pic1_;
-    Constant board_revision_, sound_memory_;
+    Constant board_revision_;
     std::unique_ptr<ip22::Gr2> gfx_;
     SerialKeyboard keyboard_;
     std::unique_ptr<ScsiDisk> disk_;

@@ -64,6 +64,7 @@ public:
         u32 rom_base = 0x1FC00000;  // physical
         u32 ram_base = 0, ram_bytes = 0;
         u32 stack_top = 0;  // below it go the arguments and the stack of the programs it starts; 0: ram_end
+        u32 sound_revision = 0;  // of the Indigo's sound processor (0: there is none)
         u32 ram_end = 0;  // of the memory from ram_base on without a gap, which programs get
         unsigned own_pages = 2;  // the first ones, which they do not: exception vectors, parameter block, a machine's own tables
         unsigned processors = 1;

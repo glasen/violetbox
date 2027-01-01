@@ -948,9 +948,14 @@ void Arcs::program_returned() {
 // What programs find in memory: the calls, and room for the PROM to note how the last start went.
 void Arcs::write_parameter_block() {
     if (host_.before_arcs) {
-        // A signature, and from where to where the PROM uses the memory.
+        // A signature, a list of devices, and from where to where the PROM uses
+        // the memory. Of the list IRIX only wants to know whether there is sound.
         const u64 at = 0xFFFFFFFFA0000000u + kOldRestartBlock;
-        put32(at, 0xFEEDFACE), put32(at + 16, 0xA0000000u | (host_.stack_top - (512u << 10))), put32(at + 20, 0xA0000000u | host_.stack_top);
+        const u32 own = 0xA0000000u | (host_.stack_top - (512u << 10));
+        put32(at, 0xFEEDFACE), put32(at + 16, own), put32(at + 20, 0xA0000000u | host_.stack_top);
+        put32(at + 8, host_.sound_revision ? own : 0);
+        constexpr u32 kSoundClass = 10;
+        for (u64 field = sext32(own); const u32 value : {0u, kSoundClass, 0u, 0u, host_.sound_revision}) put32(field, value), field += 4;
         return;
     }
     // The system parameter block

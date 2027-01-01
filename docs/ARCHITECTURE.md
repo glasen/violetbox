@@ -8,7 +8,7 @@ boot PROMs and IRIX run on them unchanged:
 | Indy, Indigo², Indigo² IMPACT | IP22: MC memory controller, HPC3 and IOC2 for the devices | `src/machine/ip22/` |
 | Indigo² IMPACT 10000 | IP28: the same with an R10000 and its ECC memory board | `src/machine/ip22/` |
 | Onyx | Everest: IP19 (R4400) or IP25 (R10000) processor board, MC3 memory board, IO4 board | `src/machine/ip19/` |
-| Indigo with the R3000 (no sound yet) | IP12: PIC1 memory controller, HPC1 and INT2 for the devices | `src/machine/ip12/` |
+| Indigo with the R3000 | IP12: PIC1 memory controller, HPC1 and INT2 for the devices, DSP56001 for sound | `src/machine/ip12/` |
 
 This document says how the parts fit together and why they are built as they
 are. The details are at the top of each header. How to use the program is in the
@@ -39,12 +39,13 @@ src/mem/           physical bus: 64 KiB pages, each host memory or a Device
 src/cpu/           processor.h: what a front end sees of a processor; host_fp.h: the FPUs' arithmetic
 src/cpu/r4000/     R4000 to R10000: interpreter, FPU, block cache, recompilers, disassembler
 src/cpu/r3000/     R3000A and R3010A: interpreter, FPU
+src/cpu/dsp56001/  the R3000 Indigo's signal processor
 src/jit/           x86-64 and AArch64 instruction encoders, memory for generated code
 src/devices/       chips that several machines use: SCSI, disks, Ethernet, serial, clock, keyboard
 src/machine/       machine.h: what a front end sees of a machine (Machine) and its screen (Display)
 src/machine/ip22/  Indy and Indigo²: chipset, sound, graphics boards; shaders in gpu/
 src/machine/ip19/  Onyx: Everest boards, RealityEngine²; shaders in gpu/
-src/machine/ip12/  R3000 Indigo: chipset
+src/machine/ip12/  R3000 Indigo: chipset, sound
 src/firmware/      the built-in PROM: ARCS calls, SGI disks and file systems, its screen
 src/net/           NAT and TAP networking, the installation server and the shared folder
 src/app/           command line, settings, PROM recognition, sound, terminal
@@ -96,7 +97,8 @@ call takes no machine time, and waiting for a key does not stop the machine's cl
 - **The R3000 Indigo is older than ARCS.** Its programs call the PROM through a table at the
   ROM's start, and its settings have other names. IRIX uses hardly any of it, as its loader has
   drivers of its own: the Ethernet address, the table of settings, changing one, and restart.
-  Only those are there; a call that is missing is logged.
+  Only those are there; a call that is missing is logged. It also finds a list of devices in
+  memory, which has to name the sound.
 
 Left out on purpose: hardware tests (nothing here can break), a PROM password (whoever has
 the disk image needs none), and other boot servers (`--netinstall` does the same with less).
@@ -117,6 +119,10 @@ and caches work differently, and at 33 MHz a plain interpreter should do. Its FP
 errors by an interrupt. Unlike the caches below, its data cache holds data, since SGI's PROM
 tests that it keeps them when the memory changes. Both classes are a `Processor`, which is all that the front end
 sees. The rest of this section is about the `R4000`.
+
+The first Indigo's sound is made by a program that IRIX loads into a DSP56001. `Dsp56001` runs
+that program as it is, in steps of 0.1 ms and whenever the main processor looks at it, by the
+same clock. `ip12::Sound` is what surrounds it: shared memory, DMA, and SGI's sound chip.
 
 What the interpreter does:
 

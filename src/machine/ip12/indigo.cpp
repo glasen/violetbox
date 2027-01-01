@@ -19,8 +19,6 @@ constexpr u32 kGraphics = 0x1F000000;
 constexpr u64 kGraphicsSize = 0x400000;
 constexpr u32 kBoardRevision = 0x1FBD0000;
 constexpr u32 kIndigoBoard = 0x8000;  // and not a 4D/30 or 4D/35
-constexpr u32 kSoundMemory = 0x1FBE0000;
-constexpr u64 kSoundMemorySize = 0x20000;
 constexpr unsigned kBusErrorLine = 5;
 constexpr unsigned kKeyboardChannel = 0, kMouseChannel = 1;
 
@@ -46,7 +44,6 @@ std::size_t ram_bytes(const Config& c) {
 Indigo::Indigo(const Config& config)
     : config_(config), ram_(ram_bytes(config)), prom_(std::make_unique<u8[]>(kPromSize)), cpu_(bus_), int2_(scheduler_, config.cpu_hz),
       hpc1_(bus_, int2_, scheduler_, config.cpu_hz), pic1_(bus_, ram_.get(), config.ram_mb), board_revision_("board-revision", kIndigoBoard),
-      sound_memory_("sound-memory", 0),
       keyboard_(scheduler_, config.cpu_hz, [this](u8 b) { return to_input_port(kKeyboardChannel, b); },
                 [this](u8 b) { return to_input_port(kMouseChannel, b); }),
       serial_timer_(scheduler_, [this] {
@@ -60,7 +57,7 @@ Indigo::Indigo(const Config& config)
     bus_.map_device(Pic1::kBase, Pic1::kSize, &pic1_);
     bus_.map_device(Hpc1::kBase, Hpc1::kSize, &hpc1_);
     bus_.map_device(kBoardRevision, Bus::kPageSize, &board_revision_);
-    bus_.map_device(kSoundMemory, kSoundMemorySize, &sound_memory_);
+    bus_.map_device(Sound::kMemory, Sound::kMemorySize, &hpc1_.sound());
     if (config.graphics) {
         gfx_ = std::make_unique<ip22::Gr2>(scheduler_, config.cpu_hz, ip22::Gr2::kIndigoElan);
         if (std::string error; config.graphics_gpu && !gfx_->use_gpu(error)) VB_LOG(Warn, "gr2", "drawing on the processor: %s", error.c_str());
@@ -122,6 +119,7 @@ void Indigo::use_builtin_prom(const std::string& install_folder) {
     h.status = mips::R3000::kBEV;
     h.rom_base = kProm;
     h.ram_bytes = h.ram_end = config_.ram_mb << 20;
+    h.sound_revision = Sound::kRevision;
     h.stack_top = 4u << 20;  // where SGI's has it: IRIX's loaders lie above and below
     h.cpu_hz = config_.cpu_hz;
     h.system = "SGI-IP12", h.machine = config_.machine_name;

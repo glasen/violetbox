@@ -404,3 +404,64 @@ TEST(ip12_settings_are_valid_from_the_start) {
     r.machine->reset();
     CHECK(r.machine->nvram_image() == image);
 }
+
+// The DSP by a program of ours: it echoes what it records, answers a word from
+// the processor through its interrupt, and moves words by DMA.
+TEST(indigo_sound_plays_records_and_talks) {
+    using ip12::Sound;
+    Rig rig;
+    std::vector<s16> played;
+    double rate = 0;
+    rig.machine->set_audio(
+        [&](const s16* samples, std::size_t frames, unsigned voices, double r) {
+            CHECK_EQ(voices, 2u);
+            played.insert(played.end(), samples, samples + 2 * frames);
+            rate = r;
+        },
+        [](s16* samples, std::size_t frames, unsigned, double) {
+            for (std::size_t i = 0; i < frames; ++i) samples[2 * i] = 1000, samples[2 * i + 1] = -2000;
+        });
+    const auto reg = [](unsigned r) { return Hpc1::kBase + Hpc1::kSound + 4 * r; };
+    const auto ram = [](u32 dsp_word) { return Sound::kMemory + 4 * dsp_word; };
+
+    CHECK_EQ(rig.read(reg(Sound::kControl)) & Sound::kHeld, Sound::kHeld);
+    rig.write<u32>(ram(7), 0xAB123456);
+    CHECK_EQ(rig.read(ram(7)), 0x123456u);  // 24 bits
+    CHECK_EQ(rig.read<u16>(ram(7) + 2), 0x3456);
+
+    const u32 program[] = {
+        0x08F4A2, 0x7FFF,                                          // port B: all output
+        0x08F4A4, 0x6A04, 0x08F4A4, 0x2A04, 0x08F4A4, 0x6A04,      // chip register 10 = 04: plays at 44.1 kHz
+        0x08F4A4, 0x6904, 0x08F4A4, 0x2904, 0x08F4A4, 0x6904,      // register 9: and records
+        0x08F4A4, 0x6031, 0x08F4A4, 0x2031, 0x08F4A4, 0x6031,      // registers 0 and 1: line in, the usual level
+        0x08F4A4, 0x6130, 0x08F4A4, 0x2130, 0x08F4A4, 0x6130,      //
+        0x09F4BC, 0xFF, 0x09F4BD, 0xFF,                            // the volumes
+        0x08F4AD, 0x3000,                                          // the serial port sends and receives
+        0x09F4A0, 2, 0x09F4A1, 0x2000, 0x09F4A2, 0x0400, 0x09F4A3, 0x8007, 0x09F4A4, 3,  // two words from Y:$8007 to memory
+        0x09F4A6, 0x1234,                                          // and a word for the processor
+        0x0AAE87, 0xE02C,                                          // jclr #7,x:$FFEE,* (nothing received yet)
+        0x08442F, 0x08C42F,                                        // x:$FFEF to x0 and back
+        0x0AF080, 0xE02C,
+    };
+    constexpr u32 kTarget = 0x04002000;
+    rig.write<u32>(Pic1::kBase + Pic1::kMemConfig0, 0x07000000 | 0x0710);  // memory also at 0x04000000
+    u32 at = 0x2000;  // P:$E000
+    for (u32 word : program) rig.write<u32>(ram(at++), word);
+    rig.write<u32>(ram(8), 0x800001);
+    rig.write<u32>(reg(Sound::kInterruptMask), 2);
+    rig.write<u32>(reg(Sound::kControl), 0);
+    rig.machine->run(33000 * 20);  // 20 ms
+
+    CHECK(rig.int2(Int2::kStatus1) & 1 << Int2::kDsp);
+    CHECK_EQ(rig.read(reg(Sound::kInterrupts)), 3u);
+    CHECK_EQ(rig.read(reg(Sound::kHandTx)), 0x1234u);
+    rig.write<u32>(reg(Sound::kInterrupts), ~2u);
+    CHECK(!(rig.int2(Int2::kStatus1) & 1 << Int2::kDsp));
+    CHECK_EQ(rig.read(kTarget), 0x123456u);
+    CHECK_EQ(rig.read(kTarget + 4), 0x800001u);
+
+    CHECK_EQ(rate, 44100.0);
+    CHECK(played.size() > 2 * 700);
+    const s16 left = played[played.size() - 2], right = played[played.size() - 1];
+    CHECK((left == 1000 && right == -2000) || (left == -2000 && right == 1000));
+}

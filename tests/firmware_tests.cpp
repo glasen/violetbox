@@ -1195,6 +1195,10 @@ TEST(firmware_starts_an_indigo_r3000) {
         CHECK(std::string(reinterpret_cast<const char*>(m.bus().host_read_ptr(word(4) & 0x1FFFFFFF))) == std::string("dksc(0,1,8)sash"));
         CHECK(std::memcmp(r + 0x10, "\x08\x00\x69\x0C\x5E\x01\x00", 7) == 0);
         CHECK(std::strcmp(reinterpret_cast<const char*>(r + 0x100), "netaddr") == 0 && word(0x114) == 2 && word(0x118) == 16);
+        // The list of devices: the sound alone, of class 10.
+        const u32 device = get32(Bytes(m.bus().host_read_ptr(0x408), m.bus().host_read_ptr(0x408) + 4), 0);
+        const u8* const d = m.bus().host_read_ptr(device & 0x1FFFFFFF);
+        CHECK(d[7] == 10 && d[19] == ip12::Sound::kRevision && get32(Bytes(d, d + 4), 0) == 0);
         // Settings last over a restart by a program; then it starts by itself again.
         type("setenv netaddr 10.0.2.77\rhinv\r");
         CHECK(until("R3000A") && until("32 KB") && until("8 MB") && until(">> "));

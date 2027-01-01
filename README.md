@@ -70,7 +70,7 @@ PROM, so no dump of SGI's is needed.
 
 | Machine | Processors | Graphics boards | IRIX |
 |---|---|---|---|
-| Indigo | R3000 | Elan | 4.0.5F, 5.3; no sound yet |
+| Indigo | R3000 | Elan | 4.0.5F, 5.3 |
 | Indy | R4000, R4400, R4600, R5000 | Newport XL (8 and 24 bits), XZ | 5.3, 6.5 |
 | Indigo² (teal) | R4000, R4400, R4600 | Newport XL, XZ, Elan, Extreme | 5.3, 6.5 |
 | Indigo² IMPACT (purple) | R4400 | Solid, High and Maximum IMPACT | 5.3 (SGI's IMPACT edition), 6.5 |
@@ -105,7 +105,7 @@ patch 1332.
 | Part | Model |
 |---|---|
 | Processors | R3000A (MIPS I), R4000, R4400, R4600 (MIPS III), R5000 (MIPS IV), R10000 (MIPS IV), with FPU, TLB and caches |
-| Indigo board | PIC1 memory controller, HPC1, INT2, DP8572 clock, 93CS56 settings memory, serial keyboard and mouse |
+| Indigo board | PIC1 memory controller, HPC1, INT2, DSP56001 sound, DP8572 clock, 93CS56 settings memory, serial keyboard and mouse |
 | Indy, Indigo² boards | MC memory controller, HPC3, IOC2 (Indy) or INT2 with EXTIO (Indigo²), 8254 timers, EISA bus without cards (Indigo²), ECC memory (IP28) |
 | Newport XL | REX3, VC2, XMAP9, CMAP, RAMDAC |
 | XZ, Elan, Extreme | the commands of the HQ2 and GE7s (not their microcode), RE3, VC1, XMAP5, Bt457 |
@@ -387,6 +387,10 @@ IRIX 4.0.5 on the Indigo expects a partition of its own for `/usr` and offers to
 file system on `/dev/dsk/dks0d1s6`. The disk labelled by the PROM has none: answer `no`,
 and everything goes on the first one. IRIX 4 cannot switch the machine off: shut it
 down, then close the window.
+
+Should the Indigo stay silent (`Can't open /dev/hdsp/hdsp0control` while it starts), the
+disk lacks the sound's device files. As root: `cd /dev; ./MAKEDEV hdsp`, then restart.
+IRIX 5.3 records from the microphone unless told otherwise, which is mono.
 
 With SGI's PROM label the disk yourself: from its Command Monitor run `fx` from the CD,
 `boot -f dksc(0,4,8)sashARCS dksc(0,4,7)stand/fx.ARCS --x` (Indigo: `sashIP12` and `fx.IP12`), then in it
