@@ -690,7 +690,7 @@ bool Gr2Engine::gl_execute(u32 cmd) {
             }
             break;
 
-        case kIrisClear: clear(g.colour); break;
+        case kIrisClear: clear(g.colour, g.stipple_on); break;  // IRIS GL's, unlike OpenGL's, in the fill pattern
         case kIrisZClear: clear_depth(0x7FFFFF, a[0] & 0xFFFFFF); break;
         case kClearColour: case kClearColourDepth:
             clear({f(a[0]), f(a[1]), f(a[2]), 1});
@@ -1293,7 +1293,7 @@ void Gr2Engine::fill_polygon(const Vertex* v, unsigned n, const V4& flat) {
             const u32 count = static_cast<u32>(run.b - run.a);
             u32 pattern = 0;
             if (g.stipple_on)
-                pattern = std::rotl(g.stipple[static_cast<unsigned>(y - g.win_y) & 31], (run.a - g.win_x) & 31);
+                pattern = stipple_from(run.a, y);
             if (!iterate) {
                 gl_span(run.a, y, count, R::kFlat, g.stipple_on, pattern);
                 return;
@@ -1493,15 +1493,26 @@ void Gr2Engine::fragment(int x, int y, u32 z, const V4& c0) {
     gl_done();
 }
 
-void Gr2Engine::clear(const V4& c) {
+// The fill pattern's row from a pixel on (bit 31).
+u32 Gr2Engine::stipple_from(int x, int y) const {
+    return std::rotl(gl_.stipple[static_cast<unsigned>(y - gl_.win_y) & 31], (x - gl_.win_x) & 31);
+}
+
+void Gr2Engine::clear(const V4& c, bool patterned) {
     card_.stale = true;
-    if (Gr2Gpu* const gpu = card()) return card_box(*gpu, card_.bounds, ~0u, fixed(c), 1, 0, false);
+    if (Gr2Gpu* const gpu = card()) {
+        const Rect box = card_.bounds;
+        if (!patterned) return card_box(*gpu, box, ~0u, fixed(c), 1, 0, false);
+        for (int y = box.y0; y < box.y1; ++y)
+            card_box(*gpu, {box.x0, y, box.x1, y + 1}, stipple_from(box.x0, y), fixed(c), 1, 0, false);
+        return;
+    }
     const Rects rects = visible_rects();
     if (!rects.n) return;
     gl_setup();
     gl_colour(fixed(c));
     for (const Rect& r : rects)
-        for (int y = r.y0; y < r.y1; ++y) span(r.x0, y, r.x1 - r.x0);
+        for (int y = r.y0; y < r.y1; ++y) gl_span(r.x0, y, static_cast<u32>(r.x1 - r.x0), R::kFlat, patterned, patterned ? stipple_from(r.x0, y) : 0);
     gl_done();
 }
 

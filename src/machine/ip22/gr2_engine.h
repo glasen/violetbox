@@ -359,7 +359,8 @@ private:
     bool card_run(int x, int y, int n, u32 pattern, const V4& c);  // a row that is on the card already
 
     void fragment(int x, int y, u32 z, const V4& c);
-    void clear(const V4& c);
+    void clear(const V4& c, bool patterned = false);
+    u32 stipple_from(int x, int y) const;
     void clear_depth(u32 value, u32 mask);
     void box_outline(bool ints);
     void box(bool ints);

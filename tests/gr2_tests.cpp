@@ -248,6 +248,18 @@ TEST(gr2_stipples_polygons_by_window_position) {
     CHECK_EQ(t.px(32, 1), kWhite);
     CHECK_EQ(t.px(1, 1), 0u);
     CHECK_EQ(t.px(31, 1), 0u);
+    // OpenGL's clear leaves the pattern alone, IRIS GL's (in the last colour) is drawn with it.
+    t.clear(0, 0, 0);
+    CHECK_EQ(t.px(5, 0), 0u);
+    CHECK_EQ(t.px(0, 1), 0u);
+    t.cmd(0x09E, 0u);
+    CHECK_EQ(t.px(5, 0), kWhite);
+    CHECK_EQ(t.px(5, 32), kWhite);
+    CHECK_EQ(t.px(32, 1), kWhite);
+    CHECK_EQ(t.px(31, 1), 0u);
+    t.cmd(0x01E, 0u);
+    t.cmd(0x09E, 0u);
+    CHECK_EQ(t.px(31, 1), kWhite);
 }
 
 // What IRIX 6.5.22's OpenGL library sends for four lit or fogged scenes.
@@ -670,6 +682,7 @@ TEST(gr2_gl_on_the_graphics_card_is_the_same) {
                     } else t.cmd(0x01E, 0u);
                 }
                 if (k % 1100 == 1099) clear();
+                if (k % 1450 == 30) t.cmd(0x09E, 0u);  // in the pattern
                 if (k % 600 == 599) t.at(k % 400, 700);  // looked at in between
                 const float x = unit() * 440 - 20, y = unit() * 340 - 20, size = k % 50 ? 40.0f : 300.0f;
                 const u32 kind = k % 5 == 1 ? 0x4EB : k % 5 == 2 ? 0x523 : 0x4F2;  // a line, a point, triangles
