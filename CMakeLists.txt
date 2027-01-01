@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Andy Taylor
 cmake_minimum_required(VERSION 3.21)
-project(Violetbox VERSION 1.0.0 DESCRIPTION "SGI Indy, Indigo2 and Onyx emulator" LANGUAGES CXX)
+project(Violetbox VERSION 1.0 DESCRIPTION "SGI Indigo, Indy, Indigo2 and Onyx emulator" LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -245,6 +245,25 @@ include(GNUInstallDirs)
 install(TARGETS violetbox)
 install(FILES graphics/violetbox.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES graphics/icon.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps RENAME violetbox.svg)
+install(FILES packaging/copyright DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/violetbox)
+
+# The Debian package (cpack --config build/CPackConfig.cmake); its other dependencies are
+# read from the program.
+set(CPACK_GENERATOR DEB)
+set(CPACK_PACKAGE_NAME violetbox)
+set(CPACK_PACKAGE_CONTACT "Stefan Glasenhardt <glasen@users.noreply.github.com>")
+set(CPACK_PACKAGE_HOMEPAGE_URL "https://github.com/glasen/violetbox")
+set(CPACK_PACKAGE_DESCRIPTION "Emulates the Silicon Graphics workstations Indigo, Indy, Indigo2 and Onyx
+with their graphics boards, sound and network, and runs IRIX 4.0.5, 5.3 and 6.5.
+A boot PROM is built in; IRIX itself is not included.")
+set(CPACK_STRIP_FILES ON)
+set(CPACK_INSTALL_DEFAULT_DIRECTORY_PERMISSIONS
+  OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
+set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
+set(CPACK_DEBIAN_PACKAGE_SECTION otherosfs)
+set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
+set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "mesa-vulkan-drivers | vulkan-icd, qt6-wayland")
+include(CPack)
 
 if(VB_BUILD_TESTS)
   enable_testing()

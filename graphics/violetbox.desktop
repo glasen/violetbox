@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Violetbox
-Comment=SGI Indy, Indigo2 and Onyx emulator
+Comment=SGI Indigo, Indy, Indigo2 and Onyx emulator
 Exec=violetbox
 Icon=violetbox
 Categories=System;Emulator;

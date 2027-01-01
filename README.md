@@ -52,19 +52,34 @@ since then are the R10000 Indigo², the Onyx, the graphics boards beyond the
 Newport, drawing on the PC's graphics card, network installation, shared folders,
 the Qt window and a faster processor emulation.
 
-**Contents:** [Quick start](#quick-start) · [What works](#what-works) ·
+**Contents:** [Download](#download) · [Quick start](#quick-start) · [What works](#what-works) ·
 [Building](#building) · [Running](#running) · [The Onyx](#the-onyx) ·
 [The window](#the-window) · [Installing from CD](#installing-irix-on-a-new-disk) ·
 [Installing over the network](#installing-irix-over-the-network) ·
 [Shared folder](#sharing-a-folder-with-the-guest) · [Networking](#networking) ·
 [Timing](#timing) · [Limitations](#known-limitations) · [Legal](#legal)
 
+## Download
+
+The [latest release](https://github.com/glasen/violetbox/releases/latest) has, for PCs with
+a 64-bit Intel or AMD processor:
+
+| File | For |
+|---|---|
+| `violetbox-ubuntu26.04-amd64.deb` | Ubuntu 26.04 |
+| `violetbox-ubuntu24.04-amd64.deb` | Ubuntu 24.04 |
+| `violetbox-x86_64.AppImage` | other distributions of 2024 or later; runs without installing |
+
+Install a package with a double click or with `sudo apt install ./violetbox-ubuntu26.04-amd64.deb`;
+Violetbox is then in the desktop's menu. Make the AppImage executable (in its properties, or with
+`chmod +x`) and start it.
+
 ## Quick start
 
 All you need for IRIX is your own installation CDs. Violetbox has its own boot
 PROM, so no dump of SGI's is needed.
 
-1. [Build it](#building) and start it.
+1. [Download](#download) or [build](#building) it and start it.
 2. Press *New...*: give the machine a name and choose its kind; 4 GB for the
    hard disk suits both versions of IRIX. Press *Start*, and the PROM's menu
    appears.
@@ -149,7 +164,8 @@ sudo dnf install gcc-c++ cmake ninja-build pkgconf-pkg-config SDL3-devel libslir
 ```
 
 Ubuntu 24.04 LTS and older releases do not package SDL3; build and install
-it from source first ([SDL's build instructions](https://github.com/libsdl-org/SDL/blob/main/docs/README-cmake.md)).
+it from source first ([SDL's build instructions](https://github.com/libsdl-org/SDL/blob/main/docs/README-cmake.md);
+[packaging/sdl3.sh](packaging/sdl3.sh) does it for the release).
 
 Then configure and build (the first command makes the
 `build` folder; run it again after installing a missing library):
@@ -161,6 +177,10 @@ ctest --test-dir build      # unit tests, some minutes
 ```
 
 `sudo cmake --install build` puts the program and its icon into the desktop's menu.
+
+**Releases** are made by [GitHub Actions](.github/workflows/release.yml): set the version in
+`CMakeLists.txt`, then push a tag such as `v1.0` whose message is the release's text. The
+packages are built, tried on fresh systems and published.
 
 Check the configure output: it stops if Qt 6, SDL3 or Vulkan is missing, and says if
 libslirp was not found.

@@ -1,0 +1,147 @@
+# Builds the Debian packages and the AppImage and tries them on fresh systems. For a tag
+# such as v1.0 it then publishes them as a release, with the tag's message as its text;
+# started by hand (Actions > Release > Run workflow) it only builds.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  DEBIAN_FRONTEND: noninteractive
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ['24.04', '26.04']
+    name: Build on Ubuntu ${{ matrix.ubuntu }}
+    runs-on: ubuntu-24.04
+    container: ubuntu:${{ matrix.ubuntu }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install what the build needs
+        run: |
+          packages="build-essential cmake ninja-build pkg-config curl ca-certificates file
+            libslirp-dev libvulkan-dev glslc qt6-base-dev"
+          if [ ${{ matrix.ubuntu }} = 24.04 ]; then
+            packages="$packages libasound2-dev libpulse-dev libpipewire-0.3-dev qt6-wayland"
+          else
+            packages="$packages libsdl3-dev"
+          fi
+          apt-get update
+          apt-get install -y --no-install-recommends $packages
+      - name: Build SDL 3
+        if: matrix.ubuntu == '24.04'
+        run: packaging/sdl3.sh /opt/sdl3
+      - name: The tag fits the program's version
+        if: github.ref_type == 'tag'
+        run: grep -q "^project(Violetbox VERSION ${GITHUB_REF_NAME#v} " CMakeLists.txt
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/opt/sdl3
+          cmake --build build
+      - name: Unit tests
+        timeout-minutes: 40
+        run: |
+          for part in 1 2 3 4; do
+            build/vb_tests $part/4 > tests$part.txt 2>&1 &
+            parts="${parts:-} $!"
+          done
+          failed=0
+          for part in $parts; do wait $part || failed=1; done
+          tail -n 15 tests?.txt
+          grep -i fail tests?.txt || true
+          exit $failed
+      - name: Debian package
+        run: |
+          cpack --config build/CPackConfig.cmake -B packages \
+            -D CPACK_DEBIAN_PACKAGE_RELEASE=1~ubuntu${{ matrix.ubuntu }} \
+            -D CPACK_DEBIAN_FILE_NAME=violetbox-ubuntu${{ matrix.ubuntu }}-amd64.deb
+          dpkg-deb -I packages/*.deb
+          dpkg-deb -c packages/*.deb
+      - name: AppImage
+        if: matrix.ubuntu == '24.04'
+        run: packaging/appimage.sh build "$PWD/packages/violetbox-x86_64.AppImage"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages-${{ matrix.ubuntu }}
+          path: |
+            packages/*.deb
+            packages/*.AppImage
+          if-no-files-found: error
+
+  try:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {system: 'ubuntu:24.04', from: '24.04', file: violetbox-ubuntu24.04-amd64.deb}
+          - {system: 'ubuntu:26.04', from: '26.04', file: violetbox-ubuntu26.04-amd64.deb}
+          - {system: 'ubuntu:26.04', from: '24.04', file: violetbox-x86_64.AppImage}
+          - {system: 'debian:13', from: '24.04', file: violetbox-x86_64.AppImage}
+          - {system: 'fedora:latest', from: '24.04', file: violetbox-x86_64.AppImage}
+    name: Try ${{ matrix.file }} on ${{ matrix.system }}
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.system }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages-${{ matrix.from }}
+      - name: Install the package
+        if: endsWith(matrix.file, '.deb')
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends xvfb xauth ./${{ matrix.file }}
+          ln -s "$(command -v violetbox)" program
+      - name: Install what every desktop has
+        if: endsWith(matrix.file, '.AppImage')
+        run: |
+          if command -v dnf; then
+            dnf install -y xorg-x11-server-Xvfb xauth libglvnd-glx libglvnd-egl libglvnd-opengl \
+              fontconfig freetype harfbuzz libX11 libX11-xcb libxcb libwayland-client fribidi
+          else
+            apt-get update
+            apt-get install -y --no-install-recommends xvfb xauth libgl1 libegl1 libopengl0 \
+              libfontconfig1 libfreetype6 libharfbuzz0b libx11-6 libx11-xcb1 libxcb1 \
+              libwayland-client0 libfribidi0
+          fi
+          chmod +x ${{ matrix.file }}
+          ln -s ${{ matrix.file }} program
+          echo APPIMAGE_EXTRACT_AND_RUN=1 >> "$GITHUB_ENV"
+      - name: Try it
+        run: packaging/try.sh ./program
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [build, try]
+    name: Publish
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: packages
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # checkout leaves only the commit behind the tag; its message is wanted too
+          git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          (cd packages && sha256sum * > SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Violetbox ${GITHUB_REF_NAME#v}" \
+            --notes-from-tag packages/*
