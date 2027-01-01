@@ -57,7 +57,8 @@ void R3000::fp_compute(unsigned func, unsigned ft, unsigned fs, unsigned fd) {
     const Class ca = classify<F>(a), cb = classify<F>(b);
     const F fa = from_bits<F>(a), fb = from_bits<F>(b);
 
-    if (func >= 0x30) {  // C.cond: takes denormals and quiet NaNs too
+    if (func >= 0x30) {  // C.cond: takes quiet NaNs, but (unlike the R4000's) no denormals
+        if (ca == Class::Denormal || cb == Class::Denormal) return fp_unimplemented();
         const bool signaling = ca == Class::SignalingNaN || cb == Class::SignalingNaN;
         const bool unordered = signaling || ca == Class::QuietNaN || cb == Class::QuietNaN;
         const bool less = !unordered && fa < fb, equal = !unordered && fa == fb;
@@ -101,7 +102,8 @@ void R3000::fp_compute(unsigned func, unsigned ft, unsigned fs, unsigned fd) {
         default: {  // CVT.W
             const double v = static_cast<double>(fa);
             const double r = round_integral(v, rm);
-            if (ca == Class::Infinity || !(r >= -2147483648.0 && r <= 2147483647.0)) return fp_unimplemented();
+            if (ca == Class::Infinity || !(r >= -2147483648.0 && r <= 2147483647.0))
+                return void(fp_commit(fcr31 & kCauseV >> 5 ? kCauseV : kCauseE));  // software finishes it unless the trap is enabled
             if (fp_commit(r != v ? kCauseI : 0)) write(fd, static_cast<u32>(static_cast<s32>(r)));
             return;
         }

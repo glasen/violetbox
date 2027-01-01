@@ -596,5 +596,13 @@ TEST(r3010_leaves_hard_cases_to_software) {
     CHECK_EQ(run(COP1(kS, 1, 0, 2, 0x02), 0x00800000, bits(0.5f)), kCauseE);   // a tiny result
     CHECK_EQ(run(COP1(kS, 1, 0, 2, 0x00), 0x7FBFFFFF, bits(1.0f)), kCauseE);   // a quiet NaN
     CHECK_EQ(run(COP1(kS, 0, 0, 2, 0x24), bits(3e9f), 0), kCauseE);            // too large an integer
+    CHECK_EQ(run(COP1(kS, 1, 0, 0, 0x34), bits(1.0f), 1), kCauseE);            // comparing with a denormal
     CHECK_EQ(run(COP1(kS, 0, 0, 2, 0x04), bits(4.0f), 0), kCauseE);            // SQRT came with the R4000
+    // An integer out of range is only an invalid operation if that is to trap.
+    Rig t;
+    t.set(R3000::kStatus, R3000::kCU1);
+    t.cpu.fpr[0] = bits(3e9f), t.cpu.fcr31 = 1u << 11;
+    t.load({COP1(kS, 0, 0, 2, 0x24)});
+    t.steps(1);
+    CHECK_EQ(t.cpu.fcr31, 1u << 16 | 1u << 11);
 }
