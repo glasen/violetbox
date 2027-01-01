@@ -228,9 +228,9 @@ private:
 
     static constexpr u32 kCurveOrder = 8;
     struct Curve {
-        u32 order = 0;
-        float offset = 0, scale = 0;
-        std::array<V4, kCurveOrder> point{};
+        u32 order = 0, across = 1;  // across: a surface's second order
+        float offset = 0, scale = 0, offset_across = 0, scale_across = 0;
+        std::array<V4, kCurveOrder * kCurveOrder> point{};
     };
 
     // The GL state of a context. The kernel saves and restores it as an
@@ -282,6 +282,7 @@ private:
         u32 edge_flag = 0;
         std::array<Curve, 2> curve{};  // places, colours
         u32 curve_colour = 0;          // which one the points are for
+        std::array<float, 2> curve_row{};  // a surface's strip lies between these
         u32 line_width = 1, line_smooth = 0, dashes = 0xFFFF, dash_repeat = 1, dash_at = 0;
         std::array<double, 6> software_span{};
     };
@@ -302,7 +303,7 @@ private:
     void gl_port(u32 index, u32 value);
     bool gl_execute(u32 cmd);
     void gl_light_port(u32 token, const u32* d);
-    void curve_at(float u);
+    void curve_at(float u, float v = 0);
     void gl_light_param(int address, float value);
     void switch_context(u32 id, u32 state);
     std::vector<u32> context_image() const;

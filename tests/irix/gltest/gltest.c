@@ -9,6 +9,12 @@
 #include <GL/gl.h>
 #include <GL/glx.h>
 #define N 256
+#ifndef GL_TEXTURE_COLOR_TABLE_SGI /* (the headers of 5.3) */
+#define GL_TEXTURE_COLOR_TABLE_SGI 0x80BC
+#endif
+#ifndef GLX_SAMPLE_BUFFERS_SGIS
+#define GLX_SAMPLE_BUFFERS_SGIS 100000
+#endif
 static int impact; /* SGI's library sends no scale of depths and no shift of stencil values read */
 static int gr2; /* XZ, Elan, Extreme: SGI's library takes stencil values from the wrong end of the word */
 static int step[3], stencils; /* the difference between two shades in a window with less than 8 bits a colour; planes of stencil */
@@ -448,7 +454,7 @@ static GLXContext context(int *a, int count, int left)
     c = glXCreateContext(dpy, vi, 0, True); glXMakeCurrent(dpy, win, c); old = strstr((const char *)glGetString(GL_VERSION), "5.3") != 0;
     plain = old && !strncmp((const char *)glGetString(GL_RENDERER), "IMPACT/1/1/0", 12) && !getenv("TEXTURES"); /* (for patch 1332, which draws them) */
     impact = strncmp((const char *)glGetString(GL_RENDERER), "IMPACT", 6) == 0;
-    gr2 = strncmp((const char *)glGetString(GL_RENDERER), "GR", 2) == 0; unscaled = old && !gr2 && !impact && strncmp((const char *)glGetString(GL_RENDERER), "NEWPORT", 7);
+    gr2 = strncmp((const char *)glGetString(GL_RENDERER), "GR", 2) == 0; unscaled = old && !gr2 && !impact && strncmp((const char *)glGetString(GL_RENDERER), "NEWPORT", 7) && strncmp((const char *)glGetString(GL_RENDERER), "LIGHT", 5);
     late = old && !strncmp((const char *)glGetString(GL_RENDERER), "NEWPORT", 7) && has("GL_EXT_texture_object");
     printf("%s, %s, visual %lx, %s\n", glGetString(GL_RENDERER), glGetString(GL_VERSION), vi->visualid, doubled ? "double" : "single");
     glGetIntegerv(GL_RED_BITS, &b[0]); glGetIntegerv(GL_GREEN_BITS, &b[1]); glGetIntegerv(GL_BLUE_BITS, &b[2]); glGetIntegerv(GL_ALPHA_BITS, &b[3]); glGetIntegerv(GL_DEPTH_BITS, &b[4]); glGetIntegerv(GL_STENCIL_BITS, &stencils); glGetIntegerv(GL_ACCUM_RED_BITS, &b[5]);

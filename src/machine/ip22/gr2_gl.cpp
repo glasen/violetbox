@@ -91,6 +91,9 @@ enum : u32 {
     // IRIS GL's curves: the control points, then the places to draw a line through
     kCurveMap = 0x088, kCurvePoint3 = 0x08A, kCurvePoint4 = 0x08B, kCurveMapEnd = 0x08D, kCurveBegin = 0x087, kCurveLine = 0x09A,
     kCurveLineEnd = 0x09C, kCurveEnd = 0x09D,
+    // and its surfaces: strips between two rows, and strips of single places
+    kSurfaceRow = 0x08E, kSurfaceRowKept = 0x08F, kSurfaceStrip = 0x090, kSurfaceAt = 0x091, kSurfaceAtNext = 0x092, kSurfaceStripEnd = 0x093,
+    kSurfaceMesh = 0x094, kSurfacePlace = 0x095, kSurfacePlaceLast = 0x097, kSurfaceSwap = 0x098, kSurfaceMeshEnd = 0x099,
     // lighting and fog
     kFogOn = 0x027, kFog = 0x028, kSpecularTable = 0x074, kSceneAmbient = 0x075, kMaterial = 0x076, kMaterialLast = 0x07D,
     kIrisLightColour = 0x07E, kLightPosition = 0x07F, kLightParam = 0x080, kColourMaterial = 0x081, kNormalizeB = 0x082,
@@ -589,6 +592,9 @@ u32 Gr2Engine::find_gl_arg_count(u32 cmd) {
         case kCurveMap: return 7;
         case kCurvePoint3: return 4;
         case kCurveBegin: case kCurveMapEnd: case kCurveLine: case kCurveLineEnd: case kCurveEnd: return 1;
+        case kSurfaceRow: case kSurfaceRowKept: case kSurfaceStrip: case kSurfaceAt: case kSurfaceAtNext: case kSurfaceStripEnd:
+        case kSurfaceMesh: case kSurfaceSwap: case kSurfaceMeshEnd: return 1;
+        case kSurfacePlace: case kSurfacePlace + 1: case kSurfacePlaceLast: return 2;
         case kBitmap: return kBitmapHeader + 9;
         case kBitmapTall: return kBitmapHeader + 17;
         case kBitmapHuge: return kBitmapHeader + 33;
@@ -747,7 +753,7 @@ bool Gr2Engine::gl_execute(u32 cmd) {
         case kIrisMove: g.pen = 0; break;
         case kIrisMoveRel: g.pen = 0, g.relative = 1; break;
         case kIrisRelative: g.relative = 1; break;
-        case kSwapTmesh: std::swap(g.pv[0], g.pv[1]), g.flip ^= 1; break;
+        case kSwapTmesh: case kSurfaceSwap: std::swap(g.pv[0], g.pv[1]), g.flip ^= 1; break;
         case kIrisSbox: case kIrisSboxI: box_outline(cmd == kIrisSboxI); break;
         case kIrisSboxF: case kIrisSboxFi: box(cmd == kIrisSboxFi); break;
         case kEndLineLoop:
@@ -775,12 +781,21 @@ bool Gr2Engine::gl_execute(u32 cmd) {
 
         case kCurveMap:  // type, order, and what makes the places 0 to 1: added after the product
             g.curve_colour = (a[0] & 0xC0) == 0xC0;
-            g.curve[g.curve_colour] = {std::min(a[1], kCurveOrder), f(a[2]), f(a[3]), {}};
+            g.curve[g.curve_colour] = {std::min(a[1], kCurveOrder), std::clamp(a[4], 1u, kCurveOrder), f(a[2]), f(a[3]), f(a[5]), f(a[6]), {}};
             break;
         case kCurvePoint3: case kCurvePoint4:
-            if (a[0] < kCurveOrder) g.curve[g.curve_colour].point[a[0]] = {f(a[1]), f(a[2]), f(a[3]), cmd == kCurvePoint4 ? f(a[4]) : 1};
+            if (a[0] < kCurveOrder * kCurveOrder) g.curve[g.curve_colour].point[a[0]] = {f(a[1]), f(a[2]), f(a[3]), cmd == kCurvePoint4 ? f(a[4]) : 1};
             break;
         case kCurveBegin: g.curve = {}; break;
+        case kSurfaceRow: g.curve_row = {g.curve_row[1], f(a[0])}; break;
+        case kSurfaceStrip: case kSurfaceMesh:
+            g.routine = kTriStrip, g.nv = g.flip = 0, g.pv = {kNoVertex, kNoVertex, kNoVertex};
+            break;
+        case kSurfaceAt: case kSurfaceAtNext:
+            for (float row : g.curve_row) curve_at(f(a[0]), row);
+            break;
+        case kSurfacePlace: case kSurfacePlace + 1: case kSurfacePlaceLast: curve_at(f(a[0]), f(a[1])); break;
+        case kSurfaceRowKept: case kSurfaceStripEnd: case kSurfaceMeshEnd: break;
         case kCurveMapEnd: case kCurveLineEnd: case kCurveEnd: break;
         case kCurveLine: g.routine = kLineStrip, g.nv = 0, g.pv = {kNoVertex, kNoVertex, kNoVertex}; break;
 
@@ -802,19 +817,43 @@ bool Gr2Engine::gl_execute(u32 cmd) {
     return true;
 }
 
-// The next place on a curve.
-void Gr2Engine::curve_at(float u) {
-    // The points between the points, until one is left.
-    auto at = [u](Curve c) {
-        const float t = u * c.scale + c.offset;
-        for (u32 n = c.order; n > 1; --n)
+// The next place on a curve or surface.
+void Gr2Engine::curve_at(float u, float v) {
+    // The points between the points, until one is left; along: the last two.
+    const auto between = [](auto& p, u32 n, float t, V4* along) {
+        for (; n > 1; --n) {
+            if (n == 2 && along)
+                for (unsigned k = 0; k < 4; ++k) (*along)[k] = p[1][k] - p[0][k];
             for (u32 i = 0; i + 1 < n; ++i)
-                for (unsigned k = 0; k < 4; ++k) c.point[i][k] += (c.point[i + 1][k] - c.point[i][k]) * t;
-        return c.point[0];
+                for (unsigned k = 0; k < 4; ++k) p[i][k] += (p[i + 1][k] - p[i][k]) * t;
+        }
+        return p[0];
     };
-    if (gl_.curve[1].order) gl_.colour = at(gl_.curve[1]);
-    if (!gl_.curve[0].order) return;
-    for (float v : at(gl_.curve[0])) gl_port(kVertex | kUseVertex, bits(v));
+    const auto at = [&](const Curve& c, V4* along, V4* across) {
+        const float t = u * c.scale + c.offset, s = v * c.scale_across + c.offset_across;
+        std::array<V4, kCurveOrder> rows{}, slopes{};
+        for (u32 i = 0; i < c.order; ++i) {
+            std::array<V4, kCurveOrder> row{};
+            std::copy_n(&c.point[i * c.across], c.across, row.begin());
+            rows[i] = between(row, c.across, s, across ? &slopes[i] : nullptr);
+        }
+        if (across) *across = between(slopes, c.order, t, nullptr);
+        return between(rows, c.order, t, along);
+    };
+    if (gl_.curve[1].order) gl_.colour = at(gl_.curve[1], nullptr, nullptr);
+    const Curve& places = gl_.curve[0];
+    if (!places.order) return;
+    V4 along{}, across{};
+    const V4 p = at(places, &along, &across);
+    if (places.across > 1 && gl_.light.on) {  // a surface's light falls on its own normal
+        const auto slope = [&p](const V4& d, unsigned k) { return d[k] * p[3] - p[k] * d[3]; };
+        for (unsigned k = 0; k < 3; ++k) {
+            const unsigned l = (k + 1) % 3, m = (k + 2) % 3;
+            gl_.normal[k] = slope(along, l) * slope(across, m) - slope(along, m) * slope(across, l);
+        }
+        gl_.normal = unit(gl_.normal), gl_.unlit = 0;
+    }
+    for (float c : p) gl_port(kVertex | kUseVertex, bits(c));
 }
 
 // ---- transform and clipping ---------------------------------------------------------

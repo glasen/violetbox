@@ -417,6 +417,29 @@ TEST(gr2_curves) {
     CHECK_EQ(t.px(102, 20) | t.px(102, 19), 0u);
 }
 
+// Its surfaces of IRIX 4: a 2 by 2 one, seen from above, twice as far away at
+// its right edge. A strip between two rows, then one of single places.
+TEST(gr2_surfaces) {
+    Rig t(Gr2::kIndigoElan);
+    t.window();
+    t.clear(0, 0, 0);
+    t.floats(0x1982, {1, 1, 1});
+    t.cmd(0x087, 0u);
+    t.cmd(0x088, 0x51u), t.data({2}), t.floats(kData, {0, 1}), t.data({2}), t.floats(kData, {0, 0.5f});
+    const std::array<float, 4> corners[] = {{20, 20, 0, 1}, {20, 60, 0, 1}, {200, 40, 0, 2}, {200, 120, 0, 2}};
+    for (u32 i = 0; i < 4; ++i) t.cmd(0x08B, i), t.floats(kData, {corners[i][0], corners[i][1], corners[i][2], corners[i][3]});
+    t.cmd(0x08D, 0u);
+    t.cmd(0x08E, 0.0f), t.cmd(0x08F, 0u), t.cmd(0x08E, 1.0f);
+    t.cmd(0x090, 0u), t.cmd(0x091, 0.0f), t.cmd(0x092, 0.5f), t.cmd(0x092, 1.0f), t.cmd(0x093, 0u);
+    t.cmd(0x094, 0u);
+    for (const auto& [u, v] : {std::pair{0.0f, 1.0f}, {1.0f, 1.0f}, {0.0f, 2.0f}})
+        t.cmd(0x095, u), t.cmd(kData, v);
+    t.cmd(0x099, 0u), t.cmd(0x09D, 0u), t.cmd(kFlush);
+    for (int y : {22, 38, 42}) CHECK_EQ(t.px(25, y), kWhite);
+    for (int y : {25, 38}) CHECK_EQ(t.px(95, y), kWhite);
+    CHECK_EQ(t.px(95, 55) | t.px(103, 30) | t.px(25, 17) | t.px(18, 30), 0u);
+}
+
 // IRIX 4's own commands, as its login screen, clock and flight simulator send them.
 TEST(gr2_iris_gl_of_irix_4) {
     Rig t(Gr2::kIndigoElan);

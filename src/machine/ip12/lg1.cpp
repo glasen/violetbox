@@ -500,6 +500,7 @@ void Lg1::draw_run(Draw& d) {
     const bool block = command_ & kBlock, stop = command_ & (kStopOnX | kBlock);
     const unsigned limit = command_ & kLength32 ? 32 : command_ & kStopOnX ? ~0u : command_ & kQuad ? 4 : 1;
     const int step = stop ? x_step_ : 1;
+    if (step < 0 && command_ & kLeftToRight) return;  // an empty row, whose end lies before its start
     for (unsigned lines = 0; lines < 4096; ++lines) {
         const int left = (whole_end(xend_) - whole(w.x)) * step + 1;
         const unsigned count = std::min(limit, stop ? static_cast<unsigned>(std::max(left, 0)) : limit);

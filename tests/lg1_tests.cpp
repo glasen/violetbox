@@ -110,6 +110,9 @@ TEST(lg1_fills_within_its_masks) {
     CHECK_EQ(b.four(10, 22), 0u);
     b.fill(13, 31, 10, 30, 0x77);  // backwards
     CHECK_EQ(b.four(10, 30), 0x77777777u);
+    // A triangle's row with nothing in it ends before its start.
+    b.write(kCommand, kFill | 1u << 25), b.write(kColor, 0x11), b.from(13, 33), b.write(kXEndI, 12), b.write(kYEndI | kGo, 33);
+    CHECK_EQ(b.four(10, 33), 0u);
     b.write(kMask, 0x0F);
     b.fill(10, 20, 11, 20, 0xFF);
     CHECK_EQ(b.four(10, 20), 0x5F5F5A5Au);
