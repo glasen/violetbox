@@ -198,9 +198,13 @@ TEST(settings_platform_limits_processor_clock_and_memory) {
         CHECK(!p->headless);
     }
     for (const app::Platform& p : app::platforms()) {
-        CHECK(p.takes(p.usual_graphics));
+        CHECK(p.graphics.empty() ? p.headless : p.takes(p.usual_graphics));
         for (const char* g : p.graphics) CHECK(app::find_graphics_model(g) != nullptr);
     }
+    const app::Platform& indigo = *app::find_platform("indigo");
+    CHECK_STR(offered(indigo), std::string("r3000 33"));
+    CHECK(indigo.graphics.empty());
+    CHECK((indigo.ram_sizes() == std::vector<unsigned>{8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 96}));
     const app::Platform& onyx = *app::find_platform("onyx");
     CHECK_STR(offered(onyx), std::string("r4400sc 150 r10000 195"));
     CHECK_EQ(onyx.graphics.size(), 2u);
@@ -233,11 +237,12 @@ TEST(settings_platform_limits_processor_clock_and_memory) {
                     for (bool graphics : {false, true}) {
                         app::Settings t;
                         t.machine = from.id, t.cpu = m.id, t.cpu_mhz = mhz, t.graphics = graphics;
-                        t.graphics_board = from.graphics.front();
+                        const std::string board = from.graphics.empty() ? "" : from.graphics.front();
+                        t.graphics_board = board;
                         t.machine = to.id;
                         app::make_consistent(t, true);
-                        CHECK(t.graphics);  // the windows offer no machine without
-                        CHECK(!to.takes(from.graphics.front()) || t.graphics_board == from.graphics.front());
+                        CHECK_EQ(t.graphics, !to.graphics.empty());  // the windows offer no machine without
+                        CHECK(!to.takes(board) || t.graphics_board == board);
                         std::string error;
                         CHECK(app::check_hardware(t, false, error));
                     }
@@ -484,6 +489,14 @@ TEST(options_describe_a_machine) {
     CHECK_STR(o.settings.graphics_board, std::string("high-impact"));
     CHECK_STR(o.settings.prom_dir, std::string("some/roms"));
     // What is left out comes from the machine.
+    CHECK(parse({"--machine", "indigo", "--ram", "24", "--roms", "some/roms"}, o));
+    CHECK_STR(o.settings.cpu, std::string("r3000"));
+    CHECK_EQ(o.settings.cpu_mhz, 33.0);
+    CHECK(!o.settings.graphics);
+    CHECK_EQ(o.settings.indigo_config().ram_mb, 24u);
+    CHECK_EQ(o.settings.indigo_config().console, 'd');
+    CHECK(!parse({"--machine", "indigo", "--ram", "128"}, o));
+    CHECK(!parse({"--machine", "indigo", "--graphics", "elan"}, o));
     CHECK(parse({"--machine", "indigo2-r10000", "--ram", "128"}, o));
     CHECK_STR(o.settings.cpu, std::string("r10000"));
     CHECK_STR(o.settings.graphics_board, std::string("max-impact"));
@@ -654,6 +667,13 @@ TEST(nvram_file_knows_its_machine) {
     app::write_nvram(path, onyx, other);
     CHECK(app::read_nvram(path, onyx, got, error) && got == other);
     CHECK(!app::read_nvram(path, indy, got, error));
+    // The Indigo's settings are its own.
+    const app::Platform& indigo = *app::find_platform("indigo");
+    CHECK(!app::read_nvram(path, indigo, got, error));
+    const std::vector<u8> settings(small.begin(), small.begin() + 256);
+    app::write_nvram(path, indigo, settings);
+    CHECK(app::read_nvram(path, indigo, got, error) && got == settings);
+    CHECK(!app::read_nvram(path, indigo2, got, error));
     // One wrong character, or an end that is missing.
     app::write_nvram(path, indy, small);
     std::string text;

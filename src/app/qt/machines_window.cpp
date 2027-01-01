@@ -396,7 +396,8 @@ NewMachineDialog::NewMachineDialog(QWidget* parent) : QDialog(parent) {
     form->addRow("Name", name_ = new QLineEdit(str(free_machine_name("New machine"))));
     name_->selectAll();
     form->addRow("Machine", machine_ = new QComboBox);
-    for (const Platform& p : platforms()) machine_->addItem(p.label, QString(p.id));
+    for (const Platform& p : platforms())
+        if (!p.graphics.empty()) machine_->addItem(p.label, QString(p.id));
 
     disk_ = new QComboBox;
     disk_->addItem("New and empty", "new");

@@ -26,7 +26,7 @@ const std::vector<CpuModel>& cpu_models() {
     using mips::Core;
     using mips::R4000;
     static const std::vector<CpuModel> models = {
-        // id, label, core, PRId, Config, secondary cache, Indy, Indigo2, Indigo2 IMPACT, Indigo2 IMPACT 10000, Onyx
+        // id, label, core, PRId, Config, secondary cache, Indy, Indigo2, Indigo2 IMPACT, Indigo2 IMPACT 10000, Onyx, Indigo
         {"r4400sc", "R4400SC (1 MiB secondary cache)", Core::R4000, 0x0450, R4000::kDefaultConfig, 1u << 20,
          {150, 100, 175, 200}, {150, 175, 200}, {175}, {}, {ip19::cpu_hz(ip19::Board::IP19) / 1e6}},
         {"r4400sc-2mb", "R4400SC (2 MiB secondary cache)", Core::R4000, 0x0450, R4000::kDefaultConfig, 2u << 20,
@@ -43,6 +43,7 @@ const std::vector<CpuModel>& cpu_models() {
          {180, 150}, {}, {}, {}, {}},
         {"r10000", "R10000 (1 MiB secondary cache)", Core::R10000, 0x0926, R4000::kR10000Config, 1u << 20,
          {}, {}, {}, {175, 195}, {ip19::cpu_hz(ip19::Board::IP25) / 1e6}},
+        {"r3000", "R3000A (no secondary cache)", std::nullopt, 0x0230, 0, 0, {}, {}, {}, {}, {}, {33}},
     };
     return models;
 }
@@ -108,14 +109,15 @@ const std::vector<Platform>& platforms() {
     static const std::vector<const char*> kImpact = {"solid-impact", "high-impact-1mb", "high-impact", "high-impact-aa",
                                                      "max-impact-1mb", "max-impact"};
     static const std::vector<Platform> list = {
-        {"indy", "Indy (IP24)", "Indy", Board::Indy, &CpuModel::indy, "r4400sc", kIndy, "xl24", true},
-        {"indigo2", "Indigo2, teal (IP22)", "Indigo2", Board::Indigo2, &CpuModel::indigo2, "r4400sc", kTeal, "xl24",
-         true},
-        {"indigo2-impact", "Indigo2 IMPACT, purple (IP22)", "Indigo2 IMPACT", Board::Indigo2, &CpuModel::impact,
-         "r4400sc-2mb", kImpact, "max-impact", false},
-        {"indigo2-r10000", "Indigo2 IMPACT 10000, purple (IP28)", "Indigo2 IMPACT 10000", Board::Indigo2R10000,
+        {"indy", "Indy (IP24)", "Indy", Family::IP22, Board::Indy, &CpuModel::indy, "r4400sc", kIndy, "xl24", true},
+        {"indigo2", "Indigo2, teal (IP22)", "Indigo2", Family::IP22, Board::Indigo2, &CpuModel::indigo2, "r4400sc", kTeal,
+         "xl24", true},
+        {"indigo2-impact", "Indigo2 IMPACT, purple (IP22)", "Indigo2 IMPACT", Family::IP22, Board::Indigo2,
+         &CpuModel::impact, "r4400sc-2mb", kImpact, "max-impact", false},
+        {"indigo2-r10000", "Indigo2 IMPACT 10000, purple (IP28)", "Indigo2 IMPACT 10000", Family::IP22, Board::Indigo2R10000,
          &CpuModel::impact10000, "r10000", kImpact, "max-impact", false},
-        {"onyx", "Onyx (IP19, IP25)", "Onyx", std::nullopt, &CpuModel::onyx, "r4400sc", {"re2", "re2-rm5"}, "re2", true, {1, 2, 4}},
+        {"onyx", "Onyx (IP19, IP25)", "Onyx", Family::IP19, {}, &CpuModel::onyx, "r4400sc", {"re2", "re2-rm5"}, "re2", true, {1, 2, 4}},
+        {"indigo", "Indigo (IP12)", "Indigo", Family::IP12, {}, &CpuModel::indigo, "r3000", {}, "", true},
     };
     return list;
 }
@@ -132,10 +134,10 @@ const Platform& platform_of(const Settings& s) {
 }
 
 std::vector<unsigned> Platform::ram_sizes() const {
-    if (!board) return {ip19::kRamSizes.begin(), ip19::kRamSizes.end()};
+    if (family == Family::IP19) return {ip19::kRamSizes.begin(), ip19::kRamSizes.end()};
     std::vector<unsigned> sizes;
-    for (unsigned mb = 16; mb <= 1024; mb += 16)
-        if (ip22::ram_size_fits(mb, *board)) sizes.push_back(mb);
+    for (unsigned mb = 8; mb <= 1024; mb += 8)
+        if (family == Family::IP12 ? ip12::ram_banks(mb)[0] != 0 : ip22::ram_size_fits(mb, board)) sizes.push_back(mb);
     return sizes;
 }
 
@@ -160,7 +162,17 @@ void make_consistent(Settings& s, bool changed) {
     }
     if (!platform.takes(s.graphics_board)) s.graphics_board = platform.usual_graphics;
     if (!has(platform.processors, s.processors)) s.processors = platform.processors.front();
-    s.graphics = true;
+    s.graphics = !platform.graphics.empty();
+}
+
+// How its memory is made up, for a message; empty where there is nothing to explain.
+static std::string memory_banks(const Platform& p) {
+    if (p.family == Family::IP19) return "";
+    std::string text = p.family == Family::IP12             ? "up to three banks of 8, 16 or 32 MiB"
+                       : p.board == ip22::Board::Indy       ? "one or two banks of 16, 32, 64 or 128 MiB"
+                       : p.board == ip22::Board::Indigo2    ? "up to three banks of 16, 32, 64 or 128 MiB"
+                                                            : "up to three banks of 64, 128 or 256 MiB";
+    return " (" + text + ", the largest first)";
 }
 
 bool check_hardware(const Settings& s, bool any_clock, std::string& error) {
@@ -203,9 +215,11 @@ bool check_hardware(const Settings& s, bool any_clock, std::string& error) {
     }
     const std::vector<unsigned> sizes = platform->ram_sizes();
     if (std::find(sizes.begin(), sizes.end(), s.ram_mb) == sizes.end()) {
-        const std::string banks = !platform->board ? "" : std::string(" (") + (ip22::full_house(*platform->board) ? "up to three" : "one or two") +
-            (*platform->board == ip22::Board::Indigo2R10000 ? " banks of 64, 128 or 256 MiB" : " banks of 16, 32, 64 or 128 MiB") + ", the largest first)";
-        error = std::string("the ") + name + " cannot hold " + std::to_string(s.ram_mb) + " MiB" + banks + "; it takes " + list(sizes, "");
+        error = std::string("the ") + name + " cannot hold " + std::to_string(s.ram_mb) + " MiB" + memory_banks(*platform) + "; it takes " + list(sizes, "");
+        return false;
+    }
+    if (s.graphics && platform->graphics.empty()) {
+        error = std::string("the ") + name + "'s graphics are not emulated yet: it runs with none";
         return false;
     }
     if (s.graphics && !platform->takes(s.graphics_board)) {
@@ -226,20 +240,25 @@ std::vector<std::string> configuration_notes(const Settings& s) {
     const Platform& platform = platform_of(s);
     const CpuModel* cpu = find_cpu_model(s.cpu);
     char text[160];
-    if (!platform.board) {
+    if (platform.family == Family::IP12) {
+        notes.push_back("So far only SGI's PROM runs, on the first serial port.");
+        return notes;
+    }
+    const bool indigo2 = platform.family == Family::IP22 && platform.board == ip22::Board::Indigo2;
+    if (platform.family == Family::IP19) {
         notes.push_back("IRIX 6.5 runs, up to 6.5.22, and IRIX 5.3 with SGI's patches for the Onyx. Sound needs the driver of the Audio/Serial Option.");
     } else if (platform.board == ip22::Board::Indigo2R10000) {
         notes.push_back("IRIX 6.5 runs, up to 6.5.22, the last release for this machine.");
-    } else if (platform.board == ip22::Board::Indigo2 && !platform.headless) {
+    } else if (indigo2 && !platform.headless) {
         notes.push_back("IRIX 6.5 runs. A disk installed on an Indy or a teal Indigo2 lacks the IMPACT driver.");
-    } else if (platform.board == ip22::Board::Indigo2) {
+    } else if (indigo2) {
         notes.push_back("IRIX 5.3 and 6.5 run (disks installed on an Indy boot unchanged).");
     } else {
         notes.push_back("IRIX 5.3 and 6.5 run.");
     }
     if (s.graphics && s.graphics_board == "solid-impact")
         notes.push_back("Solid IMPACT has no texture memory: IRIX draws textured OpenGL on the processor, slowly.");
-    if (platform.board == ip22::Board::Indigo2 && platform.headless) notes.push_back("The EISA slots are empty.");
+    if (indigo2 && platform.headless) notes.push_back("The EISA slots are empty.");
     if (cpu) {
         const auto& speeds = cpu->mhz(platform);
         if (std::find(speeds.begin(), speeds.end(), s.cpu_mhz) == speeds.end()) {
@@ -249,19 +268,19 @@ std::vector<std::string> configuration_notes(const Settings& s) {
     }
     if (!s.graphics)
         notes.push_back(std::string("Without a graphics board (SGI sold it so as the ") +
-                        (!platform.board ? "Challenge" : platform.board == ip22::Board::Indy ? "Challenge S" : "Challenge M") +
+                        (platform.family == Family::IP19 ? "Challenge" : platform.board == ip22::Board::Indy ? "Challenge S" : "Challenge M") +
                         ") the console is the first serial port.");
     return notes;
 }
 
 ip22::IndyConfig Settings::indy_config() const {
     ip22::IndyConfig c;
-    c.board = platform_of(*this).board.value_or(ip22::Board::Indy);
+    c.board = platform_of(*this).board;
     c.machine_name = std::string("SGI ") + platform_of(*this).name;
     c.ram_mb = ram_mb;
     c.cpu_hz = cpu_mhz * 1.0e6;
     if (const CpuModel* m = find_cpu_model(cpu)) {
-        c.cpu_core = m->core;
+        c.cpu_core = m->core.value_or(c.cpu_core);
         c.prid = m->prid;
         c.cpu_config = m->config;
         c.scache_bytes = m->scache_bytes;
@@ -302,6 +321,15 @@ ip19::Config Settings::onyx_config() const {
     c.cdrom_drive = true;
     c.cdroms = cdroms;
     if (mac) c.mac = *mac;
+    c.console = prom_console();
+    return c;
+}
+
+ip12::Config Settings::indigo_config() const {
+    ip12::Config c;
+    c.ram_mb = ram_mb;
+    c.cpu_hz = cpu_mhz * 1.0e6;
+    c.mac = mac;
     c.console = prom_console();
     return c;
 }
@@ -399,10 +427,10 @@ bool set_option(Settings& s, const std::string& key, const std::string& v, std::
     else if (key == "cpu") ok = find_cpu_model(v) && (s.cpu = v, true);
     else if (key == "cpu_mhz") ok = parse_number(v, n) && n >= 10 && n <= 1000 && (s.cpu_mhz = n, true);
     else if (key == "processors") ok = parse_number(v, n) && n >= 1 && n <= 4 && n == static_cast<unsigned>(n) && (s.processors = static_cast<unsigned>(n), true);
-    else if (key == "ram_mb") ok = parse_number(v, n) && n >= 16 && n <= 1024 && n == static_cast<unsigned>(n) &&
-                                  (ip22::ram_size_fits(static_cast<unsigned>(n), ip22::Board::Indigo2) ||
-                                   ip22::ram_size_fits(static_cast<unsigned>(n), ip22::Board::Indigo2R10000)) &&
-                                  (s.ram_mb = static_cast<unsigned>(n), true);  // checked against the board at power-on
+    else if (key == "ram_mb")  // a size some machine can have; checked against this one at power-on
+        ok = parse_number(v, n) && n >= 1 && n <= 1024 && n == static_cast<unsigned>(n) &&
+             std::any_of(platforms().begin(), platforms().end(), [n](const Platform& p) { return has(p.ram_sizes(), static_cast<unsigned>(n)); }) &&
+             (s.ram_mb = static_cast<unsigned>(n), true);
     else if (key == "graphics") {
         if (v == "none") s.graphics = false;
         else if (find_graphics_model(v))

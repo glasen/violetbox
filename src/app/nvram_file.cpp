@@ -17,11 +17,15 @@ constexpr std::size_t kLongest = 65536;  // of a file; the longest there are hav
 
 // What the contents are: the Indy's clock chip, with the PROM's settings in
 // it; the Indigo2's settings (a chip of their own), then its clock chip; the
-// Onyx's NVRAM.
-constexpr std::size_t kClockChip = 8192, kSettings = 256, kSettingsInClockChip = 0x40, kOnyx = 4096;
+// Onyx's NVRAM; the Indigo's settings, laid out unlike the later machines'.
+constexpr std::size_t kClockChip = 8192, kSettings = 256, kSettingsInClockChip = 0x40, kOnyx = 4096, kIndigo = 256;
 
 std::size_t size_for(const Platform& p) {
-    return !p.board ? kOnyx : ip22::full_house(*p.board) ? kSettings + kClockChip : kClockChip;
+    switch (p.family) {
+        case Family::IP12: return kIndigo;
+        case Family::IP19: return kOnyx;
+        default: return ip22::full_house(p.board) ? kSettings + kClockChip : kClockChip;
+    }
 }
 
 QByteArray checksum(const QByteArray& data) { return QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex(); }
@@ -58,9 +62,8 @@ bool read_nvram(const std::string& path, const Platform& machine, std::vector<u8
         return false;
     }
     if (data.isEmpty()) return true;
-    if (!from->board != !machine.board) {
-        error = "The NVRAM " + path + " is from " + (from->board ? "an Indy or Indigo2" : "an Onyx") +
-                ", whose settings this machine cannot use. Choose another or make a new one.";
+    if (from->family != machine.family) {
+        error = "The NVRAM " + path + " is from an " + from->name + ", whose settings this machine cannot use. Choose another or make a new one.";
         return false;
     }
     image.assign(data.begin(), data.end());

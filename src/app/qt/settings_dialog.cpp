@@ -105,7 +105,8 @@ QWidget* SettingsDialog::machine_page() {
     name_->setEnabled(!running_);
     form->addRow("Name", name_);
     machine_ = new QComboBox;
-    for (const auto& p : platforms()) machine_->addItem(p.label, QString(p.id));
+    for (const auto& p : platforms())
+        if (!p.graphics.empty()) machine_->addItem(p.label, QString(p.id));
     form->addRow("Machine", machine_);
     form->addRow("Processor", cpu_ = new QComboBox);
     form->addRow("Clock", clock_ = new QComboBox);

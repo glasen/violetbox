@@ -11,6 +11,7 @@
 
 #include "core/pacer.h"
 #include "core/types.h"
+#include "machine/ip12/indigo.h"
 #include "machine/ip19/ip19.h"
 #include "machine/ip22/indy.h"
 #include "net/slirp_backend.h"
@@ -26,11 +27,12 @@ struct Settings;
 struct CpuModel {
     const char* id;     // settings file / --cpu name
     const char* label;  // for menus
-    mips::Core core;
+    std::optional<mips::Core> core;  // empty: the R3000, which has a class of its own
     u32 prid;
     u32 config;
     u32 scache_bytes;
     std::vector<double> indy, indigo2, impact, impact10000, onyx;  // MHz; the first is the default
+    std::vector<double> indigo = {};
     const std::vector<double>& mhz(const Platform& p) const;
     std::vector<double> clocks(const Platform& p) const;  // the same, slowest first, for menus
     bool sold_at(const Platform& p, double clock) const;
@@ -55,12 +57,15 @@ bool is_impact(const std::string& graphics_board);
 // the teal one, and the later purple one with IMPACT graphics. The command
 // line can leave out the board of the Indy and the teal Indigo2, which SGI
 // sold so as the Challenge S and Challenge M servers; the windows do not
-// offer that. The Onyx without graphics was the Challenge.
+// offer that. The Onyx without graphics was the Challenge. The Indigo's
+// graphics are not emulated yet, so for now it runs by the command line alone.
+enum class Family { IP12, IP19, IP22 };  // what emulates it: the folders in machine/
 struct Platform {
     const char* id;
     const char* label;
     const char* name;
-    std::optional<ip22::Board> board;  // empty: the Onyx
+    Family family;
+    ip22::Board board;  // of the IP22 family; else without meaning
     std::vector<double> CpuModel::*clocks;
     const char* cpu;             // the usual module
     std::vector<const char*> graphics;  // GraphicsModel ids, for menus
@@ -79,7 +84,7 @@ struct Settings {
     std::string prom_dir;  // folder with SGI's PROMs; empty: the built-in PROM
     std::string nvram, disk;
     std::vector<std::string> cdroms;
-    std::string machine = "indy";  // indy | indigo2 | indigo2-impact | indigo2-r10000 | onyx
+    std::string machine = "indy";  // indigo | indy | indigo2 | indigo2-impact | indigo2-r10000 | onyx
     std::string cpu = "r4400sc";
     double cpu_mhz = 150.0;
     unsigned processors = 1;
@@ -123,6 +128,7 @@ struct Settings {
     char prom_console() const;  // 'g' or 'd'
     ip19::Board onyx_board() const;  // the processor board it needs
     ip19::Config onyx_config() const;  // but for its ROMs
+    ip12::Config indigo_config() const;
 };
 
 // What the window makes a new machine from: the best-equipped Indy (256 MiB, the 24-bit board, a 200 MHz CPU).

@@ -20,7 +20,8 @@ namespace {
 // list on the Higher Intellect Vintage Wiki; CRCs are of the images in the
 // right byte order. Indy PROMs before 5.3 write to the graphics board without
 // first checking that one is fitted, so they stop with a GIO bus timeout on a
-// machine without one.
+// machine without one. Of the Indigo's two, Rev D is the older (March 1992;
+// Rev C: July 1992).
 struct KnownProm {
     u32 crc;
     u32 size;
@@ -31,8 +32,8 @@ struct KnownProm {
     bool r4600, r5000, headless;
 };
 constexpr KnownProm kKnown[] = {
-    {0xBB2F32ABu, 262144, "ip12", "", "4.0.1 Rev C", 1, false, false, true},
-    {0xD35F105Cu, 262144, "ip12", "070-8088-002", "4.0.1 Rev D", 2, false, false, true},
+    {0xBB2F32ABu, 262144, "ip12", "", "4.0.1 Rev C", 2, false, false, true},
+    {0xD35F105Cu, 262144, "ip12", "070-8088-002", "4.0.1 Rev D", 1, false, false, true},
     {0xBFE2AA8Bu, 524288, "ip20", "070-8116-004", "4.0.5D Rev A", 1, false, false, true},
     {0x695355EFu, 524288, "ip20", "070-8116-005", "4.0.5G Rev B", 2, false, false, true},
     {0xAE5ECD08u, 524288, "ip22", "070-1367-002", "5.1 Rev B", 1, false, false, true},
@@ -170,9 +171,10 @@ std::vector<PromImage> scan_proms(const std::string& folder) {
 
 // The PROM system a machine needs.
 static const char* prom_system(const Settings& s) {
-    const auto board = platform_of(s).board;
-    if (!board) return s.onyx_board() == ip19::Board::IP25 ? "ip25" : "ip19";
-    switch (*board) {
+    const Platform& platform = platform_of(s);
+    if (platform.family == Family::IP12) return "ip12";
+    if (platform.family == Family::IP19) return s.onyx_board() == ip19::Board::IP25 ? "ip25" : "ip19";
+    switch (platform.board) {
         case ip22::Board::Indigo2: return "ip22";
         case ip22::Board::Indigo2R10000: return "ip28";
         default: return "ip24";
@@ -218,13 +220,18 @@ bool prom_fits(const PromImage& p, const Settings& s, std::string& why) {
 
 bool select_prom(const Settings& s, PromImage& out, std::string& error) {
     std::string why;
+    const Family family = platform_of(s).family;
     if (s.builtin_prom()) {
+        if (family == Family::IP12) {
+            error = "the built-in PROM cannot start the Indigo: choose a ROM folder with SGI's";
+            return false;
+        }
         out = {};
         out.system = prom_system(s), out.version = "built-in PROM";
         return true;
     }
     const std::string& folder = s.prom_dir;
-    if (!platform_of(s).board) {  // the Onyx has several ROMs; the IO4 board's makes the difference
+    if (family == Family::IP19) {  // the Onyx has several ROMs; the IO4 board's makes the difference
         try {
             const ip19::Roms roms = ip19::find_roms(folder, s.prom_version, s.graphics, s.onyx_board());
             out = {};
@@ -254,10 +261,11 @@ bool select_prom(const Settings& s, PromImage& out, std::string& error) {
     const std::string system = prom_system(s);
     error = std::string("no ") + system_name(system) + " boot PROM for this configuration in " + folder +
             ": put a dump there, such as " +
-            (system == "ip22"   ? "ip22prom.070-1367-012.bin"
+            (system == "ip12"   ? "ip12prom.070-8088-002.u56"
+             : system == "ip22" ? "ip22prom.070-1367-012.bin"
              : system == "ip28" ? "ip28prom.070-1477-002.bin"
                                 : "ip24prom.070-9101-011.bin") +
-            ", or name no ROM folder: then the built-in PROM starts it";
+            (family == Family::IP12 ? "" : ", or name no ROM folder: then the built-in PROM starts it");
     for (const std::string& u : unsuitable) error += "\n  (" + u + ")";
     return false;
 }

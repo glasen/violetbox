@@ -361,6 +361,23 @@ TEST(r3000_unaligned_words) {
 }
 
 // As a kernel measures its data cache: marks at every power of two, until one shows through at the start.
+// The data cache is written through, keeps what it has when the memory is
+// changed past it, and is emptied by storing bytes while it is isolated.
+TEST(r3000_data_cache_keeps_old_data) {
+    Rig t;
+    t.cpu.gpr[a0] = 0x80002000u, t.cpu.gpr[a1] = 0xA0002000u, t.cpu.gpr[t8] = R3000::kIsC;
+    t.cpu.gpr[t0] = 0x11223344u, t.cpu.gpr[t1] = 0x55667788u;
+    t.load({SW(t0, 0, a0), LW(t2, 0, a1), SW(t1, 0, a1), LW(t3, 0, a0), SB(t0, 1, a0), LW(t4, 0, a0), LW(t5, 0, a1),
+            MTC0(t8, 12), SB(zero, 0, a0), MTC0(zero, 12), LW(t6, 0, a0), LBU(t7, 2, a0)});
+    t.steps(12);
+    CHECK_EQ(t.cpu.gpr[t2], 0x11223344u);
+    CHECK_EQ(t.cpu.gpr[t3], 0x11223344u);
+    CHECK_EQ(t.cpu.gpr[t4], 0x11443344u);
+    CHECK_EQ(t.cpu.gpr[t5], 0x55447788u);
+    CHECK_EQ(t.cpu.gpr[t6], 0x55447788u);
+    CHECK_EQ(t.cpu.gpr[t7], 0x77u);
+}
+
 TEST(r3000_isolated_cache) {
     Rig t;
     t.w32(0x2000, 0x11111111);
@@ -433,13 +450,14 @@ TEST(r3000_bus_errors) {
     CHECK_EQ(t.cp0(R3000::kEpc), kCode + 2);
 }
 
-// Memory that the machine maps anew, as when a PROM measures it, is seen at once.
+// Memory that the machine maps anew, as when a PROM measures it, is seen at once
+// (past the data cache, which keeps what it has).
 TEST(r3000_changed_mappings) {
     Rig t;
     std::vector<u8> other(0x10000);
     store_be<u32>(other.data(), 2);
     t.w32(0x20000, 1);
-    t.cpu.gpr[a0] = 0x80020000u;
+    t.cpu.gpr[a0] = 0xA0020000u;
     t.load({LW(t0, 0, a0), LW(t1, 0, a0)});
     t.steps(1);
     t.bus.map_ram(0x20000, other.size(), other.data());

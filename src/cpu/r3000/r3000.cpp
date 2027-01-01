@@ -48,12 +48,8 @@ void R3000::reset() {
     asid_tag_ = 1;
     status_ = kBEV;
     tlb_.fill(TlbEntry{});
-    const auto clear = [](Cache& c, u32 bytes) {
-        c.data.assign(bytes / 4, 0);
-        c.tag.assign(bytes / 4, 0);
-    };
-    clear(icache_, opts_.icache_bytes);
-    clear(dcache_, opts_.dcache_bytes);
+    icache_.lines.assign(opts_.icache_bytes / 4, {});
+    dcache_.lines.assign(opts_.dcache_bytes / 4, {});
     flush_fast();
     // (The cycle counter is the machine's master clock and runs on.)
     in_delay_ = false;
@@ -129,11 +125,12 @@ void R3000::memory_fault(Fault fault, u32 vaddr, Access access) {
 // Addresses
 // ---------------------------------------------------------------------------
 
-R3000::Fault R3000::translate(u32 vaddr, Access access, bool user, u32& paddr) const {
+R3000::Fault R3000::translate(u32 vaddr, Access access, bool user, u32& paddr, bool& cached) const {
     if (vaddr >= 0x80000000u) {
         if (user) return Fault::Address;
         if (vaddr < 0xC0000000u) {  // KSEG0, KSEG1
             paddr = vaddr & 0x1FFFFFFFu;
+            cached = vaddr < 0xA0000000u;
             return Fault::None;
         }
     }
@@ -143,6 +140,7 @@ R3000::Fault R3000::translate(u32 vaddr, Access access, bool user, u32& paddr) c
         if (!(e.lo & kValid)) return Fault::Invalid;
         if (access == kStore && !(e.lo & kDirty)) return Fault::Modified;
         paddr = (e.lo & kPage) | (vaddr & ~kPage);
+        cached = !(e.lo & kUncached);
         return Fault::None;
     }
     return Fault::Refill;
@@ -156,12 +154,14 @@ VB_FORCEINLINE R3000::FastEntry* R3000::find(u32 vaddr, Access access) {
 
 VB_NOINLINE R3000::FastEntry* R3000::fill(u32 vaddr, Access access, FastEntry& e) {
     u32 paddr = 0;
-    if (const Fault fault = translate(vaddr, access, (status_ & kKUc) != 0, paddr); fault != Fault::None) {
+    bool cached = false;
+    if (const Fault fault = translate(vaddr, access, (status_ & kKUc) != 0, paddr, cached); fault != Fault::None) {
         memory_fault(fault, vaddr, access);
         return nullptr;
     }
     e.tag = (vaddr & kPage) | asid_tag_;
     e.page = paddr & kPage;
+    e.line = cached ? dcache_.tag(e.page) : 0;
     e.host = access == kStore ? bus_.host_write_ptr(e.page) : bus_.host_read_ptr(e.page);
     return &e;
 }
@@ -195,7 +195,8 @@ void R3000::tlb_probe() {
 
 bool R3000::debug_read32(u64 vaddr, u32& value) const {
     u32 paddr = 0;
-    if (translate(static_cast<u32>(vaddr) & ~3u, kLoad, (status_ & kKUc) != 0, paddr) != Fault::None) return false;
+    bool cached;
+    if (translate(static_cast<u32>(vaddr) & ~3u, kLoad, (status_ & kKUc) != 0, paddr, cached) != Fault::None) return false;
     const u8* const host = bus_.host_read_ptr(paddr);
     if (host) value = load_be<u32>(host);
     return host != nullptr;
@@ -207,19 +208,10 @@ bool R3000::debug_read32(u64 vaddr, u32& value) const {
 
 // Status.CM tells whether the last load from the isolated cache missed.
 u32 R3000::isolated_load(u32 paddr) {
-    const Cache& c = isolated_cache();
-    const u32 at = (paddr >> 2) & static_cast<u32>(c.data.size() - 1);
-    const bool hit = c.tag[at] == ((paddr & ~static_cast<u32>(c.data.size() * 4 - 1)) | 1);
-    status_ = hit ? (status_ & ~kCM) : (status_ | kCM);
-    return c.data[at];
-}
-
-// A word fills its line; less than a word makes the line invalid.
-void R3000::isolated_store(u32 paddr, u32 value, bool whole_word) {
     Cache& c = isolated_cache();
-    const u32 at = (paddr >> 2) & static_cast<u32>(c.data.size() - 1);
-    if (whole_word) c.data[at] = value;
-    c.tag[at] = whole_word ? ((paddr & ~static_cast<u32>(c.data.size() * 4 - 1)) | 1) : 0;
+    const Cache::Line& line = c.at(paddr);
+    status_ = line.tag == c.tag(paddr) ? (status_ & ~kCM) : (status_ | kCM);
+    return line.data;
 }
 
 template <typename T>
@@ -233,7 +225,13 @@ VB_FORCEINLINE bool R3000::load(u32 vaddr, T& out) {
         return true;
     }
     if (VB_LIKELY(e->host != nullptr)) {
-        out = load_be<T>(e->host + in_page);
+        if (!e->line) {
+            out = load_be<T>(e->host + in_page);
+            return true;
+        }
+        Cache::Line& line = dcache_.at(e->page | in_page);
+        if (line.tag != e->line) line = {e->line, load_be<u32>(e->host + (in_page & ~3u))};
+        out = static_cast<T>(line.data >> (8 * (4 - sizeof(T) - (vaddr & 3))));
         return true;
     }
     if (!bus_.read<T>(e->page | in_page, out)) return raise(Exc::DBE), false;
@@ -250,8 +248,22 @@ VB_FORCEINLINE bool R3000::store(u32 vaddr, T value) {
     const FastEntry* const e = find(vaddr, kStore);
     if (VB_UNLIKELY(!e)) return false;
     const u32 in_page = vaddr & 0xFFF;
-    if (VB_UNLIKELY(status_ & kIsC)) isolated_store(e->page | in_page, value, sizeof(T) == 4);
-    else if (VB_LIKELY(e->host != nullptr)) store_be<T>(e->host + in_page, value);
+    if (VB_UNLIKELY(status_ & kIsC)) {  // a word fills its line, less than a word makes it invalid
+        Cache& c = isolated_cache();
+        Cache::Line& line = c.at(e->page | in_page);
+        if (sizeof(T) == 4) line = {c.tag(e->page | in_page), value};
+        else line.tag = 0;
+        return true;
+    }
+    if (e->line) {
+        Cache::Line& line = dcache_.at(e->page | in_page);
+        if (sizeof(T) == 4) line = {e->line, value};
+        else if (line.tag == e->line) {
+            const unsigned shift = 8 * (4 - sizeof(T) - (vaddr & 3));
+            line.data = (line.data & ~(u32{static_cast<T>(~T{0})} << shift)) | u32{value} << shift;
+        }
+    }
+    if (VB_LIKELY(e->host != nullptr)) store_be<T>(e->host + in_page, value);
     else bus_.write<T>(e->page | in_page, value);  // (errors are the machine's to report)
     return true;
 }
@@ -260,14 +272,8 @@ VB_FORCEINLINE bool R3000::store(u32 vaddr, T value) {
 bool R3000::load_containing(u32 vaddr, u32& out) { return find(vaddr, kLoad) && load<u32>(vaddr & ~3u, out); }
 
 bool R3000::store_part(u32 vaddr, u32 value, unsigned bytes) {
-    const FastEntry* const e = find(vaddr, kStore);
-    if (!e) return false;
-    const u32 paddr = e->page | (vaddr & 0xFFF);
-    if (status_ & kIsC) {
-        isolated_store(paddr, 0, false);
-        return true;
-    }
-    for (unsigned i = 0; i < bytes; ++i) bus_.write<u8>(paddr + i, static_cast<u8>(value >> (24 - 8 * i)));
+    for (unsigned i = 0; i < bytes; ++i)
+        if (!store<u8>(vaddr + i, static_cast<u8>(value >> (24 - 8 * i)))) return false;
     return true;
 }
 

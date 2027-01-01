@@ -100,7 +100,7 @@ std::string help_text() {
            "                      (default indy). \"--help NAME\" shows what each can have.\n"
            "  --cpu MODEL[@MHZ]   processor, e.g. r4400sc@200 (default: the machine's usual one);\n"
            "                      onyx: with 2x or 4x in front, or that alone, so many of them\n"
-           "  --ram MB            memory (default 64; onyx: 128)\n"
+           "  --ram MB            memory (default 64; onyx: 128; indigo: up to 96)\n"
            "  --graphics BOARD    graphics board, or none. IMPACT and the Onyx's need a\n"
            "                      graphics card with Vulkan 1.2 in this computer\n"
            "  --roms DIR          start with SGI's PROM instead of the built-in one: a folder with\n"
@@ -162,11 +162,12 @@ std::string machine_help(const Platform& p, const Settings& given) {
     if (p.processors.size() > 1)
         out += "              " + joined(p.processors, [](unsigned n) { return n == 1 ? std::string("one") : std::to_string(n) + "x"; }) + " (default: one)\n";
     out += "  --ram       " + joined(p.ram_sizes(), [](unsigned mb) { return std::to_string(mb); }) + "\n";
-    out += "  --graphics  " + joined(p.graphics, [&](const char* g) {
-        return std::string(g) + (std::string(g) == p.usual_graphics ? " (default)" : "");
-    }) + (p.headless ? ", none" : "") + "\n";
+    std::vector<std::string> boards;
+    for (const char* g : p.graphics) boards.push_back(std::string(g) + (std::string(g) == p.usual_graphics ? " (default)" : ""));
+    if (p.headless) boards.push_back("none");
+    out += "  --graphics  " + joined(boards, [](const std::string& b) { return b; }) + "\n";
     Settings s = given;
-    s.machine = p.id, s.cpu = p.cpu, s.graphics = true, s.graphics_board = p.usual_graphics;
+    s.machine = p.id, s.cpu = p.cpu, s.graphics = !p.graphics.empty(), s.graphics_board = p.usual_graphics;
     PromImage rom;
     std::string error;
     out += "  ROM         " + (select_prom(s, rom, error) ? (rom.path.empty() ? rom.version : rom.path + " (" + rom.version + ")") : error) + "\n";
@@ -276,7 +277,7 @@ bool parse_options(const std::vector<std::string>& args, Options& o, std::string
             s.cpu = platform.cpu;
     if (!graphics_given) {
         if (!platform.takes(s.graphics_board)) s.graphics_board = platform.usual_graphics;
-        if (!platform.headless) s.graphics = true;
+        s.graphics = !platform.graphics.empty() && (s.graphics || !platform.headless);
     }
     if (const auto& n = platform.processors; !processors_given && std::find(n.begin(), n.end(), s.processors) == n.end()) s.processors = n.front();
     // Without a clock given here, the module runs at one it shipped with.

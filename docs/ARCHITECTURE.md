@@ -1,6 +1,6 @@
 # Violetbox architecture
 
-Violetbox emulates three families of SGI machines, closely enough that SGI's
+Violetbox emulates several families of SGI machines, closely enough that SGI's
 boot PROMs and IRIX run on them unchanged:
 
 | Machine | Board | Code |
@@ -8,6 +8,7 @@ boot PROMs and IRIX run on them unchanged:
 | Indy, Indigo², Indigo² IMPACT | IP22: MC memory controller, HPC3 and IOC2 for the devices | `src/machine/ip22/` |
 | Indigo² IMPACT 10000 | IP28: the same with an R10000 and its ECC memory board | `src/machine/ip22/` |
 | Onyx | Everest: IP19 (R4400) or IP25 (R10000) processor board, MC3 memory board, IO4 board | `src/machine/ip19/` |
+| Indigo with the R3000 (unfinished: no disk, network, graphics or sound yet) | IP12: PIC1 memory controller, HPC1 and INT2 for the devices | `src/machine/ip12/` |
 
 This document says how the parts fit together and why they are built as they
 are. The details are at the top of each header. How to use the program is in the
@@ -43,6 +44,7 @@ src/devices/       chips that several machines use: SCSI, disks, Ethernet, seria
 src/machine/       machine.h: what a front end sees of a machine (Machine) and its screen (Display)
 src/machine/ip22/  Indy and Indigo²: chipset, sound, graphics boards; shaders in gpu/
 src/machine/ip19/  Onyx: Everest boards, RealityEngine²; shaders in gpu/
+src/machine/ip12/  R3000 Indigo: chipset
 src/firmware/      the built-in PROM: ARCS calls, SGI disks and file systems, its screen
 src/net/           NAT and TAP networking, the installation server and the shared folder
 src/app/           command line, settings, PROM recognition, sound, terminal
@@ -106,9 +108,10 @@ One class, `R4000`, is all the 64-bit processors, told apart by `Core`:
 | R5000 | MIPS IV | as the R4600, larger caches |
 | R10000 | MIPS IV | 64 TLB entries, 44-bit virtual and 40-bit physical addresses |
 
-The 32-bit `R3000`, which no machine uses yet, is a class of its own: its exceptions, TLB
+The 32-bit `R3000`, the first Indigo's, is a class of its own: its exceptions, TLB
 and caches work differently, and at 33 MHz a plain interpreter should do. Its FPU reports
-errors by an interrupt. Both classes are a `Processor`, which is all that the front end
+errors by an interrupt. Unlike the caches below, its data cache holds data, since SGI's PROM
+tests that it keeps them when the memory changes. Both classes are a `Processor`, which is all that the front end
 sees. The rest of this section is about the `R4000`.
 
 What the interpreter does:

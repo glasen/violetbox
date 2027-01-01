@@ -9,6 +9,7 @@
 #include "app/nvram_file.h"
 #include "app/proms.h"
 #include "core/log.h"
+#include "machine/ip12/indigo.h"
 #include "machine/ip19/ip19.h"
 #include "machine/ip19/roms.h"
 #include "machine/ip22/indy.h"
@@ -63,7 +64,17 @@ bool Session::power_on(std::string& error) {
 
     try {
         std::unique_ptr<Machine> machine;
-        if (platform_of(s).board) {
+        const Family family = platform_of(s).family;
+        if (family == Family::IP12) {
+            auto indigo = std::make_unique<ip12::Indigo>(s.indigo_config());
+            if (!prom.path.empty()) {
+                std::vector<u8> image;
+                if (!read_prom(prom, image, error)) return false;
+                indigo->load_prom_image(image.data(), image.size());
+            }
+            if (!s.disk.empty() || !s.cdroms.empty()) VB_LOG(Warn, "session", "the Indigo has no disk and CD-ROM drive yet");
+            machine = std::move(indigo);
+        } else if (family == Family::IP22) {
             auto indy = std::make_unique<ip22::Indy>(s.indy_config());
             if (!prom.path.empty()) {
                 std::vector<u8> image;

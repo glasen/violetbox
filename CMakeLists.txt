@@ -66,6 +66,7 @@ add_library(vb_emu STATIC
   src/cpu/r4000/jit_x64.cpp
   src/cpu/r4000/jit_a64.cpp
   src/cpu/r4000/jit_plan.cpp
+  src/devices/dp8572.cpp
   src/devices/ds1386.cpp
   src/devices/eeprom93cxx.cpp
   src/devices/kbc8042.cpp
@@ -76,6 +77,10 @@ add_library(vb_emu STATIC
   src/devices/wd33c93.cpp
   src/devices/wd95a.cpp
   src/devices/z85230.cpp
+  src/machine/ip12/hpc1.cpp
+  src/machine/ip12/indigo.cpp
+  src/machine/ip12/int2.cpp
+  src/machine/ip12/pic1.cpp
   src/machine/ip19/audio_board.cpp
   src/machine/ip19/builtin_prom.cpp
   src/machine/ip19/enet.cpp
@@ -247,6 +252,7 @@ if(VB_BUILD_TESTS)
     tests/misc_tests.cpp
     tests/device_tests.cpp
     tests/fpu_cache_tests.cpp
+    tests/ip12_tests.cpp
     tests/ip19_tests.cpp
     tests/ip22_tests.cpp
     tests/impact_tests.cpp

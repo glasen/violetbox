@@ -7,9 +7,11 @@
 // page, there is no timer and nothing of 64 bits. At 33 MHz it needs neither
 // decoded blocks nor a recompiler.
 //
-// The caches are not modelled: memory is always coherent. Only while software
-// has isolated the data cache (Status.IsC), to measure or empty one, do loads
-// and stores go to an array that stands for it.
+// The data cache holds data: it is written through, and software has to empty
+// it where something else has changed the memory, as on the real chip (SGI's
+// PROM tests just that). A line is one word. Instructions always come from
+// memory; the instruction cache only answers while software has isolated it
+// (Status.IsC and SwC) to measure or empty it.
 //
 // Not modelled: load delay slots (a loaded value can be used at once, which
 // no correct program notices), the time of multiplications, divisions, cache
@@ -50,7 +52,7 @@ public:
     static constexpr u32 kBEV = 1u << 22;
     static constexpr u32 kCU0 = 1u << 28, kCU1 = 1u << 29;
     // EntryLo
-    static constexpr u32 kGlobal = 1u << 8, kValid = 1u << 9, kDirty = 1u << 10;
+    static constexpr u32 kGlobal = 1u << 8, kValid = 1u << 9, kDirty = 1u << 10, kUncached = 1u << 11;
 
     enum class Exc : u32 {
         Int = 0, Mod = 1, TLBL = 2, TLBS = 3, AdEL = 4, AdES = 5, IBE = 6, DBE = 7,
@@ -120,17 +122,22 @@ private:
     struct FastEntry {
         u32 tag = 0;         // virtual page | ASID | 1; 0: unused
         u32 page = 0;        // physical
+        u32 line = 0;        // the tag of its lines in the data cache; 0: not cached
         u8* host = nullptr;  // the page in host memory; null: a device, or ROM for a store
     };
     static constexpr unsigned kFastEntries = 1024;
     static unsigned fast_index(u32 vaddr) { return (vaddr >> 12) & (kFastEntries - 1); }
 
-    // Data cache, or with the caches swapped the instruction cache, while isolated
     struct Cache {
-        std::vector<u32> data, tag;  // a line is a word; the tag is its address' upper part | 1
+        struct Line {
+            u32 tag = 0, data = 0;  // the tag is the address' upper part | 1; 0: invalid
+        };
+        std::vector<Line> lines;
+        Line& at(u32 paddr) { return lines[(paddr >> 2) & (lines.size() - 1)]; }
+        u32 tag(u32 paddr) const { return (paddr & ~static_cast<u32>(lines.size() * 4 - 1)) | 1; }
     };
 
-    Fault translate(u32 vaddr, Access access, bool user, u32& paddr) const;
+    Fault translate(u32 vaddr, Access access, bool user, u32& paddr, bool& cached) const;
     FastEntry* find(u32 vaddr, Access access);  // null: an exception was raised
     FastEntry* fill(u32 vaddr, Access access, FastEntry& e);
     void flush_fast();
@@ -145,7 +152,6 @@ private:
     bool store_part(u32 vaddr, u32 value, unsigned bytes);  // SWL, SWR: the upper `bytes` of `value`
     Cache& isolated_cache() { return (status_ & kSwC) ? icache_ : dcache_; }
     u32 isolated_load(u32 paddr);
-    void isolated_store(u32 paddr, u32 value, bool whole_word);
 
     bool interrupt_pending() const { return (status_ & kIEc) && (cause_ & status_ & kIntMask); }
     void raise(Exc code, u32 vector = 0x80, unsigned coprocessor = 0);
