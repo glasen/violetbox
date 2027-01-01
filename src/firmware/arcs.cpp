@@ -928,6 +928,7 @@ u32 Arcs::run(std::vector<std::string> arguments) {
     if (!put(base, bytes.data(), bytes.size())) return kFault;
     for (std::size_t i = 0; i < pointers.size(); ++i) put_long(table + i * size, pointers[i]);
     cpu_.cp0_write(12, host_.status);
+    screen_.show_pointer(false);  // the mouse is the program's now
     start(entry, table - 64, arguments.size(), table, table + (arguments.size() + 1) * size, low, high, false);
     return kOk;
 }

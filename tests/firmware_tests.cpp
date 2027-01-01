@@ -293,6 +293,17 @@ ReadAt over(const Bytes& b) {
     };
 }
 
+// A program in ELF that lies at `base` and starts there.
+Bytes elf(u32 base, const std::vector<u32>& code) {
+    Bytes f(0x80 + code.size() * 4);
+    chars(f, 0, "\x7F" "ELF");
+    f[4] = 1, f[5] = 2;
+    be16(f, 16, 2), be16(f, 18, 8), be32(f, 24, base), be32(f, 28, 52), be16(f, 42, 32), be16(f, 44, 1);
+    be32(f, 52, 1), be32(f, 56, 0x80), be32(f, 60, base), be32(f, 68, static_cast<u32>(code.size() * 4)), be32(f, 72, 0x1000);
+    for (std::size_t i = 0; i < code.size(); ++i) be32(f, 0x80 + i * 4, code[i]);
+    return f;
+}
+
 // A disk with the loader "prog" in its volume header, EFS on partition 0 and XFS on 1.
 Bytes disk(const Bytes& program = loader()) {
     constexpr unsigned kEfsAt = 256, kXfsAt = 1024;
@@ -667,6 +678,20 @@ TEST(firmware_leaves_the_screen_to_the_system) {
     m.indy->reset();
     m.indy->run(1000000);
     CHECK(m.screen() != nullptr);
+}
+
+// The system starts by itself: until then the mouse works, and then the pointer is gone.
+TEST(firmware_takes_the_pointer_away_at_the_start) {
+    Bytes image = disk(elf(0x88300000, {as::BEQ(0, 0, -1), as::NOP}));
+    be32(image, 504, get32(image, 504) + get32(image, 72));
+    chars(image, 72, "sash");
+    be32(image, 504, get32(image, 504) - get32(image, 72));
+    TestIndy m(32, true, image);
+    int x = 0, y = 0;
+    m.indy->run(1000000);
+    CHECK(m.screen() && m.screen()->cursor_position(x, y));
+    m.indy->run(250000000);
+    CHECK(m.screen() && !m.screen()->cursor_position(x, y));
 }
 
 TEST(firmware_labels_a_new_disk) {
@@ -1146,16 +1171,7 @@ TEST(firmware_starts_an_indigo_r3000) {
     c.insert(c.end(), {as::ADDIU(as::a0, as::s1, 0x100), as::ADDIU(as::a1, 0, 14 * 28)});  // the table of settings
     old_call(58, 12);
     c.insert(c.end(), {as::JR(as::s0), as::NOP});
-    const auto program = [&](const std::vector<u32>& code) {
-        Bytes f(0x80 + code.size() * 4);
-        chars(f, 0, "\x7F" "ELF");
-        f[4] = 1, f[5] = 2;
-        be16(f, 16, 2), be16(f, 18, 8), be32(f, 24, kBase), be32(f, 28, 52), be16(f, 42, 32), be16(f, 44, 1);
-        be32(f, 52, 1), be32(f, 56, 0x80), be32(f, 60, kBase), be32(f, 68, static_cast<u32>(code.size() * 4)), be32(f, 72, 0x1000);
-        for (std::size_t i = 0; i < code.size(); ++i) be32(f, 0x80 + i * 4, code[i]);
-        return f;
-    };
-    const Bytes asks = program(c), restarts = program({as::LUI(as::t9, 0xBFC0), as::ORI(as::t9, as::t9, 3 * 8), as::JR(as::t9), as::NOP});
+    const Bytes asks = elf(kBase, c), restarts = elf(kBase, {as::LUI(as::t9, 0xBFC0), as::ORI(as::t9, as::t9, 3 * 8), as::JR(as::t9), as::NOP});
     Bytes b(1u << 20);
     be32(b, 0, 0x0BE5A941);
     chars(b, 72, "sash"), be32(b, 80, 10), be32(b, 84, static_cast<u32>(asks.size()));
