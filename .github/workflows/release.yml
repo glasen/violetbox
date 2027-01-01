@@ -115,7 +115,7 @@ jobs:
             apt-get update
             apt-get install -y --no-install-recommends xvfb xauth libgl1 libegl1 libopengl0 \
               libfontconfig1 libfreetype6 libharfbuzz0b libx11-6 libx11-xcb1 libxcb1 \
-              libwayland-client0 libfribidi0
+              libwayland-client0 libfribidi0 libgpg-error0
           fi
           chmod +x ${{ matrix.file }}
           ln -s ${{ matrix.file }} program
