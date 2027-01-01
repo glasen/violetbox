@@ -237,7 +237,7 @@ std::vector<std::string> configuration_notes(const Settings& s) {
     const CpuModel* cpu = find_cpu_model(s.cpu);
     char text[160];
     if (platform.family == Family::IP12) {
-        notes.push_back("Needs SGI's PROM in the ROM folder. There is no sound yet.");
+        notes.push_back("There is no sound yet.");
         return notes;
     }
     const bool indigo2 = platform.family == Family::IP22 && platform.board == ip22::Board::Indigo2;
@@ -331,6 +331,9 @@ ip12::Config Settings::indigo_config() const {
     c.graphics_gpu = true;
     c.disk_image = disk;
     c.cdroms = cdroms;
+    c.machine_name = std::string("SGI ") + platform_of(*this).name;
+    if (const CpuModel* m = find_cpu_model(cpu)) c.cpu_name = m->label;
+    if (const GraphicsModel* g = find_graphics_model(graphics_board)) c.graphics_name = g->label;
     return c;
 }
 

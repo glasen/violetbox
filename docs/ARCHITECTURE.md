@@ -93,6 +93,10 @@ call takes no machine time, and waiting for a key does not stop the machine's cl
 - **What a machine adds** is an `Arcs::Host`: names, places of the settings in the NVRAM,
   drives, console, restart. The Onyx also needs its tables of boards and processors
   (`src/machine/ip19/builtin_prom.cpp`), which IRIX takes from the PROM.
+- **The R3000 Indigo is older than ARCS.** Its programs call the PROM through a table at the
+  ROM's start, and its settings have other names. IRIX uses hardly any of it, as its loader has
+  drivers of its own: the Ethernet address, the table of settings, changing one, and restart.
+  Only those are there; a call that is missing is logged.
 
 Left out on purpose: hardware tests (nothing here can break), a PROM password (whoever has
 the disk image needs none), and other boot servers (`--netinstall` does the same with less).

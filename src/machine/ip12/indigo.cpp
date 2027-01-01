@@ -9,11 +9,12 @@
 #include <string_view>
 
 #include "core/log.h"
+#include "net/install_server.h"
 
 namespace vb::ip12 {
 
 namespace {
-constexpr u32 kProm = 0x1FC00000, kPromSize = 256u << 10;
+constexpr u32 kProm = 0x1FC00000, kPromSize = 512u << 10;  // (SGI's fill half)
 constexpr u32 kGraphics = 0x1F000000;
 constexpr u64 kGraphicsSize = 0x400000;
 constexpr u32 kBoardRevision = 0x1FBD0000;
@@ -114,6 +115,62 @@ void Indigo::load_prom_image(const u8* data, std::size_t size) {
     std::memcpy(prom_.get(), data, std::min<std::size_t>(size, kPromSize));
 }
 
+void Indigo::use_builtin_prom(const std::string& install_folder) {
+    using Setting = firmware::Arcs::Setting;
+    firmware::Arcs::Host h;
+    h.before_arcs = true;
+    h.status = mips::R3000::kBEV;
+    h.rom_base = kProm;
+    h.ram_bytes = h.ram_end = config_.ram_mb << 20;
+    h.stack_top = 4u << 20;  // where SGI's has it: IRIX's loaders lie above and below
+    h.cpu_hz = config_.cpu_hz;
+    h.system = "SGI-IP12", h.machine = config_.machine_name;
+    h.cpu = config_.cpu_name, h.board = gfx_ ? config_.graphics_name : "No graphics";
+    if (gfx_) h.graphics = "GR2-Elan";
+    h.settings = {
+        {"netaddr", 2, 16}, {"dbaud", 18, 5}, {"rbaud", 23, 5}, {"bootfile", 52, 50}, {"bootmode", 0, 1}, {"console", kConsole, 1},
+        {"diskless", 50, 1}, {"keybd", 47, 1}, {"screencolor", 29, 6}, {"pagecolor", 35, 6}, {"logocolor", 41, 6}, {"nogfxkbd", 51, 1},
+        {"passwd_key", 102, 17}, {"volume", 119, 3}, {"eaddr", kEthernetAddress, 6, Setting::Form::EthernetAddress},
+    };
+    if (disk_) h.drives.push_back({1, false, disk_.get()});
+    if (cdrom()) h.drives.push_back({4, true, cdrom()});
+    h.read_nvram = [this](unsigned at) { return setting(at); };
+    h.write_nvram = [this](unsigned at, u8 v) { set_setting(at, v); };
+    h.finish_nvram = [this] { set_setting(kChecksum, settings_checksum()); };
+    h.put = [this](u8 c) {
+        if (serial_out_) serial_out_(1, c);
+    };
+    h.get = [this] { return take_serial(1); };
+    h.waiting = [this] { return serial_waiting(); };
+    if (gfx_) h.board_version = [this] { return gfx_->display_version(); };
+    h.key = [this] { return prom_input_.next(); };
+    h.power_on = [this] {
+        // The memory banks lie one after the other.
+        std::array<u32, 4> halves;
+        halves.fill(0x3F);  // none
+        const auto banks = ram_banks(config_.ram_mb);
+        for (u32 i = 0, at = 0; i < kBanks && banks[i]; at += banks[i++] / 4) halves[i] = (banks[i] / 4 - 1) << 8 | at;
+        pic1_.write(Pic1::kMemConfig0, 4, halves[0] << 16 | halves[1]);
+        pic1_.write(Pic1::kMemConfig1, 4, halves[2] << 16 | halves[3]);
+        pic1_.write(Pic1::kCpuControl, 4, 0x8D2F);
+        prom_input_.clear();
+        firmware::set_up_port(hpc1_.input_serial(), kKeyboardChannel, 600, true);
+        firmware::set_up_port(hpc1_.input_serial(), kMouseChannel, 4800, true);
+    };
+    if (!install_folder.empty()) {
+        const auto server = std::make_shared<net::InstallServer>(install_folder, nullptr);
+        h.network_file = [server](const std::string& path) { return server->resolve(path); };
+        h.distributions = [server] { return server->distributions(); };
+    }
+    h.restart = [this] { reset_pending_ = true; };
+    h.power_off = [this] { powered_off_ = true; };
+    firmware_ = std::make_unique<firmware::Arcs>(cpu_, bus_, std::span<u8>(prom_.get(), kPromSize), std::move(h));
+    firmware_->reset();
+    bus_.set_rom_write_handler([this](u64 paddr) {
+        if (firmware_->rom_written(static_cast<u32>(paddr) - kProm)) cpu_.request_stop();
+    });
+}
+
 u8 Indigo::setting(unsigned at) const {
     const u16 word = hpc1_.eeprom().words()[at / 2];
     return static_cast<u8>(at & 1 ? word : word >> 8);
@@ -185,6 +242,7 @@ void Indigo::reset() {
     cpu_.clear_stop();
     serial_timer_.cancel();  // run() starts it again while input is queued
     reset_pending_ = false;
+    if (firmware_) firmware_->reset();
 }
 
 bool Indigo::to_input_port(unsigned channel, u8 byte) {
@@ -203,7 +261,7 @@ u64 Indigo::run(u64 cycles) {
     const u64 start = cpu_.cycles();
     const u64 end = cycles > ~u64{0} - start ? ~u64{0} : start + cycles;
     cpu_.clear_stop();
-    while (cpu_.cycles() < end) {
+    while (cpu_.cycles() < end && !powered_off_) {
         if (reset_pending_) {
             VB_LOG(Info, "indigo", "system reset");
             reset();
@@ -212,6 +270,11 @@ u64 Indigo::run(u64 cycles) {
         hpc1_.ethernet().poll_network();
         cpu_.run_until(end, scheduler_.next_event_ptr());
         scheduler_.run_due(cpu_.cycles());
+        if (firmware_ && firmware_->pending()) {
+            firmware_->service();
+            if (!powered_off_) cpu_.clear_stop();
+            continue;
+        }
         if (cpu_.stop_requested() && !reset_pending_) break;
     }
     return cpu_.cycles() - start;

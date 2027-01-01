@@ -222,10 +222,6 @@ bool select_prom(const Settings& s, PromImage& out, std::string& error) {
     std::string why;
     const Family family = platform_of(s).family;
     if (s.builtin_prom()) {
-        if (family == Family::IP12) {
-            error = "the built-in PROM cannot start the Indigo: choose a ROM folder with SGI's";
-            return false;
-        }
         out = {};
         out.system = prom_system(s), out.version = "built-in PROM";
         return true;

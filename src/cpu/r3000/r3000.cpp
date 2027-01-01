@@ -485,7 +485,8 @@ u64 R3000::cp0_read(unsigned reg) const {
     }
 }
 
-void R3000::cp0_write(unsigned reg, u32 value) {
+void R3000::cp0_write(unsigned reg, u64 wide) {
+    const u32 value = static_cast<u32>(wide);
     switch (reg) {
         case kIndex: index_ = (index_ & kProbeFailed) | (value & kIndexMask); return;
         case kEntryLo: entrylo_ = value & kEntryLoMask; return;

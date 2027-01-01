@@ -1,8 +1,8 @@
 # Violetbox
 
-Violetbox emulates the Silicon Graphics workstations **Indy**, **Indigo²** and
-**Onyx** on Linux, with their graphics boards. It runs IRIX 5.3 and 6.5 unmodified:
-the desktop, sound, networking, and OpenGL and IRIS GL programs. A boot PROM is
+Violetbox emulates the Silicon Graphics workstations **Indigo**, **Indy**, **Indigo²**
+and **Onyx** on Linux, with their graphics boards. It runs IRIX 5.3 and 6.5 unmodified,
+and 4.0.5 on the Indigo: the desktop, sound, networking, and OpenGL and IRIS GL programs. A boot PROM is
 built in; SGI's original PROMs work too.
 
 <p align="center">
@@ -70,6 +70,7 @@ PROM, so no dump of SGI's is needed.
 
 | Machine | Processors | Graphics boards | IRIX |
 |---|---|---|---|
+| Indigo | R3000 | Elan | 4.0.5F, 5.3; no sound yet |
 | Indy | R4000, R4400, R4600, R5000 | Newport XL (8 and 24 bits), XZ | 5.3, 6.5 |
 | Indigo² (teal) | R4000, R4400, R4600 | Newport XL, XZ, Elan, Extreme | 5.3, 6.5 |
 | Indigo² IMPACT (purple) | R4400 | Solid, High and Maximum IMPACT | 5.3 (SGI's IMPACT edition), 6.5 |
@@ -79,11 +80,12 @@ PROM, so no dump of SGI's is needed.
 IRIX 5.3 and 6.5.22 were installed from scratch with every board in this table.
 On each of them the desktop comes up, and test programs that draw through the X
 server, OpenGL and IRIS GL and read the pixels back give the right picture, but
-for a few faults of IRIX's own. Viewperf's scenes match pictures drawn by
+for a few faults of IRIX's own. (The Indigo is the exception: there its desktop and
+some of SGI's demos were looked at, no more.) Viewperf's scenes match pictures drawn by
 a PC.
 
-**Which IRIX?** Take 6.5.22, the last release for all these machines, unless you
-need 5.3 for old software. With 5.3, Solid IMPACT has textures only after SGI's
+**Which IRIX?** Take 6.5.22, the last release for all these machines but the
+Indigo, unless you need 5.3 for old software. With 5.3, Solid IMPACT has textures only after SGI's
 patch 1332.
 
 - **Drawing on the PC's graphics card:** the 3D of XZ, Elan, Extreme, the IMPACT
@@ -102,7 +104,8 @@ patch 1332.
 
 | Part | Model |
 |---|---|
-| Processors | R4000, R4400, R4600 (MIPS III), R5000 (MIPS IV), R10000 (MIPS IV), with FPU, TLB and caches |
+| Processors | R3000A (MIPS I), R4000, R4400, R4600 (MIPS III), R5000 (MIPS IV), R10000 (MIPS IV), with FPU, TLB and caches |
+| Indigo board | PIC1 memory controller, HPC1, INT2, DP8572 clock, 93CS56 settings memory, serial keyboard and mouse |
 | Indy, Indigo² boards | MC memory controller, HPC3, IOC2 (Indy) or INT2 with EXTIO (Indigo²), 8254 timers, EISA bus without cards (Indigo²), ECC memory (IP28) |
 | Newport XL | REX3, VC2, XMAP9, CMAP, RAMDAC |
 | XZ, Elan, Extreme | the commands of the HQ2 and GE7s (not their microcode), RE3, VC1, XMAP5, Bt457 |
@@ -166,7 +169,8 @@ name it with `--roms` or in the machine's settings. Violetbox recognises each du
 (by its checksum, or else the version string inside it) and starts each machine
 with the newest one that suits it: an Indy (IP24) PROM for the Indy, 5.3 Rev B10
 (070-9101-011) or later with an R5000, 5.0 Rev B6 (070-9101-007) or later
-with an R4600, an IP22 PROM for the Indigo² (5.3 for IMPACT). An Indy without a
+with an R4600, an IP22 PROM for the Indigo² (5.3 for IMPACT), an IP12 PROM for the
+Indigo. An Indy without a
 graphics board needs a 5.3 PROM: earlier ones set up the graphics board without
 first checking that one is fitted, and stop with a bus error. If there is none
 that fits, it says which it needs. Dumps read with each pair of
@@ -194,6 +198,7 @@ The machines and what each can be fitted with:
 
 | Machine | Processors (MHz) | Graphics |
 |---|---|---|
+| Indigo | R3000A 33 | Elan |
 | Indy | R4000PC 100, R4000SC 100, R4400SC 100/150/175/200, R4600PC 100/133, R4600SC 133, R5000PC 150, R5000SC 150/180 | XL 8-bit, XL 24-bit, XZ |
 | Indigo² (teal) | R4000SC 100, R4400SC with 1 MB of secondary cache 150/175/200, with 2 MB 200/250, R4600SC 133 | XL 24-bit, XZ, the later XZ (Elan), Extreme |
 | Indigo² IMPACT (purple) | R4400SC with 1 MB of secondary cache 175, with 2 MB 200/250 | Solid, High or Maximum IMPACT |
@@ -216,12 +221,12 @@ what that machine can be fitted with and which PROM it starts with):
 
 | Option | Meaning |
 |---|---|
-| `--machine indy\|indigo2\|indigo2-impact\|indigo2-r10000\|onyx` | the machine (default Indy): `indigo2` is the teal Indigo² (IP22), `indigo2-impact` the purple Indigo² IMPACT with an R4400 (IP22), `indigo2-r10000` the Indigo² IMPACT 10000 (IP28), `onyx` the Onyx (IP19 or IP25; see *The Onyx*). Combinations of machine, processor, clock, graphics and memory that SGI never sold are refused with the choices that would fit: see the table above |
+| `--machine indy\|indigo2\|indigo2-impact\|indigo2-r10000\|onyx\|indigo` | the machine (default Indy): `indigo2` is the teal Indigo² (IP22), `indigo2-impact` the purple Indigo² IMPACT with an R4400 (IP22), `indigo2-r10000` the Indigo² IMPACT 10000 (IP28), `onyx` the Onyx (IP19 or IP25; see *The Onyx*), `indigo` the Indigo with the R3000 (IP12). Combinations of machine, processor, clock, graphics and memory that SGI never sold are refused with the choices that would fit: see the table above |
 | `--cpu MODEL[@MHZ]` | processor module, and the clock it runs at, e.g. `r4400sc@175` (default: the machine's usual module and clock). For the Onyx also how many: `2x`, `4x`, `4xr4400sc@150` |
-| `--ram MB` | memory size: 16, 32, 48, 64, 80, 96, 128, 144, 160, 192 or 256 (one or two banks of 16, 32, 64 or 128; default 64); on the Indigo² up to three banks (384); on the IP28 up to three banks of 64, 128, 256 or 512 (512 in two at most; 1024 in all); the Onyx has 128 (default), 256, 512 or 1024 |
+| `--ram MB` | memory size: 16, 32, 48, 64, 80, 96, 128, 144, 160, 192 or 256 (one or two banks of 16, 32, 64 or 128; default 64); on the Indigo² up to three banks (384); on the IP28 up to three banks of 64, 128, 256 or 512 (512 in two at most; 1024 in all); the Onyx has 128 (default), 256, 512 or 1024; the Indigo 8 to 96 in up to three banks of 8, 16 or 32 |
 | `--graphics xl8\|xl24\|xz\|elan\|extreme\|solid-impact\|high-impact\|high-impact-aa\|max-impact\|none` | the machine's own board is the default: the 24-bit Newport in the Indy and the teal Indigo², Maximum IMPACT with 4 MB of texture memory in the two IMPACT models. `high-impact-1mb` and `max-impact-1mb` have 1 MB of texture memory. The Onyx has `re2`, with RM4 raster boards and their 4 MB of texture memory, or `re2-rm5` with 16 MB. The Indy and the teal Indigo² also run with no board (the console is then on the first serial port). The 3D graphics of the IMPACT boards and the RealityEngine² are drawn on this computer's graphics card; without one that has Vulkan 1.2 these machines do not start |
 | `--roms DIR` | start with SGI's PROM, not the built-in one: a folder with ROM files, from which the one the machine needs is chosen |
-| `--nvram FILE` | NVRAM (the DS1386, and on the Indigo² the serial EEPROM), loaded at start and saved whenever the guest changes it. A text file like the settings', with the machine's type, a checksum and the contents in base64. An Indy takes an Indigo²'s and the other way round, an Onyx only an Onyx's |
+| `--nvram FILE` | NVRAM (the DS1386, and on the Indigo² the serial EEPROM), loaded at start and saved whenever the guest changes it. A text file like the settings', with the machine's type, a checksum and the contents in base64. An Indy takes an Indigo²'s and the other way round, an Onyx only an Onyx's, an Indigo only an Indigo's |
 | `--console graphics\|serial` | write the PROM's console setting to the NVRAM at power-on: the screen and keyboard, or serial port 1 (default: the screen, if there is a graphics board) |
 | `--disk FILE` / `--cdrom FILE` | SCSI disk (ID 1) / CD-ROM (ID 4) image; repeat `--cdrom` for a set of discs |
 | `--net user\|tap:NAME\|none` | Ethernet through user-mode NAT (default), a TAP interface, or none |
@@ -378,8 +383,13 @@ ISO 9660, so a raw dump of the disc is used as it is. To install:
    disk with `fx`. If there is more than one IRIX to install, on the CD and in the
    folder of [`--netinstall`](#installing-irix-over-the-network), it asks which.
 
+IRIX 4.0.5 on the Indigo expects a partition of its own for `/usr` and offers to make a
+file system on `/dev/dsk/dks0d1s6`. The disk labelled by the PROM has none: answer `no`,
+and everything goes on the first one. IRIX 4 cannot switch the machine off: shut it
+down, then close the window.
+
 With SGI's PROM label the disk yourself: from its Command Monitor run `fx` from the CD,
-`boot -f dksc(0,4,8)sashARCS dksc(0,4,7)stand/fx.ARCS --x`, then in it
+`boot -f dksc(0,4,8)sashARCS dksc(0,4,7)stand/fx.ARCS --x` (Indigo: `sashIP12` and `fx.IP12`), then in it
 `repartition/rootdrive` and `label/sync`. Then choose *Install System Software*
 and install from the CD-ROM as on a real Indy.
 

@@ -26,6 +26,7 @@
 #include "devices/serial_keyboard.h"
 #include "devices/z85230.h"
 #include "firmware/arcs.h"
+#include "firmware/serial_input.h"
 #include "machine/ip19/audio_board.h"
 #include "machine/ip19/enet.h"
 #include "machine/ip19/roms.h"
@@ -274,7 +275,6 @@ private:
     void use_builtin_prom();
     void leave_as_prom();  // at a reset: the machine as its PROMs leave it
     void write_tables();
-    std::optional<std::pair<u8, bool>> prom_input();
     void fix_large_window_code();
     void skip_cache_fills();
 
@@ -343,8 +343,7 @@ private:
     std::time_t started_ = std::time(nullptr);
     u64 nvram_changes_ = 0;
     std::unique_ptr<firmware::Arcs> firmware_;  // the built-in PROM, else null
-    std::deque<std::pair<u8, bool>> prom_input_;  // for it, see prom_input()
-    std::vector<u8> prom_mouse_;
+    firmware::SerialInput prom_input_{duarts_[kKeyboardDuart], kKeyboardChannel, kMouseChannel};
     std::atomic<bool> reset_pending_{false};
     bool powered_off_ = false;
 };

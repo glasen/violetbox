@@ -12,6 +12,7 @@
 #include "firmware/volume.h"
 #include "firmware/screen.h"
 #include "firmware/shape.h"
+#include "machine/ip12/indigo.h"
 #include "machine/ip19/ip19.h"
 #include "machine/ip22/indy.h"
 #include "mips_asm.h"
@@ -1131,4 +1132,81 @@ TEST(firmware_keeps_the_onyx_settings) {
     CHECK(m.until("netaddr=10.0.2.77"));
     m.type("printenv eaddr\r");
     CHECK(m.until("eaddr=08:00:69:06:19:01"));
+}
+
+// The calls of machines older than ARCS, as IRIX's loader and kernel make them.
+TEST(firmware_starts_an_indigo_r3000) {
+    constexpr u32 kBase = 0x80300000, kResults = 0x100000;
+    std::vector<u32> c{as::ADDU(as::s0, as::ra, 0), as::LUI(as::s1, 0xA010), as::LW(as::t0, 0, as::a1), as::NOP, as::SW(as::a0, 0, as::s1), as::SW(as::t0, 4, as::s1)};
+    const auto old_call = [&c](unsigned number, s32 result_at) {
+        c.insert(c.end(), {as::LUI(as::t9, 0xBFC0), as::ORI(as::t9, as::t9, number * 8), JALR(as::t9), as::NOP, as::SW(as::v0, result_at, as::s1)});
+    };
+    c.push_back(as::ADDIU(as::a0, as::s1, 0x10));  // the Ethernet address
+    old_call(53, 8);
+    c.insert(c.end(), {as::ADDIU(as::a0, as::s1, 0x100), as::ADDIU(as::a1, 0, 14 * 28)});  // the table of settings
+    old_call(58, 12);
+    c.insert(c.end(), {as::JR(as::s0), as::NOP});
+    const auto program = [&](const std::vector<u32>& code) {
+        Bytes f(0x80 + code.size() * 4);
+        chars(f, 0, "\x7F" "ELF");
+        f[4] = 1, f[5] = 2;
+        be16(f, 16, 2), be16(f, 18, 8), be32(f, 24, kBase), be32(f, 28, 52), be16(f, 42, 32), be16(f, 44, 1);
+        be32(f, 52, 1), be32(f, 56, 0x80), be32(f, 60, kBase), be32(f, 68, static_cast<u32>(code.size() * 4)), be32(f, 72, 0x1000);
+        for (std::size_t i = 0; i < code.size(); ++i) be32(f, 0x80 + i * 4, code[i]);
+        return f;
+    };
+    const Bytes asks = program(c), restarts = program({as::LUI(as::t9, 0xBFC0), as::ORI(as::t9, as::t9, 3 * 8), as::JR(as::t9), as::NOP});
+    Bytes b(1u << 20);
+    be32(b, 0, 0x0BE5A941);
+    chars(b, 72, "sash"), be32(b, 80, 10), be32(b, 84, static_cast<u32>(asks.size()));
+    chars(b, 88, "again"), be32(b, 96, 20), be32(b, 100, static_cast<u32>(restarts.size()));
+    be32(b, 312 + 8 * 12, 256), be32(b, 312 + 10 * 12, static_cast<u32>(b.size() / kBlock)), be32(b, 320 + 10 * 12, 6);
+    u32 sum = 0;
+    for (unsigned i = 0; i < kBlock; i += 4) sum += get32(b, i);
+    be32(b, 504, 0u - sum);
+    copy(b, 10 * kBlock, asks), copy(b, 20 * kBlock, restarts);
+
+    const std::string path = (std::filesystem::temp_directory_path() / ("vb_indigo_test" + std::to_string(std::random_device{}()) + ".img")).string();
+    std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(b.data()), static_cast<std::streamsize>(b.size()));
+    {
+        ip12::Config config;
+        config.ram_mb = 8, config.graphics = false, config.disk_image = path, config.cpu_name = "R3000A";
+        ip12::Indigo m(config);
+        std::string out;
+        m.set_serial_output([&out](unsigned, u8 byte) { out.push_back(static_cast<char>(byte)); });
+        m.use_builtin_prom();
+        m.reset();
+        const auto until = [&](const std::string& text) {
+            for (unsigned i = 0; i < 500; ++i) {
+                m.run(330000);
+                if (const auto at = out.find(text); at != std::string::npos) return out.erase(0, at + text.size()), true;
+            }
+            std::fprintf(stderr, "  \"%s\" did not come, but \"%s\"\n", text.c_str(), out.c_str());
+            return false;
+        };
+        const auto type = [&m](const std::string& s) {
+            for (char ch : s) m.serial_input(1, static_cast<u8>(ch));
+        };
+        // It starts by itself, returns, and the monitor comes.
+        CHECK(until("R3000A, 33 MHz") && until(">> "));
+        const u8* const r = m.bus().host_read_ptr(kResults);
+        const auto word = [&r](unsigned at) { return u32{r[at]} << 24 | u32{r[at + 1]} << 16 | u32{r[at + 2]} << 8 | r[at + 3]; };
+        CHECK_EQ(word(0), 2u);
+        CHECK(std::string(reinterpret_cast<const char*>(m.bus().host_read_ptr(word(4) & 0x1FFFFFFF))) == std::string("dksc(0,1,8)sash"));
+        CHECK(std::memcmp(r + 0x10, "\x08\x00\x69\x0C\x5E\x01\x00", 7) == 0);
+        CHECK(std::strcmp(reinterpret_cast<const char*>(r + 0x100), "netaddr") == 0 && word(0x114) == 2 && word(0x118) == 16);
+        // Settings last over a restart by a program; then it starts by itself again.
+        type("setenv netaddr 10.0.2.77\rhinv\r");
+        CHECK(until("R3000A") && until("32 KB") && until("8 MB") && until(">> "));
+        type("boot again\r");
+        CHECK(until("built-in PROM") && until("monitor."));
+        type("printenv netaddr\r");
+        CHECK(until("netaddr=10.0.2.77"));
+        type("install\r");
+        CHECK(until("There is no CD"));
+        type("off\r");
+        m.run(10000000);
+        CHECK(m.powered_off());
+    }
+    std::filesystem::remove(path);
 }

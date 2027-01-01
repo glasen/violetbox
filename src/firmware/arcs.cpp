@@ -30,12 +30,15 @@ enum Call : unsigned {
     kSetEnvironment, kGetFileInformation, kSetFileInformation, kFlushAllCaches, kArcsCalls,
     kIoctl = kArcsCalls, kGetNvramTable, kLoadAbs, kInvokeAbs, kExecuteAbs, kRegisterFs, kUnregisterFs, kSignal, kGetTextport,
     kSgiVersion, kCpuId, kBusInfo, kCpuFrequency, kLastCall,
-    kPowerOn = kLastCall, kReturned, kException, kGates,
+    kPowerOn = kLastCall, kReturned, kException,
+    kOldCalls, kGates = kOldCalls + 64,
 };
+// Of the calls before ARCS, those IRIX makes.
+enum OldCall : unsigned { kOldRestart = 2, kOldReinit, kOldReboot, kOldAutoboot, kOldSetEnvironment = 34, kOldEthernetAddress = 53, kOldNvramTable = 58 };
 
 // The ROM's layout
-constexpr u32 kEntries = 8, kGatesAt = 0x1000, kGateSize = 16, kWaitingLoop = 0x1800;
-constexpr u32 kArcsTable = 0x2000, kSgiTable = 0x2200, kSystemId = 0x2300, kTime = 0x2320;
+constexpr u32 kEntries = 8, kGatesAt = 0x1000, kGateSize = 16, kWaitingLoop = 0x1800, kCopyAddress = 0x1900;
+constexpr u32 kArcsTable = 0x2000, kSgiTable = 0x2200, kSystemId = 0x2300, kEthernetAddress = 0x2310, kTime = 0x2320;
 constexpr u32 kComponents = 0x3000, kComponentSize = 64, kIdentifiers = 0x4000;  // (36 or 56 bytes of each are used)
 constexpr u32 kMemoryList = 0x5000;
 constexpr u32 kText = 0x10000, kTextEnd = 0x60000;
@@ -44,6 +47,7 @@ constexpr u32 kDoorbell = 0x7F000;
 constexpr u32 kParameterBlock = 0x1000;
 constexpr u32 kRestartBlock = 0x1100, kSaveArea = 512;  // in the same page; programs note the state of the boot in it
 constexpr u32 kArcsCopy = 0x1800, kSgiCopy = 0x1C00;    // so are copies of the tables of calls
+constexpr u32 kOldRestartBlock = 0x400;  // before ARCS
 constexpr u32 kPage = 4096, kStack = 0x10000;
 constexpr u32 kSector = 512;
 constexpr const char* kServer = "10.0.2.2";
@@ -97,7 +101,7 @@ const char* explain(u32 error) {
 
 }  // namespace
 
-Arcs::Arcs(mips::R4000& cpu, Bus& bus, std::span<u8> rom, Host host) : cpu_(cpu), bus_(bus), rom_(rom), host_(std::move(host)) {
+Arcs::Arcs(mips::Processor& cpu, Bus& bus, std::span<u8> rom, Host host) : cpu_(cpu), bus_(bus), rom_(rom), host_(std::move(host)) {
     write_tables();
 }
 
@@ -127,14 +131,14 @@ void Arcs::service() {
     switch (task_) {
         case Task::None: return;
         case Task::Call: {
-            const u64 back = cpu_.gpr[31];
+            const u64 back = cpu_.general_register(31);
             task_ = Task::None;  // a call may start another task instead of returning
-            const u64 pc = cpu_.pc;
+            const u64 pc = cpu_.program_counter();
             if (!call(number_)) {
                 task_ = Task::Call;
                 return;
             }
-            if (task_ == Task::None && cpu_.pc == pc) cpu_.set_pc(back);
+            if (task_ == Task::None && cpu_.program_counter() == pc) cpu_.set_pc(back);
             return;
         }
         case Task::Autoboot:
@@ -252,7 +256,20 @@ void Arcs::write_tables() {
         0,           // nop
     };
     for (u32 n = 0; n < std::size(kWait); ++n) rom32(kWaitingLoop + n * 4, kWait[n]);
-    for (u32 vector : {0x200u, 0x280u, 0x300u, 0x380u}) gate(vector, kException);
+    if (host_.before_arcs) {
+        // The kernel wants the Ethernet address in memory that only the processor can find: so that
+        // call is done there. Calls 32 and 48 lie where exceptions go.
+        std::vector<u32> copy{0x3C080000u | static_cast<u32>(rom_address(kEthernetAddress)) >> 16};  // lui t0, ...
+        for (u32 i = 0; i < 6; ++i) copy.insert(copy.end(), {0x91090000u | (kEthernetAddress + i), 0, 0xA0890000u | i});  // lbu t1, ...(t0); nop; sb t1, i(a0)
+        copy.insert(copy.end(), {0x03E00008u, 0});  // jr ra; nop
+        for (u32 n = 0; n < copy.size(); ++n) rom32(kCopyAddress + n * 4, copy[n]);
+        for (u32 n = 1; n < kGates - kOldCalls; ++n) {
+            const u32 at = n * 8, number = n == 32 || n == 48 ? u32{kException} : kOldCalls + n;
+            rom32(at, 0x10000000u | (((n == kOldEthernetAddress ? kCopyAddress : kGatesAt + number * kGateSize) - at - 4) / 4 & 0xFFFF));
+        }
+    } else {
+        for (u32 vector : {0x200u, 0x280u, 0x300u, 0x380u}) gate(vector, kException);
+    }
     const auto at = [this](unsigned n) { return rom_address(kGatesAt + n * kGateSize); };
     for (unsigned n = 0; n < kGates; ++n) gate(kGatesAt + n * kGateSize, n);
     for (unsigned n = 0; n < kArcsCalls; ++n) rom_long(kArcsTable + n * long_size(), n == kReserved1 || n == kReserved2 ? 0 : at(n));
@@ -299,15 +316,18 @@ void Arcs::write_components() {
     };
     const u32 config = static_cast<u32>(cpu_.cp0_read(16));
     const u32 implementation = static_cast<u32>(cpu_.cp0_read(15)) >> 8 & 0xFF;
-    const bool r4000 = cpu_.core() == mips::Core::R4000, r10000 = cpu_.core() == mips::Core::R10000;
-    const std::string name = r10000 ? "R10000" : implementation == 0x20 ? "R4600" : implementation == 0x23 ? "R5000"
+    const auto* const newer = dynamic_cast<const mips::R4000*>(&cpu_);  // else an R3000
+    const bool r4000 = newer && newer->core() == mips::Core::R4000, r10000 = newer && newer->core() == mips::Core::R10000;
+    const std::string name = !newer ? "R3000A" : r10000 ? "R10000" : implementation == 0x20 ? "R4600" : implementation == 0x23 ? "R5000"
                              : (cpu_.cp0_read(15) & 0xF0) >= 0x40 ? "R4400" : "R4000";
     const u32 ways = r4000 ? 1 : 2;
     const u32 root = add(0, kSystemClass, kArc, 0, 0, host_.system);
     for (u32 n = 0; n < host_.processors; ++n) {
         const u32 cpu = add(root, kProcessorClass, kCpu, 0, n, "MIPS-" + name);
         add(cpu, kProcessorClass, kFpu, 0, n, "MIPS-" + name + "FPC");
-        if (r10000) {
+        if (!newer) {
+            for (Type t : {kPrimaryICache, kPrimaryDCache}) add(cpu, kCacheClass, t, 0, cache(1, 4, 32u << 10), "");
+        } else if (r10000) {
             add(cpu, kCacheClass, kPrimaryICache, 0, cache(2, 64, 0x1000u << (config >> 29 & 7)), "");
             add(cpu, kCacheClass, kPrimaryDCache, 0, cache(2, 32, 0x1000u << (config >> 26 & 7)), "");
             add(cpu, kCacheClass, kSecondaryCache, 0, cache(2, config & 0x2000 ? 128 : 64, host_.scache_bytes), "");
@@ -439,6 +459,8 @@ void Arcs::load_environment() {
     text_end_ = kText;
     for (const Setting& s : host_.settings) {
         const std::string name = s.name;
+        if (host_.before_arcs && s.form == Setting::Form::EthernetAddress)
+            for (u32 i = 0; i < 6; ++i) rom_[kEthernetAddress + i] = host_.read_nvram(s.offset + i);
         if (name == "passwd_key" || name == "netpasswd_key" || name == "rbaud") continue;
         define(name, saved(s));
     }
@@ -446,13 +468,14 @@ void Arcs::load_environment() {
     const std::string* const console = environment("console");
     graphical_ = host_.board_version && (!console || (*console)[0] != 'd');
     define("console", graphical_ ? "g" : "d");
+    define("cpufreq", format("%u", static_cast<unsigned>(host_.cpu_hz / 1e6 + 0.5)));
+    define_needed();
+    define("gfx", graphical_ ? "alive" : "");  // else IRIX writes to the serial port
+    if (host_.before_arcs) return;
     define("ConsoleOut", graphical_ ? "video()" : "serial(0)");
     define("ConsoleIn", graphical_ ? "keyboard()" : "serial(0)");
     // Programs would draw their own dialogs with the original PROM's data; so they write text.
     if (graphical_) define("nogui", "y");
-    define("gfx", graphical_ ? "alive" : "");  // else IRIX writes to the serial port
-    define("cpufreq", format("%u", static_cast<unsigned>(host_.cpu_hz / 1e6 + 0.5)));
-    define_needed();
     if (const std::string* e = environment("eaddr"); e && e->size() == 17)
         for (unsigned i = 0; i < 8; ++i) rom_[kSystemId + 8 + i] = static_cast<u8>((*e)[6 + i + i / 2]);
 }
@@ -468,10 +491,20 @@ void Arcs::define_needed() {
     const auto standard = [this](const char* name, const std::string& value) {
         if (!environment(name)) define(name, value);
     };
+    if (host_.before_arcs) {
+        define("path", format("dksc(0,%u,8)", id));
+        standard("bootfile", format("dksc(0,%u,8)sash", id));
+        return;
+    }
     standard("SystemPartition", format("scsi(0)disk(%u)rdisk(0)partition(8)", id));
     standard("OSLoadPartition", format("scsi(0)disk(%u)rdisk(0)partition(0)", id));
     standard("OSLoader", "sash");
     standard("OSLoadFilename", "/unix");
+}
+
+bool Arcs::starts_by_itself() const {
+    const std::string* const s = environment(host_.before_arcs ? "bootmode" : "AutoLoad");
+    return s && (*s)[0] == (host_.before_arcs ? 'c' : 'Y');
 }
 
 u32 Arcs::set_environment(const std::string& name, const std::string& value) {
@@ -851,12 +884,12 @@ u32 Arcs::load(const std::string& path, u64 top, u64& entry, u64& low, u64& high
 void Arcs::start(u64 entry, u64 stack, u64 argc, u64 argv, u64 envp, u64 low, u64 high, bool called) {
     const auto native = [this](u64 v) { return host_.wide ? v : extended(static_cast<u32>(v)); };
     Running r;
-    r.registers = cpu_.gpr;
+    for (unsigned n = 0; n < 32; ++n) r.registers[n] = cpu_.general_register(n);
     r.low = low, r.high = high, r.called = called;
     running_.push_back(r);
-    cpu_.gpr[4] = native(argc), cpu_.gpr[5] = native(argv), cpu_.gpr[6] = native(envp), cpu_.gpr[7] = 0;
-    cpu_.gpr[29] = native(stack & ~u64{15});
-    cpu_.gpr[31] = rom_address(kGatesAt + kReturned * kGateSize);
+    cpu_.set_general_register(4, native(argc)), cpu_.set_general_register(5, native(argv)), cpu_.set_general_register(6, native(envp)), cpu_.set_general_register(7, 0);
+    cpu_.set_general_register(29, native(stack & ~u64{15}));
+    cpu_.set_general_register(31, rom_address(kGatesAt + kReturned * kGateSize));
     task_ = Task::None;
     cpu_.set_pc(native(entry));
 }
@@ -864,15 +897,15 @@ void Arcs::start(u64 entry, u64 stack, u64 argc, u64 argv, u64 envp, u64 low, u6
 u32 Arcs::run(std::vector<std::string> arguments) {
     u64 entry = 0, low = 0, high = 0;
     if (const u32 error = load(arguments.at(0), 0, entry, low, high)) return error;
-    define("kernname", arguments[0]);
     // The standard settings are arguments too: by them sash knows that an installation is finished.
-    for (const char* name : {"ConsoleIn", "ConsoleOut", "SystemPartition", "OSLoader", "OSLoadPartition", "OSLoadFilename", "OSLoadOptions"}) {
+    if (!host_.before_arcs) define("kernname", arguments[0]);
+    if (!host_.before_arcs) for (const char* name : {"ConsoleIn", "ConsoleOut", "SystemPartition", "OSLoader", "OSLoadPartition", "OSLoadFilename", "OSLoadOptions"}) {
         const std::string start = std::string(name) + "=";
         const std::string* const value = environment(name);
         if (value && std::none_of(arguments.begin(), arguments.end(), [&](const auto& a) { return a.starts_with(start); })) arguments.push_back(start + *value);
     }
-    // The arguments and the settings lie at the top of memory, below them the stack.
-    const u64 top = ram_address(host_.ram_end);
+    // The arguments and the settings lie at the top, below them the stack.
+    const u64 top = ram_address(host_.stack_top ? host_.stack_top : host_.ram_end);
     std::vector<std::string> settings;
     for (const auto& [n, v] : environment_) settings.push_back(n + "=" + v);
     std::vector<u64> pointers;
@@ -904,17 +937,76 @@ void Arcs::program_returned() {
         enter_monitor();
         return;
     }
-    cpu_.gpr = running_.back().registers;
+    for (unsigned n = 1; n < 32; ++n) cpu_.set_general_register(n, running_.back().registers[n]);
     running_.pop_back();
-    cpu_.gpr[2] = kOk;
-    cpu_.set_pc(cpu_.gpr[31]);
+    cpu_.set_general_register(2, kOk);
+    cpu_.set_pc(cpu_.general_register(31));
 }
 
 // ---- The calls ------------------------------------------------------------
 
+// What programs find in memory: the calls, and room for the PROM to note how the last start went.
+void Arcs::write_parameter_block() {
+    if (host_.before_arcs) {
+        // A signature, and from where to where the PROM uses the memory.
+        const u64 at = 0xFFFFFFFFA0000000u + kOldRestartBlock;
+        put32(at, 0xFEEDFACE), put32(at + 16, 0xA0000000u | (host_.stack_top - (512u << 10))), put32(at + 20, 0xA0000000u | host_.stack_top);
+        return;
+    }
+    // The system parameter block
+    const u64 block = 0xFFFFFFFFA0000000u + kParameterBlock;
+    const u32 size = long_size();
+    std::array<u8, 0x1000> empty{};
+    put(block, empty.data(), empty.size());
+    // Both blocks start with a signature, their length and the version (1.10).
+    const auto begin = [&](u64 at, u32 signature, u32 length) {
+        put_long(at, signature), put_long(at + size, length), put32(at + 2 * size, 1 << 16 | 10);
+    };
+    const auto longs = [&](u64 at, std::initializer_list<u64> values) {
+        for (u64 v : values) put_long(at, v), at += size;
+    };
+    const u64 restart = 0xFFFFFFFFA0000000u + kRestartBlock;
+    begin(block, 0x53435241, 16 * size);
+    longs(block + 3 * size, {restart, 0, 0, 0, kArcsCalls * size, rom_address(kArcsTable), (kLastCall - kArcsCalls) * size, rom_address(kSgiTable)});
+    // The Onyx's kernels tell by the first two entries here how long the PROM's addresses are.
+    put(0xFFFFFFFFA0000000u + kArcsCopy, &rom_[kArcsTable], kArcsCalls * size);
+    put(0xFFFFFFFFA0000000u + kSgiCopy, &rom_[kSgiTable], (kLastCall - kArcsCalls) * size);
+    const u32 length = 10 * size + kSaveArea;
+    begin(restart, 0x42545352, length);
+    longs(restart + 8 * size, {0u - (0x42545352 + length + (1 << 16 | 10) + kSaveArea), kSaveArea});
+}
+
+u32 Arcs::nvram_table(u64 buffer, u32 size) {
+    // Of each setting its name, value, offset and length.
+    const u32 entry = host_.before_arcs ? 28 : 40 + long_size(), name = host_.before_arcs ? 16 : 32;
+    std::vector<u8> table((host_.settings.size() + 1) * entry);
+    for (std::size_t i = 0; i < host_.settings.size(); ++i) {
+        u8* const e = &table[i * entry];
+        std::strncpy(reinterpret_cast<char*>(e), host_.settings[i].name, name - 1);
+        put_be32(e + entry - 8, host_.settings[i].offset), put_be32(e + entry - 4, host_.settings[i].length);
+    }
+    size = std::min(size, static_cast<u32>(table.size()));
+    put(buffer, table.data(), size);
+    return static_cast<u32>(table.size()) - size;
+}
+
+// The calls of machines older than ARCS.
+u64 Arcs::old_call(unsigned number) {
+    const u64 first = cpu_.general_register(4), second = cpu_.general_register(5);
+    switch (number) {
+        case kOldRestart: case kOldReinit: case kOldReboot: case kOldAutoboot:
+            stay_ = false;
+            host_.restart();
+            return 0;
+        case kOldSetEnvironment: return set_environment(text(first), second ? text(second) : "") ? ~u64{0} : 0;
+        case kOldNvramTable: return nvram_table(first, static_cast<u32>(second));
+        default: VB_LOG(Warn, "arcs", "the program wants call %u, which is not there", number); return ~u64{0};
+    }
+}
+
 bool Arcs::call(unsigned number) {
-    const auto a = [this](unsigned i) { return static_cast<u32>(cpu_.gpr[4 + i]); };  // a number
-    const auto pointer = [this](unsigned i) { return cpu_.gpr[4 + i]; };
+    const auto a = [this](unsigned i) { return static_cast<u32>(cpu_.general_register(4 + i)); };  // a number
+    const auto pointer = [this](unsigned i) { return cpu_.general_register(4 + i); };
     const auto component = [this](u64 address) {  // its index
         const u32 at = rom_offset(address) - kComponents;
         return address && at % kComponentSize == 0 && at / kComponentSize < components_.size() ? at / kComponentSize : 0;
@@ -924,31 +1016,10 @@ bool Arcs::call(unsigned number) {
     switch (number) {
         case kPowerOn: {
             if (host_.power_on) host_.power_on();
-            cpu_.cp0_write(16, (cpu_.cp0_read(16) & ~u64{7}) | host_.cache_mode);
-            // The system parameter block
-            const u64 block = 0xFFFFFFFFA0000000u + kParameterBlock;
-            const u32 size = long_size();
-            std::array<u8, 0x1000> empty{};
-            put(block, empty.data(), empty.size());
-            // Both blocks start with a signature, their length and the version (1.10).
-            const auto begin = [&](u64 at, u32 signature, u32 length) {
-                put_long(at, signature), put_long(at + size, length), put32(at + 2 * size, 1 << 16 | 10);
-            };
-            const auto longs = [&](u64 at, std::initializer_list<u64> values) {
-                for (u64 v : values) put_long(at, v), at += size;
-            };
-            const u64 restart = 0xFFFFFFFFA0000000u + kRestartBlock;
-            begin(block, 0x53435241, 16 * size);
-            longs(block + 3 * size, {restart, 0, 0, 0, kArcsCalls * size, rom_address(kArcsTable), (kLastCall - kArcsCalls) * size, rom_address(kSgiTable)});
-            // The Onyx's kernels tell by the first two entries here how long the PROM's addresses are.
-            put(0xFFFFFFFFA0000000u + kArcsCopy, &rom_[kArcsTable], kArcsCalls * size);
-            put(0xFFFFFFFFA0000000u + kSgiCopy, &rom_[kSgiTable], (kLastCall - kArcsCalls) * size);
-            const u32 length = 10 * size + kSaveArea;
-            begin(restart, 0x42545352, length);
-            longs(restart + 8 * size, {0u - (0x42545352 + length + (1 << 16 | 10) + kSaveArea), kSaveArea});
+            if (!host_.before_arcs) cpu_.cp0_write(16, (cpu_.cp0_read(16) & ~u64{7}) | host_.cache_mode);
+            write_parameter_block();
             if (!graphical_) say("\nVioletbox built-in PROM\n" + host_.machine + ": " + configuration() + "\n");
-            const std::string* const automatic = environment("AutoLoad");
-            if (std::exchange(stay_, false) || !automatic || (*automatic)[0] != 'Y') {
+            if (std::exchange(stay_, false) || !starts_by_itself()) {
                 wait_for_user();
             } else {
                 if (graphical_) {
@@ -980,10 +1051,10 @@ bool Arcs::call(unsigned number) {
             u64 envp = pointer(4);
             u8 b[4];  // the fifth argument is on the stack of 32-bit programs
             if (!host_.wide) {
-                if (!get(cpu_.gpr[29] + 16, b, sizeof b)) return cpu_.gpr[2] = kFault, true;
+                if (!get(cpu_.general_register(29) + 16, b, sizeof b)) return cpu_.set_general_register(2, kFault), true;
                 envp = be32(b);
             }
-            start(pointer(0), pointer(1) ? pointer(1) : cpu_.gpr[29] - 64, a(2), pointer(3), envp, 0, 0, true);
+            start(pointer(0), pointer(1) ? pointer(1) : cpu_.general_register(29) - 64, a(2), pointer(3), envp, 0, 0, true);
             return true;
         }
         case kExecute: case kExecuteAbs: {
@@ -992,7 +1063,7 @@ bool Arcs::call(unsigned number) {
             result = load(path, 0, entry, low, high);
             if (result) break;
             define("kernname", path);
-            start(entry, cpu_.gpr[29] - 64, a(1), pointer(2), pointer(3), low, high, true);
+            start(entry, cpu_.general_register(29) - 64, a(1), pointer(2), pointer(3), low, high, true);
             return true;
         }
         case kHalt: case kRestart: case kInteractive:
@@ -1092,30 +1163,17 @@ bool Arcs::call(unsigned number) {
         case kFlushAllCaches: break;  // nothing stays in them
 
         case kIoctl: result = control(a(0), a(1), pointer(2)); break;
-        case kGetNvramTable: {
-            // Of each setting its name (32 bytes), value, offset and length; returns how much did not fit.
-            const u32 entry = 40 + long_size();
-            std::vector<u8> table((host_.settings.size() + 1) * entry);
-            for (std::size_t i = 0; i < host_.settings.size(); ++i) {
-                u8* const e = &table[i * entry];
-                std::strncpy(reinterpret_cast<char*>(e), host_.settings[i].name, 31);
-                put_be32(e + entry - 8, host_.settings[i].offset), put_be32(e + entry - 4, host_.settings[i].length);
-            }
-            const std::size_t size = std::min<std::size_t>(table.size(), a(1));
-            put(pointer(0), table.data(), size);
-            result = table.size() - size;
-            break;
-        }
+        case kGetNvramTable: result = nvram_table(pointer(0), a(1)); break;
         // File systems are read here, so the drivers that programs bring along are not needed.
         case kRegisterFs: case kUnregisterFs: break;
         case kSignal: case kGetTextport: case kCpuId: case kBusInfo: result = 0; break;
         case kSgiVersion: result = 3; break;
         case kCpuFrequency: result = static_cast<u32>(host_.cpu_hz / 1e6 + 0.5); break;
-        default: result = kInvalid; break;
+        default: result = number >= kOldCalls ? old_call(number - kOldCalls) : u64{kInvalid}; break;
     }
     VB_LOG(Debug, "arcs", "call %u (%llx %llx %llx %llx) = %llx", number, static_cast<unsigned long long>(pointer(0)), static_cast<unsigned long long>(pointer(1)),
            static_cast<unsigned long long>(pointer(2)), static_cast<unsigned long long>(pointer(3)), static_cast<unsigned long long>(result));
-    cpu_.gpr[2] = host_.wide ? result : extended(static_cast<u32>(result));
+    cpu_.set_general_register(2, host_.wide ? result : extended(static_cast<u32>(result)));
     return true;
 }
 
@@ -1288,9 +1346,10 @@ void Arcs::choose(std::size_t item) {
 }
 
 void Arcs::autoboot() {
-    const std::string path = *environment("SystemPartition") + *environment("OSLoader");
+    const std::string path = start_program();
     std::vector<std::string> arguments{path};
-    if (!environment("OSLoadOptions")) arguments.push_back("OSLoadOptions=auto");
+    if (host_.before_arcs) arguments.push_back("-a");
+    else if (!environment("OSLoadOptions")) arguments.push_back("OSLoadOptions=auto");
     if (const u32 error = run(arguments)) {
         const std::string problem = error == kNoFileSystem ? "There is no system on the disk yet." : "Cannot start " + path + ": " + explain(error);
         if (graphical_) return notice_ = problem, enter_menu();
@@ -1306,11 +1365,12 @@ std::vector<Arcs::Source> Arcs::sources() const {
         if (open_file(loader, false, o) == kOk) all.push_back({name, tools, loader});
     };
     for (const Drive& d : host_.drives)
-        if (const std::string cd = format("scsi(0)cdrom(%u)rdisk(0)partition(8)", d.id); d.cdrom) add("CD-ROM", cd, cd + installer());
+        if (const std::string cd = format(host_.before_arcs ? "dksc(0,%u,8)" : "scsi(0)cdrom(%u)rdisk(0)partition(8)", d.id); d.cdrom)
+            add("CD-ROM", cd, cd + installer(false));
     if (host_.distributions)
         for (const std::string& path : host_.distributions()) {
-            const std::string archive = std::string("network(0)bootp()") + kServer + ":" + path + "/sa";
-            add(path.empty() ? "Network" : path, archive, archive + "(" + installer() + ")");
+            const std::string archive = std::string(host_.before_arcs ? "bootp()" : "network(0)bootp()") + kServer + ":" + path + "/sa";
+            add(path.empty() ? "Network" : path, archive, archive + "(" + installer(true) + ")");
         }
     return all;
 }
@@ -1318,7 +1378,7 @@ std::vector<Arcs::Source> Arcs::sources() const {
 // IRIX's own loader does it: it copies the installer to the disk's swap partition and starts it.
 std::string Arcs::install(const Source& source) {
     Device target;
-    if (find_device(*environment("SystemPartition"), target) || target.kind != Device::Kind::Disk || !target.drive->disk->host_writable())
+    if (find_device(start_partition(), target) || target.kind != Device::Kind::Disk || !target.drive->disk->host_writable())
         return "There is no disk to install on.";
     ScsiDisk& disk = *target.drive->disk;
     VolumeHeader header;
@@ -1331,7 +1391,7 @@ std::string Arcs::install(const Source& source) {
         if (!disk.host_write(0, first.data(), first.size())) return "The disk cannot be written to.";
     }
     define("tapedevice", source.tools);
-    if (const u32 error = run({source.loader, "OSLoadOptions=mini"})) return "The installation tools do not start: " + std::string(explain(error)) + ".";
+    if (const u32 error = run({source.loader, host_.before_arcs ? "-m" : "OSLoadOptions=mini"})) return "The installation tools do not start: " + std::string(explain(error)) + ".";
     return {};
 }
 
@@ -1408,8 +1468,8 @@ void Arcs::command(const std::string& line) {
             file = words[0];
             words.erase(words.begin());
         }
-        if (file.empty()) file = *environment("SystemPartition") + *environment("OSLoader");
-        else if (file.find('(') == std::string::npos) file = *environment(file[0] == '/' ? "OSLoadPartition" : "SystemPartition") + file;
+        if (file.empty()) file = start_program();
+        else if (file.find('(') == std::string::npos) file = (file[0] == '/' && !host_.before_arcs ? *environment("OSLoadPartition") : start_partition()) + file;
         words.insert(words.begin(), file);
         if (const u32 error = run(words)) say("Cannot start " + file + ": " + explain(error) + "\n");
     } else if (name == "exit" && graphical_) {

@@ -50,6 +50,7 @@ add_library(vb_emu STATIC
   src/core/command_queue.cpp
   src/core/worker_pool.cpp
   src/firmware/arcs.cpp
+  src/firmware/serial_input.cpp
   src/firmware/font.cpp
   src/firmware/letters.cpp
   src/firmware/shape.cpp

@@ -14,6 +14,8 @@
 #include "core/scheduler.h"
 #include "cpu/r3000/r3000.h"
 #include "devices/serial_keyboard.h"
+#include "firmware/arcs.h"
+#include "firmware/serial_input.h"
 #include "machine/ip12/hpc1.h"
 #include "machine/ip12/int2.h"
 #include "machine/ip12/pic1.h"
@@ -34,6 +36,7 @@ struct Config {
     bool cdrom_drive = true;
     bool graphics = true;       // the Elan board
     bool graphics_gpu = false;  // draw on the host's graphics card
+    std::string machine_name, cpu_name, graphics_name;  // as people know them: the built-in PROM shows them
     char console = 'd';      // the PROM's console setting: 'g' (graphics) or 'd' (the first serial port)
 };
 
@@ -43,15 +46,21 @@ public:
 
     // A raw big-endian PROM image, 256 KiB at most.
     void load_prom_image(const u8* data, std::size_t size);
+    // Instead: the built-in one (see firmware/arcs.h). `install_folder`: what the network's server offers; may be empty.
+    void use_builtin_prom(const std::string& install_folder = {});
 
     void reset() override;
     bool load_elf(const std::string& path, std::string& error) override;
     u64 run(u64 cycles) override;
-    bool powered_off() const override { return false; }  // only its switch can do that
+    bool powered_off() const override { return powered_off_; }  // (IRIX cannot: only the built-in PROM's menu)
     bool timing_cpu() const override { return cpu_.cycles() < timing_cpu_until_; }
     mips::R3000& cpu() override { return cpu_; }
     double cycles_per_second() const override { return config_.cpu_hz; }
-    Display* graphics() override { return gfx_.get(); }
+    // The board's picture, or the built-in PROM's before a system has started the board.
+    Display* graphics() override {
+        Display* const prom = firmware_ && gfx_ ? firmware_->picture() : nullptr;
+        return prom ? prom : gfx_.get();
+    }
     void mouse_motion(int right, int up, unsigned buttons, int) override { keyboard_.mouse_motion(right, up, buttons); }
     SerialKeyboard& keyboard() { return keyboard_; }
     void set_audio(ip22::Hpc3::AudioSink, ip22::Hpc3::AudioSource) override {}
@@ -110,7 +119,9 @@ private:
     SerialKeyboard keyboard_;
     std::unique_ptr<ScsiDisk> disk_;
     Timer serial_timer_;
-    bool reset_pending_ = false;
+    std::unique_ptr<firmware::Arcs> firmware_;  // the built-in PROM, if that is used
+    firmware::SerialInput prom_input_{hpc1_.input_serial(), 0, 1};  // for it
+    bool reset_pending_ = false, powered_off_ = false;
     u64 timing_cpu_until_ = 0;
 };
 

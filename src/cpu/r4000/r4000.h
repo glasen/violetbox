@@ -202,7 +202,7 @@ public:
     // External interrupt lines Int0..Int4 drive Cause.IP2..IP6 (IP7 is the timer).
     void set_int_line(unsigned line, bool asserted);
 
-    void set_pc(u64 new_pc) {
+    void set_pc(u64 new_pc) override {
         pc = new_pc;
         npc_ = new_pc + 4;
         next_delay_ = false;
@@ -212,7 +212,7 @@ public:
     unsigned tlb_entries() const { return tlb_entries_; }
     // COP0 access with DMFC0/DMTC0 semantics (masks applied, side effects included).
     u64 cp0_read(unsigned reg) const override;
-    void cp0_write(unsigned reg, u64 value);
+    void cp0_write(unsigned reg, u64 value) override;
     const TlbEntry& tlb_entry(unsigned i) const { return tlb_[i]; }
     u64 cycles() const override { return time_fp_ >> kCycleFracBits; }
     // Instructions executed (idle-skipped spin iterations are not counted).
@@ -281,6 +281,7 @@ public:
     bool debug_read32(u64 vaddr, u32& value) const override;
     u64 program_counter() const override { return pc; }
     u64 general_register(unsigned n) const override { return gpr[n]; }
+    void set_general_register(unsigned n, u64 value) override { gpr[n] = value; }
 
     // Architectural state, public for the debugger and unit tests.
     std::array<u64, 32> gpr{};

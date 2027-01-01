@@ -23,10 +23,13 @@ public:
     virtual void set_block_cache(bool) {}
     virtual void set_jit(bool) {}
 
-    // For tracing. Addresses and registers of 32-bit processors are sign-extended.
+    // For tracing and for the built-in PROM. Addresses and registers of 32-bit processors are sign-extended.
     virtual u64 program_counter() const = 0;  // of the next instruction
+    virtual void set_pc(u64 address) = 0;
     virtual u64 general_register(unsigned n) const = 0;
+    virtual void set_general_register(unsigned n, u64 value) = 0;
     virtual u64 cp0_read(unsigned reg) const = 0;
+    virtual void cp0_write(unsigned reg, u64 value) = 0;
     virtual bool debug_read32(u64 vaddr, u32& value) const = 0;  // no side effects
 };
 

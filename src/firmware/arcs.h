@@ -6,6 +6,10 @@
 // is then done here, on the registers and the memory, and the processor goes
 // on at the caller's return address.
 //
+// Machines older than ARCS (the Indigo with the R3000) have other calls, each
+// at 8 times its number from the ROM's start, and other settings;
+// `before_arcs` tells. What is here of them is what IRIX 4.0.5 and 5.3 use.
+//
 // For a processor that runs IRIX's 64-bit kernels (the R10000) the interface has
 // 64-bit numbers and addresses; `wide` tells.
 //
@@ -26,6 +30,7 @@
 #include <vector>
 
 #include "core/types.h"
+#include "cpu/processor.h"
 #include "cpu/r4000/r4000.h"
 #include "devices/scsi_disk.h"
 #include "firmware/screen.h"
@@ -53,11 +58,12 @@ public:
     };
     // What it needs from the machine around it.
     struct Host {
-        bool wide = false;
+        bool wide = false, before_arcs = false;
         u32 status = 0x30400000;  // the status register programs start with: exceptions go to the ROM until a kernel has its own
         unsigned cache_mode = 3;  // of KSEG0
         u32 rom_base = 0x1FC00000;  // physical
         u32 ram_base = 0, ram_bytes = 0;
+        u32 stack_top = 0;  // below it go the arguments and the stack of the programs it starts; 0: ram_end
         u32 ram_end = 0;  // of the memory from ram_base on without a gap, which programs get
         unsigned own_pages = 2;  // the first ones, which they do not: exception vectors, parameter block, a machine's own tables
         unsigned processors = 1;
@@ -90,7 +96,7 @@ public:
     };
 
     // `rom`: the machine's ROM, which the guest cannot write to.
-    Arcs(mips::R4000& cpu, Bus& bus, std::span<u8> rom, Host host);
+    Arcs(mips::Processor& cpu, Bus& bus, std::span<u8> rom, Host host);
 
     // With the machine's reset.
     void reset();
@@ -162,6 +168,7 @@ private:
     void gate(u32 offset, u32 number);
     void write_tables();
     void write_components();
+    void write_parameter_block();
     void write_memory_list();
 
     // Settings
@@ -171,11 +178,17 @@ private:
     void define_needed();
     const std::string* environment(const std::string& name) const;
     void define(const std::string& name, const std::string& value);  // empty: removes it
+    // What the settings name
+    std::string start_partition() const { return *environment(host_.before_arcs ? "path" : "SystemPartition"); }
+    std::string start_program() const { return host_.before_arcs ? *environment("bootfile") : start_partition() + *environment("OSLoader"); }
+    bool starts_by_itself() const;
     u32 set_environment(const std::string& name, const std::string& value);
     u64 environment_text(const std::string& name, const std::string& value);
 
     // The calls; what they return goes to v0
     bool call(unsigned number);  // false: not finished
+    u64 old_call(unsigned number);
+    u32 nvram_table(u64 buffer, u32 size);  // returns how much did not fit
     u32 open(const std::string& path, u32 mode, u64 result);
     u32 read(u32 fd, u64 buffer, u32 count, u64 result, bool& finished);
     u32 write(u32 fd, u64 buffer, u32 count, u64 result);
@@ -218,14 +231,15 @@ private:
     void choose(std::size_t item);
     void autoboot();
     std::vector<Source> sources() const;
-    const char* installer() const { return host_.wide ? "sash64" : "sashARCS"; }  // the loader on IRIX's CDs
+    // IRIX's loader, on a CD or in the archive on the network
+    const char* installer(bool archive) const { return host_.before_arcs ? (archive ? "sash.IP12" : "sashIP12") : host_.wide ? "sash64" : "sashARCS"; }
     std::string install(const Source& source);  // returns what is wrong, if it cannot start
     void enter_monitor();
     void monitor_key(u8 c);
     void command(const std::string& line);
     void show_hardware();
 
-    mips::R4000& cpu_;
+    mips::Processor& cpu_;
     Bus& bus_;
     std::span<u8> rom_;
     Host host_;

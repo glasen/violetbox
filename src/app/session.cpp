@@ -71,6 +71,8 @@ bool Session::power_on(std::string& error) {
                 std::vector<u8> image;
                 if (!read_prom(prom, image, error)) return false;
                 indigo->load_prom_image(image.data(), image.size());
+            } else if (s.builtin_prom()) {
+                indigo->use_builtin_prom(s.net == "user" ? s.net_install : "");
             }
             machine = std::move(indigo);
         } else if (family == Family::IP22) {

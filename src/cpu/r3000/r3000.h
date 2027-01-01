@@ -87,15 +87,16 @@ public:
     u64 instructions() const override { return instructions_; }
     void set_cycles_per_instruction(double cpi) override;
 
-    void set_pc(u32 address) {
-        pc = address;
-        npc_ = address + 4;
+    void set_pc(u64 address) override {
+        pc = static_cast<u32>(address);
+        npc_ = pc + 4;
         next_delay_ = false;
     }
     u64 program_counter() const override { return sext32(pc); }
     u64 general_register(unsigned n) const override { return sext32(gpr[n]); }
+    void set_general_register(unsigned n, u64 value) override { gpr[n] = static_cast<u32>(value); }
     u64 cp0_read(unsigned reg) const override;
-    void cp0_write(unsigned reg, u32 value);
+    void cp0_write(unsigned reg, u64 value) override;
     bool debug_read32(u64 vaddr, u32& value) const override;
 
     // Debugger hook, called as each exception is taken: its code, the
