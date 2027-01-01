@@ -35,7 +35,9 @@ are. The details are at the top of each header. How to use the program is in the
 ```
 src/core/          scheduler, pacer, command queue, worker threads, Vulkan, logging
 src/mem/           physical bus: 64 KiB pages, each host memory or a Device
-src/cpu/r4000/     all processors: interpreter, FPU, block cache, recompilers, disassembler
+src/cpu/           processor.h: what a front end sees of a processor; host_fp.h: the FPUs' arithmetic
+src/cpu/r4000/     R4000 to R10000: interpreter, FPU, block cache, recompilers, disassembler
+src/cpu/r3000/     R3000A and R3010A: interpreter, FPU
 src/jit/           x86-64 and AArch64 instruction encoders, memory for generated code
 src/devices/       chips that several machines use: SCSI, disks, Ethernet, serial, clock, keyboard
 src/machine/       machine.h: what a front end sees of a machine (Machine) and its screen (Display)
@@ -95,7 +97,7 @@ the disk image needs none), and other boot servers (`--netinstall` does the same
 
 ## Processors
 
-One class, `R4000`, is all the processors, told apart by `Core`:
+One class, `R4000`, is all the 64-bit processors, told apart by `Core`:
 
 | Core | Instructions | What differs |
 |---|---|---|
@@ -103,6 +105,11 @@ One class, `R4000`, is all the processors, told apart by `Core`:
 | R4600 | MIPS III | two-way primary caches, `WAIT`, no watch registers |
 | R5000 | MIPS IV | as the R4600, larger caches |
 | R10000 | MIPS IV | 64 TLB entries, 44-bit virtual and 40-bit physical addresses |
+
+The 32-bit `R3000`, which no machine uses yet, is a class of its own: its exceptions, TLB
+and caches work differently, and at 33 MHz a plain interpreter should do. Its FPU reports
+errors by an interrupt. Both classes are a `Processor`, which is all that the front end
+sees. The rest of this section is about the `R4000`.
 
 What the interpreter does:
 

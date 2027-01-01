@@ -18,6 +18,7 @@
 #include "core/host_memory.h"
 #include "core/store_port.h"
 #include "core/types.h"
+#include "cpu/processor.h"
 
 namespace vb {
 class Bus;
@@ -130,7 +131,7 @@ struct TlbEntry {
     u16 cached = 0;       // soft-TLB tables that may hold translations made from it (bit mode * 3 + access)
 };
 
-class R4000 {
+class R4000 final : public Processor {
 public:
     static constexpr unsigned kTlbEntries = 64;  // the most any core has (R10000; the others have 48)
     static constexpr u64 kResetVector = 0xFFFFFFFFBFC00000ull;
@@ -178,7 +179,7 @@ public:
 
     explicit R4000(Bus& bus) : R4000(bus, Options{}) {}
     R4000(Bus& bus, const Options& options);
-    ~R4000();
+    ~R4000() override;
 
     void reset();
     // A soft (warm) reset, from the Reset* signal: to the reset vector with
@@ -196,7 +197,7 @@ public:
     void stall_until(u64 cycle);
     bool stop_requested() const { return stop_.load(std::memory_order_relaxed); }
     void clear_stop() { stop_.store(false, std::memory_order_relaxed); }
-    void request_stop() { stop_.store(true, std::memory_order_relaxed); }
+    void request_stop() override { stop_.store(true, std::memory_order_relaxed); }
 
     // External interrupt lines Int0..Int4 drive Cause.IP2..IP6 (IP7 is the timer).
     void set_int_line(unsigned line, bool asserted);
@@ -210,27 +211,27 @@ public:
     Core core() const { return opts_.core; }
     unsigned tlb_entries() const { return tlb_entries_; }
     // COP0 access with DMFC0/DMTC0 semantics (masks applied, side effects included).
-    u64 cp0_read(unsigned reg) const;
+    u64 cp0_read(unsigned reg) const override;
     void cp0_write(unsigned reg, u64 value);
     const TlbEntry& tlb_entry(unsigned i) const { return tlb_[i]; }
-    u64 cycles() const { return time_fp_ >> kCycleFracBits; }
+    u64 cycles() const override { return time_fp_ >> kCycleFracBits; }
     // Instructions executed (idle-skipped spin iterations are not counted).
     // Derived from guest time, since the charge per instruction only changes
     // through set_cycles_per_instruction().
-    u64 instructions() const {
+    u64 instructions() const override {
         return instret_base_ + (time_fp_ - instret_time_fp_ - (idle_skipped_fp_ - instret_skip_fp_)) / weight_;
     }
 
     // Guest time charged per instruction, in cycles (default 1). Fractional
     // values model a faster CPU against unchanged guest clocks; every timer,
     // including Count/Compare, follows the cycle counter.
-    void set_cycles_per_instruction(double cpi);
+    void set_cycles_per_instruction(double cpi) override;
     double cycles_per_instruction() const { return static_cast<double>(weight_) / (1u << kCycleFracBits); }
     // The least guest time a delay loop's instruction is charged (see
     // DelayLoop): the charge the guest saw when it timed the CPU, so that a
     // calibrated delay never runs short when the CPU later runs faster.
     // Default 0: the ordinary charge.
-    void set_delay_cycles_per_instruction(double cpi);
+    void set_delay_cycles_per_instruction(double cpi) override;
 
     // Idle skipping: a loop is a spin when two consecutive iterations (visits
     // to the same backward branch) end with the same registers and have
@@ -239,13 +240,13 @@ public:
     // state). The machine state is then identical at every visit, so the loop
     // is fast-forwarded in whole iterations to the next timer or device
     // event; the guest ends up exactly where it would have by spinning.
-    void set_idle_skip(bool enabled) { idle_skip_ = enabled; }
+    void set_idle_skip(bool enabled) override { idle_skip_ = enabled; }
 
     // Decoded-block cache: run_until() executes straight-line runs of
     // instructions fetched (and translated) once per block instead of once
     // per instruction. Results are identical to step(); blocks are dropped
     // when their memory is written, by the CPU or by DMA.
-    void set_block_cache(bool enabled) {
+    void set_block_cache(bool enabled) override {
         block_cache_ = enabled;
         flush_blocks();
     }
@@ -254,13 +255,13 @@ public:
     // Recompiler statistics: translations made, and taken back from the per-slot cache.
     u64 jit_compiles() const { return jit_compiles_; }
     u64 jit_reuses() const { return jit_reuses_; }
-    void set_jit(bool enabled);
+    void set_jit(bool enabled) override;
     // Whether this build can translate to host code (x86-64 and AArch64).
     static bool jit_available() { return jit_compile_supported(); }
     // x86-64: use FMA3 for exact FPU results in translated code where the
     // host has it (off: the host's exception flags; for testing both).
     static void set_jit_fma(bool enabled);
-    u64 idle_skipped_cycles() const { return idle_skipped_fp_ >> kCycleFracBits; }
+    u64 idle_skipped_cycles() const override { return idle_skipped_fp_ >> kCycleFracBits; }
     // Debugger view: bumped by every side effect that rules out idle skipping.
     u64 change_epoch() const { return change_epoch_; }
 
@@ -277,7 +278,9 @@ public:
 
     // Side-effect-free translation and read, for debuggers and tracing.
     bool debug_translate(u64 vaddr, u64& paddr) const;
-    bool debug_read32(u64 vaddr, u32& value) const;
+    bool debug_read32(u64 vaddr, u32& value) const override;
+    u64 program_counter() const override { return pc; }
+    u64 general_register(unsigned n) const override { return gpr[n]; }
 
     // Architectural state, public for the debugger and unit tests.
     std::array<u64, 32> gpr{};

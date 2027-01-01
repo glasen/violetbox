@@ -16,7 +16,7 @@
 
 #include "core/host_memory.h"
 #include "core/types.h"
-#include "cpu/r4000/r4000.h"
+#include "cpu/processor.h"
 #include "devices/scsi_disk.h"
 #include "machine/ip22/hpc3.h"
 
@@ -75,9 +75,9 @@ public:
     // True while software is timing the CPU: its speed should then be the
     // real one.
     virtual bool timing_cpu() const = 0;
-    virtual mips::R4000& cpu() = 0;  // the first processor
+    virtual mips::Processor& cpu() = 0;  // the first processor
     virtual unsigned processors() const { return 1; }
-    virtual mips::R4000& processor(unsigned) { return cpu(); }
+    virtual mips::Processor& processor(unsigned) { return cpu(); }
     // What the speed control goes by: guest time, and the instructions and
     // idle cycles of whichever processor had the most to do in each run().
     struct Progress {

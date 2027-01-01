@@ -41,12 +41,12 @@ void on_stop_signal(int) { g_interrupted = 1; }
 void on_disc_signal(int) { g_next_disc = 1; }
 #endif
 
-void dump_state(vb::mips::R4000& cpu) {
+void dump_state(const vb::mips::Processor& cpu) {
     using namespace vb::mips;
-    std::fprintf(stderr, "pc=%016llx  cycles=%llu\n", static_cast<unsigned long long>(cpu.pc),
+    std::fprintf(stderr, "pc=%016llx  cycles=%llu\n", static_cast<unsigned long long>(cpu.program_counter()),
                  static_cast<unsigned long long>(cpu.cycles()));
     for (unsigned i = 0; i < 32; ++i) {
-        std::fprintf(stderr, "%4s=%016llx%s", gpr_name(i), static_cast<unsigned long long>(cpu.gpr[i]),
+        std::fprintf(stderr, "%4s=%016llx%s", gpr_name(i), static_cast<unsigned long long>(cpu.general_register(i)),
                      (i % 4 == 3) ? "\n" : "  ");
     }
     for (unsigned reg : {cop0::Status, cop0::Cause, cop0::EPC, cop0::BadVAddr, cop0::ErrorEPC}) {
@@ -225,9 +225,9 @@ int main(int argc, char** argv) {
             auto& cpu = machine.cpu();
             for (unsigned long long n = 0; n < options.max_cycles && !g_interrupted && !machine.powered_off(); ++n) {
                 vb::u32 inst = 0;
-                const bool ok = cpu.debug_read32(cpu.pc, inst);
-                std::fprintf(stderr, "%016llx: %s\n", static_cast<unsigned long long>(cpu.pc),
-                             ok ? vb::mips::disassemble(inst, cpu.pc).c_str() : "<unreadable>");
+                const bool ok = cpu.debug_read32(cpu.program_counter(), inst);
+                std::fprintf(stderr, "%016llx: %s\n", static_cast<unsigned long long>(cpu.program_counter()),
+                             ok ? vb::mips::disassemble(inst, cpu.program_counter()).c_str() : "<unreadable>");
                 machine.run(1);
             }
         } else {

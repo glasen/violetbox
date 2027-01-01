@@ -58,6 +58,8 @@ add_library(vb_emu STATIC
   src/firmware/volume.cpp
   src/jit/exec_buffer.cpp
   src/mem/bus.cpp
+  src/cpu/r3000/r3000.cpp
+  src/cpu/r3000/r3010.cpp
   src/cpu/r4000/r4000.cpp
   src/cpu/r4000/disasm.cpp
   src/cpu/r4000/fpu.cpp
@@ -167,11 +169,11 @@ target_include_directories(vb_emu PRIVATE ${VB_SHADER_OUTPUT})
 target_sources(vb_emu PRIVATE src/core/vulkan_card.cpp src/graphics/tile_batch.cpp src/graphics/lighting.cpp)
 target_link_libraries(vb_emu PUBLIC Vulkan::Vulkan)
 
-# The FPU relies on the host rounding mode and exception flags.
+# The FPUs rely on the host rounding mode and exception flags.
 if(MSVC)
-  set_source_files_properties(src/cpu/r4000/fpu.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
+  set_source_files_properties(src/cpu/r3000/r3010.cpp src/cpu/r4000/fpu.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
 else()
-  set_source_files_properties(src/cpu/r4000/fpu.cpp PROPERTIES COMPILE_OPTIONS "-frounding-math;-ffp-contract=off")
+  set_source_files_properties(src/cpu/r3000/r3010.cpp src/cpu/r4000/fpu.cpp PROPERTIES COMPILE_OPTIONS "-frounding-math;-ffp-contract=off")
 endif()
 
 # IMPACT's GL rasteriser runs its per-row loops several pixels at a time
@@ -240,6 +242,7 @@ if(VB_BUILD_TESTS)
     tests/test_main.cpp
     tests/cpu_tests.cpp
     tests/cpu_model_tests.cpp
+    tests/r3000_tests.cpp
     tests/r10000_tests.cpp
     tests/misc_tests.cpp
     tests/device_tests.cpp
