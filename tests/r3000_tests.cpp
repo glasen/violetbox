@@ -170,8 +170,16 @@ TEST(r3000_branches_and_links) {
 }
 
 // What came with MIPS II and III is left to the system.
+TEST(r3000_takes_bgezl_for_bgez) {
+    // IRIX's own test of the processor: -2 is negative, so no branch, and both additions count (later ones skip the first).
+    Rig t;
+    t.load({ADDIU(t0, zero, -2), BGEZL(t0, 2), ADDIU(t0, t0, 1), ADDIU(t0, t0, 1)});
+    t.steps(4);
+    CHECK_EQ(t.cpu.gpr[t0], 0u);
+}
+
 TEST(r3000_later_instructions_are_reserved) {
-    for (const u32 inst : {BEQL(zero, zero, 1), BGEZL(zero, 1), LD(t0, 0, zero), SD(t0, 0, zero), DADDIU(t0, zero, 1),
+    for (const u32 inst : {BEQL(zero, zero, 1), LD(t0, 0, zero), SD(t0, 0, zero), DADDIU(t0, zero, 1),
                            DADDU(t0, zero, zero), ERET, I(0x30, 0, 8, 0) /* LL */, I(0x2F, 0, 0, 0) /* CACHE */}) {
         Rig t;
         t.load({inst});
@@ -427,6 +435,16 @@ TEST(r3000_interrupts) {
     CHECK_EQ(t.cp0(R3000::kCause), 0u);
     t.set(R3000::kCause, ~0u);  // software can only ask for its own two
     CHECK_EQ(t.cp0(R3000::kCause), 0x300u);
+}
+
+TEST(r3000_missing_page_comes_before_an_interrupt) {
+    Rig t;
+    t.set(R3000::kStatus, R3000::kIEc | 0x400);
+    t.cpu.set_int_line(0, true);
+    t.cpu.set_pc(0x00400000);
+    t.steps(1);
+    CHECK_EQ(t.code(), 2u);  // TLBL
+    CHECK_EQ(t.cpu.pc, 0x80000000u);
 }
 
 TEST(r3000_bus_errors) {

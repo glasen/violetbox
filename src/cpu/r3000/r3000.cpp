@@ -77,10 +77,11 @@ void R3000::step() {
     in_delay_ = next_delay_;
     next_delay_ = false;
 
-    if (VB_UNLIKELY(interrupt_pending())) return raise(Exc::Int);
     if (VB_UNLIKELY(pc & 3)) return memory_fault(Fault::Address, pc, kFetch);
     const FastEntry* const e = find(pc, kFetch);
     if (VB_UNLIKELY(!e)) return;
+    // After the page: IRIX's interrupt code reads the interrupted instruction and cannot bear a TLB miss there.
+    if (VB_UNLIKELY(interrupt_pending())) return raise(Exc::Int);
     u32 inst;
     if (VB_LIKELY(e->host != nullptr)) inst = load_be<u32>(e->host + (pc & 0xFFF));
     else if (!bus_.read<u32>(e->page | (pc & 0xFFF), inst)) return raise(Exc::IBE);
@@ -306,10 +307,11 @@ void R3000::execute(u32 inst) {
     switch (inst >> 26) {
         case 0x00: return execute_special(inst);
         case 0x01: {  // BLTZ, BGEZ, BLTZAL, BGEZAL
+            // The R3000 has no reserved codes here: it looks at the lowest bit only, and links when the others
+            // are exactly 1000. IRIX's libraries tell it from later processors by how it takes BGEZL.
             const unsigned kind = f_rt(inst);
-            if ((kind & ~0x11u) != 0) return raise(Exc::RI);
             const bool negative = (rs >> 31) != 0;
-            if (kind & 0x10) gpr[31] = cur_pc_ + 8;
+            if ((kind & 0x1E) == 0x10) gpr[31] = cur_pc_ + 8;
             return branch(negative != ((kind & 1) != 0), inst);
         }
         case 0x03: gpr[31] = cur_pc_ + 8; [[fallthrough]];                                  // JAL
