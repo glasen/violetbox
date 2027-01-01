@@ -405,6 +405,53 @@ TEST(gr2_curves) {
     CHECK_EQ(t.px(102, 20) | t.px(102, 19), 0u);
 }
 
+// IRIX 4's own commands, as its login screen, clock and flight simulator send them.
+TEST(gr2_iris_gl_of_irix_4) {
+    Rig t(Gr2::kIndigoElan);
+    t.window();
+    t.clear(0, 0, 0);
+    t.cmd(0x6831, 0xFF0000FFu);  // red
+    t.cmd(0x03F), t.cmd(0x440);
+    for (const auto& [x, y] : {std::pair{20.0f, 20.0f}, {60.0f, 20.0f}, {60.0f, 60.0f}, {20.0f, 60.0f}}) {
+        t.floats(0x032, {1, 1});  // the place in a texture, which the board does not have
+        t.floats(0x1263, {x, y});
+    }
+    t.cmd(0x041), t.cmd(0x465);
+    t.cmd(0x05F), t.cmd(0x460);
+    t.floats(0x1263, {100.5f, 40.5f}), t.floats(0x1263, {104.5f, 40.5f});
+    t.cmd(0x061), t.cmd(0x465), t.cmd(kFlush);
+    CHECK_EQ(t.px(40, 40), 0xFFu);
+    CHECK_EQ(t.px(62, 40), 0u);
+    CHECK_EQ(t.px(100, 40), 0xFFu);
+    CHECK_EQ(t.px(102, 40), 0u);
+    // A line from a place, and on from there
+    t.cmd(0x05B), t.floats(0x85D, {100.5f, 100.5f, 0});
+    for (const auto& [right, up] : {std::pair{10u, 0u}, {0u, 10u}}) {
+        t.cmd(0x05E);
+        for (u32 v : {right, up, 0u, 0u}) t.cmd(0x405D, v);
+    }
+    t.cmd(kFlush);
+    CHECK_EQ(t.px(105, 100), 0xFFu);
+    CHECK_EQ(t.px(110, 105), 0xFFu);
+    CHECK_EQ(t.px(105, 105), 0u);
+    // A polygon from there to the right and up
+    t.cmd(0x044), t.cmd(0x440);
+    for (const auto& [right, up] : {std::pair{20.0f, 0.0f}, {20.0f, 0.0f}, {0.0f, 20.0f}, {-20.0f, 0.0f}}) t.floats(0x064, {right, up, 0, 0});
+    t.cmd(0x042), t.cmd(0x465), t.cmd(kFlush);
+    CHECK_EQ(t.px(140, 120), 0xFFu);
+    CHECK_EQ(t.px(128, 120), 0u);
+    // A letter of 25 by 32 dots
+    t.floats(0x866, {200, 100, 0});
+    for (u32 v : {25u << 16 | 32, 0u, 26u << 16, 1u}) t.cmd(0x06E, v);
+    for (u32 row = 0; row < 33; ++row) t.cmd(0x06E, row == 0 ? ~0u : row == 31 ? 0x80000000u : 0);
+    t.cmd(kFlush);
+    CHECK_EQ(t.px(224, 131), 0xFFu);
+    CHECK_EQ(t.px(225, 131), 0u);
+    CHECK_EQ(t.px(200, 130), 0u);
+    CHECK_EQ(t.px(200, 100), 0xFFu);
+    CHECK(t.gr2.engine().unknown().empty());
+}
+
 // X's drawing, as its server on the Elan (and with commands 355 to 357 on the Extreme) sends it; y counts from the top.
 TEST(gr2_x_lines_dashes_points_and_images) {
     Rig t;

@@ -261,7 +261,7 @@ private:
         u32 unlit = 0;
         u32 front_ccw = 0, polygon_mode = 0;
         u32 port = 0, port_n = 0;
-        std::array<u32, 24> port_buf{};
+        std::array<u32, 40> port_buf{};
         u32 routine = 0, nv = 0;
         std::array<Vertex, kVertices> vb{};
         std::array<u32, 3> pv{};
@@ -270,7 +270,7 @@ private:
         u32 char_invalid = 0;
         V4 raster_colour{};
         std::array<float, 2> raster{};
-        u32 pen = 0;
+        u32 pen = 0, relative = 0;  // the line goes on from pen_at; its next point counts from there
         Vertex pen_at;
         u32 flip = 0;
         std::array<float, 2> zoom{};
@@ -311,6 +311,7 @@ private:
     void update_mvp();
     void transform(const V4& p, Vertex& v);  // all of v but its edge and normal
     Vertex transform(const V4& p) { Vertex v; return transform(p, v), v; }
+    void from_pen(Vertex& v) const;
     void project(Vertex& v) const;
 
     bool window_test() const { return gl_.clip_n > 4 || (gl_.clip_n == 0 && gl_.clip_obscured); }

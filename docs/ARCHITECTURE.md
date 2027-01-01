@@ -194,7 +194,8 @@ its own CPU, it runs at the real speed. The modes of `--timing` are in the
 | RealityEngine² (Onyx) | `venice*.cpp` | the commands of the X server, OpenGL and IRIS GL |
 
 The geometry engines of the last three run microcode that IRIX loads. It is stored but
-not run: the code here does what each command makes it do. IP22 boards derive from
+not run: the code here does what each command makes it do. IRIX 4's IRIS GL has
+commands of its own for polygons, colours and letters. IP22 boards derive from
 `GfxBoard`; the Onyx's is reached through the IO4.
 
 **Beside the CPU.** Commands go into a `CommandQueue`, which a thread of the board's own
