@@ -7,11 +7,10 @@ set -eu
 deploy=1-alpha-20251107-1
 deploy_sum=c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d
 qt=1-alpha-20250213-1
-qt_sum=unknown
+qt_sum=15106be885c1c48a021198e7e1e9a48ce9d02a86dd0a1848f00bdbf3c1c92724
 work=$(mktemp -d)
 fetch() {  # URL FILE SUM
   curl -fsSL -o "$2" "$1"
-  sha256sum "$2"
   echo "$3  $2" | sha256sum -c
   chmod +x "$2"
 }
