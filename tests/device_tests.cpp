@@ -76,6 +76,24 @@ TEST(pit_mode2_new_count_at_end_of_period) {
     }
 }
 
+// Mode 3 counts down by two in each half; an odd count's high half is one
+// tick longer, in every cycle and not only in the first.
+TEST(pit_mode3_odd_count_reads_in_step_with_out) {
+    Clock clk;
+    Pit8254 pit(clk.sched, 1.0e6, {1.0e6, 1.0e6, 1.0e6});  // 1 cycle per tick
+    pit.write(3, 0x36);  // counter 0, LSB+MSB, mode 3
+    pit.write(0, 5);
+    pit.write(0, 0);
+    static constexpr unsigned kCount[5] = {4, 2, 0, 4, 2};
+    for (unsigned t = 0; t < 15; ++t) {
+        clk.advance_to(1 + t);
+        pit.write(3, 0x00);  // latch counter 0
+        const unsigned lo = pit.read(0), hi = pit.read(0);
+        CHECK_EQ((hi << 8) | lo, kCount[t % 5]);
+        CHECK_EQ(pit.output(0), t % 5 < 3);
+    }
+}
+
 TEST(pit_mode0_terminal_count_and_latch) {
     Clock clk;
     Pit8254 pit(clk.sched, 1.0e6, {1.0e6, 1.0e6, 1.0e6});  // 1 cycle per tick

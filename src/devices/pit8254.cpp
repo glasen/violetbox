@@ -77,8 +77,9 @@ u16 Pit8254::current_count(unsigned c) const {
     switch (k.mode) {
         case 2: return static_cast<u16>(n - el % n);
         case 3: {
-            const u64 half = (n + 1) / 2;
-            return static_cast<u16>(std::min<u64>(n, n - 2 * (el % half)) & ~u64{1});
+            // An odd count's high half is one tick longer than its low half.
+            const u64 high = (n + 1) / 2, p = el % n;
+            return static_cast<u16>((n - 2 * (p < high ? p : p - high)) & ~u64{1});
         }
         default: return static_cast<u16>((n - el) & 0xFFFF);  // modes 0/1/4/5 keep wrapping
     }
